@@ -1,5 +1,7 @@
 // Package doccheck keeps the code citations in the Markdown docs valid. It
 // covers README.md, CLAUDE.md, docs/ and the SKILL.md embedded in the binary.
+// It also keeps the Prometheus example rules in step with the exported
+// metrics (TestAlertRulesMetricNames).
 //
 // The docs cite code by symbol and file, never by line number, because line
 // numbers rot with every edit. This package has no non-test code; it is a
