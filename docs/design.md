@@ -3147,8 +3147,9 @@ can have its binding requests answered, and anyone who can observe the
 browser's checks on the media path can replay one from another address
 without the pwd (pion keeps no record of inbound request transaction IDs,
 and MESSAGE-INTEGRITY does not cover the source address). Either kind of
-party can move the pair outbound media follows, so the credentials are never
-logged at normal levels. "The media path" is an address as much as a key:
+party can move the pair outbound media follows; keeping the pwd out of the
+logs closes only the first, and the credentials are never logged at normal
+levels. "The media path" is an address as much as a key:
 the relay's destination is whatever pair the ICE agent nominated, and that
 remote address need not be, and often is not, the one the SIP came from. A
 browser behind a symmetric NAT, through a TURN relay or over a VPN egress
@@ -3168,13 +3169,27 @@ direction forwards media. The redirect instead comes from the destination
 selection: `privateToPublic` (`internal/media/webrtcsession.go`) writes
 through pion's `Conn.Write`, which uses the currently selected pair for
 every packet, and FreeSBC's lite ICE agent switches that pair on a later
-nominating binding request without a priority check. On an established call
-the browser's next nominating check moves the pair back, so the browser
-stops receiving media only for as long as the requests keep coming; while
-they do, its own audio still reaches the switch and the call stays up,
-one-way. Before the fingerprint is verified, the attacker's own ClientHello
-carries a different certificate; the handshake fails with
-`ErrFingerprintMismatch`, and the call ends.
+nominating binding request without a priority check. On an established
+call, a browser that keeps nominating its selected pair moves it back with
+its next check, so it loses inbound media only for as long as the requests
+keep coming; while they do, its own audio still reaches the switch and the
+call stays up, one-way. A browser that does not nominate again leaves the
+pair on the other address. Once that party stops, pion's lite agent hears
+nothing more from the selected pair's remote candidate and, on pion's
+default timeouts (`establish` sets none), reports ICE disconnected after
+5 s and failed 25 s later, dropping the selected pair and every candidate.
+FreeSBC has no ICE connection-state hook, so media then stops in both
+directions until the silence watchdog (`rtpSilenceTimeout`, `edge.go`;
+5 min) ends the call.
+
+Before the leg is established, moving the pair sends FreeSBC's DTLS flights
+(it is the DTLS server unless the browser signalled `a=setup:passive`) to
+that party instead of the browser. If the party runs a DTLS handshake of its
+own, the certificate it presents does not match the signalled
+`a=fingerprint` and the handshake fails with `ErrFingerprintMismatch`; if it
+only keeps moving the pair, the handshake stalls and fails at the 30 s
+establishment deadline with `ErrDTLSHandshake`. Either way the call ends
+with no keys derived and no media relayed.
 
 `WebRTCSession` joins the leg to a private port pair from the private pool
 (`NewWebRTCSession`, `webrtcsession.go`). Its `WebRTCSession.Start` (`webrtcsession.go`) waits for
@@ -3869,10 +3884,10 @@ The topology is two addresses, each written once (`docs/config.md`). They may be
 - **No TURN and no full ICE.** The WebRTC leg is ICE-lite with a single host
   candidate, so FreeSBC must have a publicly reachable media address
   (`public.ip`). That one candidate pins only FreeSBC's own side: pion
-  still answers connectivity checks from any source holding the pwd and
-  accepts peer-reflexive remote candidates, so the browser-side media
-  address is whichever pair gets nominated — the address the SIP came from
-  fixes nothing there (§8.7).
+  still answers connectivity checks from any source that holds the pwd or
+  replays a captured check, and accepts peer-reflexive remote candidates,
+  so the browser-side media address is whichever pair gets nominated — the
+  address the SIP came from fixes nothing there (§8.7).
 
 ### 12.3 Firewall and port-range assumptions
 
@@ -4717,13 +4732,14 @@ WebRTC leg verifies the peer certificate against the signalled `a=fingerprint`
 **inside the DTLS handshake** (`VerifyPeerCertificate`), so a mismatched peer
 never reaches `legEstablished`, gets no SRTP keys and has no media relayed; the
 relay additionally refuses to carry media for any leg whose fingerprint has not
-been verified. That verification does not pin the ICE-selected address: §8.7
-covers the separate denial path by which a party that holds the ICE pwd or can
-observe the browser's checks on the media path can keep browser media one-way
-only for as long as its requests keep coming, without reading or injecting it.
-The session is torn down on mismatch, logging
-neither fingerprint. The RFC 7983 demultiplexer drops everything that is not
-DTLS or SRTP, so a single hostile datagram cannot tear down a live media path.
+been verified. The session is torn down on mismatch, logging neither
+fingerprint. The fingerprint check does not pin the ICE-selected address:
+§8.7 covers the separate denial path by which a party that holds the ICE pwd
+or can observe the browser's checks on the media path can deny the browser
+its media on an established call, or make the call fail before the leg is
+established, without reading or injecting media. The RFC 7983 demultiplexer
+drops everything that is not DTLS or SRTP, so a single hostile datagram
+cannot tear down a live media path.
 Keys are never copied across legs. SDES keys are generated by FreeSBC with `crypto/rand`, never copied across legs, and never logged: the edge log handler (`internal/edge/redact.go`) and the sipgo logger rewrite `inline:<key>` to `inline:[redacted]`, and `media.SDESKey` prints only its suite under every fmt verb.
 
 **Topology hiding.** It covers every public leg. Every SDP body is
