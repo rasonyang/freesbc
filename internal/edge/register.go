@@ -61,7 +61,8 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 		s.reject(req, tx, 404, "Not Found")
 		return
 	}
-	if s.enumLimit.blocked(src.Addr()) {
+	tr := sip.NetworkToLower(req.Transport())
+	if s.enumLimit.blocked(s.clientIP(tr, src)) {
 		// REGISTER enumeration limit (issue #86; admission.go): this
 		// source has had enumMaxAORs distinct AoRs rejected 403/404 within
 		// enumWindow. Silent, like the INVITE admission drop: returning
@@ -80,7 +81,7 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 		s.reject(req, tx, 400, "Bad Request")
 		return
 	}
-	if s.aorLockedFor(src.Addr(), aor) {
+	if s.aorLockedFor(tr, src, aor) {
 		// shield.register_ban_aor (issue #187): refused credentials for
 		// this AoR passed the threshold across all sources. A source with
 		// no live binding of it gets silence, not a challenge, and nothing
@@ -290,7 +291,7 @@ func (s *Server) pumpRegister(ctx context.Context, req, out *sip.Request, tx sip
 			// that sends its next REGISTER the moment it reads this 403
 			// must find the limit already applied.
 			limitHit := final && countsAsEnumeration(res.StatusCode) &&
-				s.enumLimit.rejected(in.source.Addr(), in.aor)
+				s.enumLimit.rejected(s.clientIP(in.transport, in.source), in.aor)
 			// The credential guard (regguard.go) likewise judges the
 			// outcome before the client sees it.
 			if final {
@@ -422,6 +423,7 @@ func (s *Server) recordBinding(res *sip.Response, in bindingInput) int {
 		Transport: in.transport,
 		CallID:    in.callID,
 		Source:    in.source,
+		Client:    s.reportedClient(in.transport, in.source),
 		ExpiresAt: time.Now().Add(granted),
 	}
 	// Only a credential that passed credentialMatches proves a digest

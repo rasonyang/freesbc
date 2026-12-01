@@ -662,12 +662,21 @@ func TestStreamConnectionCaps(t *testing.T) {
 		t.Run(tr+"/per-ip", func(t *testing.T) {
 			h := startStreamHarness(t, streamOpts{tcp: true, tls: true, ws: true,
 				tune: func(l *streamLimits) { l.maxPerIP = 3 }})
+			// A ws connection from a local source (every test client) takes its
+			// per-source slot only once its upgrade request is read
+			// (forwarded.go), so it sends one.
+			upgrade := func(c *rawConn) *rawConn {
+				if tr == "ws" {
+					_, _ = io.WriteString(c, wsUpgradeRequest)
+				}
+				return c
+			}
 			var conns []*rawConn
 			for i := 0; i < 3; i++ {
-				conns = append(conns, dialRaw(t, tr, h.streamAddr(tr)))
+				conns = append(conns, upgrade(dialRaw(t, tr, h.streamAddr(tr))))
 			}
 			waitFor(t, 3*time.Second, "three connections", func() bool { return h.srv.streams.open() == 3 })
-			over := dialRawHandshake(t, tr, h.streamAddr(tr), false)
+			over := upgrade(dialRawHandshake(t, tr, h.streamAddr(tr), false))
 			over.expectClosed(t, 3*time.Second, "the connection over the per-source cap")
 			if n := h.srv.metrics.Snapshot().StreamRefused["ip_cap"]; n != 1 {
 				t.Errorf("ip_cap refusals = %d, want 1", n)
@@ -675,7 +684,7 @@ func TestStreamConnectionCaps(t *testing.T) {
 			// A freed slot is usable again.
 			_ = conns[0].Close()
 			waitFor(t, 3*time.Second, "a slot to free", func() bool { return h.srv.streams.open() == 2 })
-			dialRaw(t, tr, h.streamAddr(tr))
+			upgrade(dialRaw(t, tr, h.streamAddr(tr)))
 			waitFor(t, 3*time.Second, "the new connection to be admitted", func() bool { return h.srv.streams.open() == 3 })
 		})
 	}

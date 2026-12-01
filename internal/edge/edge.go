@@ -181,6 +181,11 @@ type Server struct {
 	// before Run.
 	streams   *streamTable
 	streamLim streamLimits
+	// fwd maps a ws/wss connection from a same-host proxy to the client
+	// address it reported; isLocal says what a local address is
+	// (forwarded.go).
+	fwd     *forwardTable
+	isLocal func(netip.Addr) bool
 	// ack2xxWait bounds drainAcks after a 2xx (ack2xxDrainWait); tests
 	// shorten it before Run.
 	ack2xxWait time.Duration
@@ -207,6 +212,7 @@ type Option func(*options)
 
 type options struct {
 	privateAddr netip.AddrPort
+	isLocal     func(netip.Addr) bool
 	hep         *hep.Sender
 }
 
@@ -218,6 +224,13 @@ type options struct {
 // advertised side, and its IP replaces private.ip for media.
 func WithPrivateAddr(a netip.AddrPort) Option {
 	return func(o *options) { o.privateAddr = a }
+}
+
+// withLocalAddrs overrides what counts as a local address for the same-host
+// proxy rule (forwarded.go). It is a TEST SEAM: the suite runs on loopback,
+// where every client is local, and needs a source that is not.
+func withLocalAddrs(isLocal func(netip.Addr) bool) Option {
+	return func(o *options) { o.isLocal = isLocal }
 }
 
 // udpMTUOnce raises sipgo's UDP send ceiling, once per process.
@@ -306,8 +319,13 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 		inviteLimiter:    shield.NewLimiter(),
 		webrtcEnabled:    cfg.WebRTC(),
 		streams:          newStreamTable(),
+		fwd:              newForwardTable(),
+		isLocal:          o.isLocal,
 		streamLim:        defaultStreamLimits(),
 		ack2xxWait:       ack2xxDrainWait,
+	}
+	if s.isLocal == nil {
+		s.isLocal = snapshotLocalAddrs().isLocal
 	}
 	s.carrierByName = map[string]config.Carrier{}
 	for _, c := range cfg.CarrierList() {
@@ -1158,7 +1176,8 @@ func (s *Server) readFilter() sip.TransportReadFilter {
 			if ap, ok := readAddrPort(info.RemoteAddr); ok {
 				// DropBanned counts the read as a "banned" shield drop:
 				// it never reaches guard, so CheckScanner cannot.
-				if sh.DropBanned(ap, info.Transport) {
+				cl := s.clientAP(info.Transport, ap)
+				if sh.DropBanned(cl, info.Transport) {
 					// A stream from a banned source is closed on its next
 					// read, so a ban also ends connections opened before it.
 					s.closeStream(info.Transport, info.RemoteAddr.String())
@@ -1173,7 +1192,7 @@ func (s *Server) readFilter() sip.TransportReadFilter {
 				// desynchronise the stream, so the connection charges
 				// those per message it sees start instead and closes
 				// when the budget is gone (streamConn.observe).
-				if !fsip.IsByteStream(info.Transport) && !sh.AllowRate(ap, info.Transport) {
+				if !fsip.IsByteStream(info.Transport) && !sh.AllowRateFor(cl.Addr(), ap, info.Transport) {
 					return false
 				}
 			}
@@ -1309,8 +1328,9 @@ func (s *Server) guard(next handler) func(*sip.Request, sip.ServerTransaction) {
 			network := sip.NetworkToLower(req.Transport())
 			// The rate token was already charged by the read filter; a
 			// parsable request costs one token end to end.
-			if s.shield.CheckScanner(src, fsip.UserAgent(req), network) == shield.Drop {
-				if s.shield.BannedFrom(src, network) {
+			csrc := s.clientAP(network, src)
+			if s.shield.CheckScanner(csrc, fsip.UserAgent(req), network) == shield.Drop {
+				if s.shield.BannedFrom(csrc, network) {
 					s.closeStream(network, req.Source())
 				}
 				return // silent

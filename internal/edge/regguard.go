@@ -230,19 +230,19 @@ func (s *Server) registerReplayRead(info sip.TransportReadProps, data []byte) (d
 	if err != nil {
 		return false
 	}
-	return s.registerStrike(src, head, true)
+	return s.registerStrike("udp", src, head, true)
 }
 
 // registerStrike counts one failed credential attempt from src, if it is
 // countable (see regGuard.countable and the exemptions above), and reports
 // whether the strike banned src.
-func (s *Server) registerStrike(src netip.AddrPort, head fsip.RegisterHead, replay bool) bool {
+func (s *Server) registerStrike(transport string, src netip.AddrPort, head fsip.RegisterHead, replay bool) bool {
 	sh := s.currentShield()
 	if sh == nil || !head.Auth {
 		return false
 	}
-	ip := src.Addr().Unmap()
-	if s.carriers.snapshot().isSource(ip) || s.refreshesBinding(ip, head.AOR, head.CallID) {
+	ip := s.clientIP(transport, src)
+	if s.carriers.snapshot().isSource(src.Addr().Unmap()) || s.refreshesBinding(ip, head.AOR, head.CallID) {
 		return false
 	}
 	if !s.regGuard.countable(ip, head.Branch, head.Nonce, head.AuthKey, replay) {
@@ -260,18 +260,17 @@ func (s *Server) registerStrike(src netip.AddrPort, head fsip.RegisterHead, repl
 // because the AoR's limit is open (shield.register_ban_aor): src is neither
 // a carrier source nor the holder of a live binding of aor (matched by
 // source key, any port, so a phone that moved ports still refreshes).
-func (s *Server) aorLockedFor(src netip.Addr, aor string) bool {
+func (s *Server) aorLockedFor(transport string, src netip.AddrPort, aor string) bool {
 	sh := s.currentShield()
 	if sh == nil || !sh.AORLocked(aor) {
 		return false
 	}
-	src = src.Unmap()
-	if s.carriers.snapshot().isSource(src) {
+	if s.carriers.snapshot().isSource(src.Addr().Unmap()) {
 		return false
 	}
-	key := enumKey(src)
+	key := enumKey(s.clientIP(transport, src))
 	for _, b := range s.loc.ByAOR(aor) {
-		if enumKey(b.Source.Addr()) == key {
+		if enumKey(b.ClientIP()) == key {
 			return false
 		}
 	}
@@ -287,7 +286,7 @@ func (s *Server) refreshesBinding(ip netip.Addr, aor, callID string) bool {
 	}
 	key := enumKey(ip)
 	for _, b := range s.loc.ByAOR(aor) {
-		if b.CallID == callID && enumKey(b.Source.Addr()) == key {
+		if b.CallID == callID && enumKey(b.ClientIP()) == key {
 			return true
 		}
 	}
@@ -306,8 +305,9 @@ func (s *Server) registerOutcome(in bindingInput, res *sip.Response) {
 		// credential-less, mismatched or query request clears nothing
 		// (registerproof.go).
 		if sh := s.currentShield(); sh != nil && s.credentialMatches(in) {
-			sh.ClearStrikes(in.source.Addr(), shield.StrikeRegister)
-			sh.ClearStrikes(in.source.Addr(), shield.StrikeAdmission)
+			client := s.clientIP(in.transport, in.source)
+			sh.ClearStrikes(client, shield.StrikeRegister)
+			sh.ClearStrikes(client, shield.StrikeAdmission)
 			sh.ClearAOR(in.aor)
 		}
 		return
@@ -316,11 +316,11 @@ func (s *Server) registerOutcome(in bindingInput, res *sip.Response) {
 	switch code {
 	case 401, 403, 404, 407:
 		if !stale {
-			s.registerStrike(in.source, in.head, false)
+			s.registerStrike(in.transport, in.source, in.head, false)
 		}
 	}
 	if code == 401 || code == 407 {
-		s.regGuard.challenged(in.source.Addr(), in.head.Branch, nonces)
+		s.regGuard.challenged(s.clientIP(in.transport, in.source), in.head.Branch, nonces)
 	}
 }
 

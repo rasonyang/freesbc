@@ -250,7 +250,7 @@ func adminDeps(edgeSrv *edge.Server, version string, running *config.Config, sto
 			out := make([]admin.Registration, 0, len(page))
 			for _, r := range page {
 				out = append(out, admin.Registration{AOR: r.AOR, User: r.User, Transport: r.Transport,
-					Source: r.Source, ExpiresAt: r.ExpiresAt})
+					Source: r.Source, Client: r.Client, ExpiresAt: r.ExpiresAt})
 			}
 			return out, total
 		},

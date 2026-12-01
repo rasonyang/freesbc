@@ -170,12 +170,8 @@ func (t *streamTable) acquire(ip netip.Addr, carrier bool, lim streamLimits) (st
 	k := streamKey(ip)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if carrier {
-		if t.carrier >= lim.maxCarrier {
-			return refuseGlobalCap, false
-		}
-	} else if t.total-t.carrier >= lim.maxTotal {
-		return refuseGlobalCap, false
+	if why, ok := t.acquireTotalLocked(carrier, lim); !ok {
+		return why, false
 	}
 	if t.perIP[k] >= lim.maxPerIP {
 		return refuseIPCap, false
@@ -188,19 +184,73 @@ func (t *streamTable) acquire(ip netip.Addr, carrier bool, lim streamLimits) (st
 	return 0, true
 }
 
-func (t *streamTable) release(ip netip.Addr, carrier bool) {
+func (t *streamTable) acquireTotalLocked(carrier bool, lim streamLimits) (streamRefusal, bool) {
+	if carrier {
+		if t.carrier >= lim.maxCarrier {
+			return refuseGlobalCap, false
+		}
+	} else if t.total-t.carrier >= lim.maxTotal {
+		return refuseGlobalCap, false
+	}
+	return 0, true
+}
+
+// acquireTotal takes a slot against the global cap only, for a connection
+// whose source is not known until its upgrade request is read (a ws or wss
+// connection from a same-host proxy, forwarded.go). bindIP then takes its
+// per-source slot, and release gives both back.
+func (t *streamTable) acquireTotal(carrier bool, lim streamLimits) (streamRefusal, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if why, ok := t.acquireTotalLocked(carrier, lim); !ok {
+		return why, false
+	}
+	t.total++
+	if carrier {
+		t.carrier++
+	}
+	return 0, true
+}
+
+// bindIP takes the per-source slot of a connection that holds an
+// acquireTotal slot.
+func (t *streamTable) bindIP(ip netip.Addr, lim streamLimits) (streamRefusal, bool) {
 	k := streamKey(ip)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.perIP[k] >= lim.maxPerIP {
+		return refuseIPCap, false
+	}
+	t.perIP[k]++
+	return 0, true
+}
+
+// release gives back a connection's slot. ip is the address it was counted
+// under; the zero Addr means no per-source slot was taken (acquireTotal
+// without bindIP).
+func (t *streamTable) release(ip netip.Addr, carrier bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.total--
 	if carrier {
 		t.carrier--
 	}
+	if !ip.IsValid() {
+		return
+	}
+	k := streamKey(ip)
 	if t.perIP[k] <= 1 {
 		delete(t.perIP, k)
 	} else {
 		t.perIP[k]--
 	}
+}
+
+// perSource is the number of connections counted under ip's key (tests).
+func (t *streamTable) perSource(ip netip.Addr) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.perIP[streamKey(ip)]
 }
 
 // open is the number of open stream connections (tests).
@@ -336,20 +386,36 @@ func (l *streamListener) prepare(raw net.Conn) {
 	ap = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
 	ip := ap.Addr()
 
-	if sh := s.currentShield(); sh != nil && sh.BannedFrom(ap, l.transport) {
-		s.metrics.StreamRefused(refuseBanned)
-		_ = raw.Close()
-		return
-	}
 	carrier := s.carriers.snapshot().isSource(ip)
-	if why, ok := s.streams.acquire(ip, carrier, lim); !ok {
-		s.metrics.StreamRefused(why)
-		_ = raw.Close()
-		return
+	// A ws or wss connection from a local address is a same-host reverse
+	// proxy: its client is named by its upgrade request, so the ban check,
+	// the per-source cap and the connection token wait for it
+	// (bindClient). Until then it is bound by the global cap and the
+	// handshake timeout only.
+	deferred := !carrier && (l.transport == "ws" || l.transport == "wss") && s.isLocal(ip)
+	var slotIP netip.Addr
+	if deferred {
+		if why, ok := s.streams.acquireTotal(false, lim); !ok {
+			s.metrics.StreamRefused(why)
+			_ = raw.Close()
+			return
+		}
+	} else {
+		if sh := s.currentShield(); sh != nil && sh.BannedFrom(ap, l.transport) {
+			s.metrics.StreamRefused(refuseBanned)
+			_ = raw.Close()
+			return
+		}
+		if why, ok := s.streams.acquire(ip, carrier, lim); !ok {
+			s.metrics.StreamRefused(why)
+			_ = raw.Close()
+			return
+		}
+		slotIP = ip
 	}
-	c := &streamConn{Conn: raw, l: l, ap: ap, remote: raw.RemoteAddr().String(), lim: lim, carrier: carrier}
+	c := &streamConn{Conn: raw, l: l, ap: ap, remote: raw.RemoteAddr().String(), lim: lim, carrier: carrier, slotIP: slotIP}
 	s.metrics.StreamConnOpened(l.transport)
-	if sh := s.currentShield(); sh != nil && !sh.AllowRate(ap, l.transport) {
+	if sh := s.currentShield(); !deferred && sh != nil && !sh.AllowRate(ap, l.transport) {
 		// A connection costs the token a datagram does, so a flood of
 		// connections or handshakes from one source meets the same budget as
 		// a flood of requests. Silent, like every shield denial.
@@ -377,12 +443,56 @@ func (l *streamListener) prepare(raw net.Conn) {
 		if !c.readUpgrade() {
 			return
 		}
+		if deferred && !l.bindClient(c) {
+			return
+		}
 	}
 	select {
 	case l.ready <- c:
 	case <-l.done:
 		_ = c.Close()
 	}
+}
+
+// bindClient completes the admission of a ws/wss connection from a local
+// source once its upgrade request is read: the client is the rightmost
+// non-local X-Forwarded-For entry, else the socket's own address (a local
+// script, or a proxy that sets no header, is counted as it always was). The
+// ban check, the per-source connection cap and the connection token then
+// apply to that address. Every refusal closes c, which gives back what was
+// taken so far.
+func (l *streamListener) bindClient(c *streamConn) bool {
+	s := l.s
+	client := c.ap.Addr()
+	fwd := false
+	if a, ok := upgradeClientAddr(c.pending, s.isLocal); ok {
+		client, fwd = a, true
+	}
+	sh := s.currentShield()
+	if sh != nil && sh.BannedFrom(netip.AddrPortFrom(client, c.ap.Port()), l.transport) {
+		s.metrics.StreamRefused(refuseBanned)
+		_ = c.Close()
+		return false
+	}
+	if why, ok := s.streams.bindIP(client, c.lim); !ok {
+		s.metrics.StreamRefused(why)
+		_ = c.Close()
+		return false
+	}
+	c.slotIP = client
+	if sh != nil && !sh.AllowRateFor(client, c.ap, l.transport) {
+		s.metrics.StreamRefused(refuseRate)
+		_ = c.Close()
+		return false
+	}
+	if fwd {
+		c.client = client
+		s.fwd.set(l.transport, c.ap, client)
+		c.forwarded = true
+		s.log.Debug("forwarded client of a local proxy connection",
+			"transport", l.transport, "public_remote", c.remote, "client", client)
+	}
+	return true
 }
 
 // streamConn is one accepted stream connection. sipgo reads it from one
@@ -397,6 +507,13 @@ type streamConn struct {
 	// carrier is whether the connection is to or from a carrier, which
 	// decides the connection cap it was counted against.
 	carrier bool
+	// slotIP is the address the connection is counted under in the per-source
+	// cap (the zero Addr: none yet); client and forwarded are the client a
+	// same-host proxy reported (forwarded.go), counted by every per-source
+	// protection in place of the socket's address.
+	slotIP    netip.Addr
+	client    netip.Addr
+	forwarded bool
 	// unroute removes a dialed connection's local address from the HEP
 	// routes (hepmirror.go); nil on an accepted connection, whose local
 	// address is its listener's.
@@ -503,7 +620,7 @@ func (c *streamConn) observe(data []byte) bool {
 	}
 	if sh := c.l.s.currentShield(); sh != nil {
 		for range charges {
-			if !sh.AllowRate(c.ap, c.l.transport) {
+			if !sh.AllowRateFor(c.clientAddr(), c.ap, c.l.transport) {
 				c.closeFor(closeRate)
 				return false
 			}
@@ -535,6 +652,14 @@ func (c *streamConn) observe(data []byte) bool {
 	return true
 }
 
+// clientAddr is the address the connection's per-source charges count.
+func (c *streamConn) clientAddr() netip.Addr {
+	if c.forwarded {
+		return c.client
+	}
+	return c.ap.Addr()
+}
+
 func (c *streamConn) closeFor(why streamClose) {
 	c.l.s.metrics.StreamClosed(why)
 	_ = c.Close()
@@ -556,12 +681,17 @@ func (c *streamConn) Write(p []byte) (int, error) {
 func (c *streamConn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
+		s := c.l.s
+		// Before the socket closes: once it has, the proxy may reuse the
+		// port for a new connection, whose entry this must not remove.
+		if c.forwarded {
+			s.fwd.del(c.l.transport, c.ap)
+		}
 		err = c.Conn.Close()
 		if c.unroute != nil {
 			c.unroute()
 		}
-		s := c.l.s
-		s.streams.release(c.ap.Addr(), c.carrier)
+		s.streams.release(c.slotIP, c.carrier)
 		s.metrics.StreamConnClosed(c.l.transport)
 		if n := s.loc.RemoveBySourceOn(c.l.transport, c.ap); n > 0 {
 			s.metrics.SetRegistrations(s.loc.Count())
