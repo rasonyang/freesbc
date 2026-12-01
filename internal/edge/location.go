@@ -36,6 +36,10 @@ type Binding struct {
 	// it is the far side of the client's NAT pinhole for UDP, and the
 	// pooled connection key for WS/WSS.
 	Source netip.AddrPort
+	// Client is the client address a same-host reverse proxy reported for
+	// the connection (forwarded.go); the zero Addr when none. The per-source
+	// protections count it in place of Source's address (ClientIP, HasIP).
+	Client netip.Addr
 	// ExpiresAt is when FreeSWITCH said the registration lapses. It is
 	// taken from the 200 OK, never from the phone's request: the registrar
 	// may grant less than was asked for.
@@ -49,6 +53,15 @@ type Binding struct {
 	// that carries no matching credential leaves it as it was (Put). The
 	// call-path credential check compares against it (HasDigestUser).
 	DigestUser string
+}
+
+// ClientIP is the address the per-source protections count the binding's
+// source by: Client when a proxy reported one, else Source's address.
+func (b *Binding) ClientIP() netip.Addr {
+	if b.Client.IsValid() {
+		return b.Client.Unmap()
+	}
+	return b.Source.Addr().Unmap()
 }
 
 // Expired reports whether the binding has lapsed as of now.
@@ -297,13 +310,13 @@ func (l *Location) SourceBinding(transport string, src netip.AddrPort, user stri
 // indexSourceLocked adds b to the source index. Caller holds the lock.
 func (l *Location) indexSourceLocked(b *Binding) {
 	l.bySource[b.Source] = append(l.bySource[b.Source], b)
-	l.byIP[b.Source.Addr().Unmap()]++
+	l.byIP[b.ClientIP()]++
 }
 
 // unindexSourceLocked removes b from the source index. Caller holds the
 // lock.
 func (l *Location) unindexSourceLocked(b *Binding) {
-	ip := b.Source.Addr().Unmap()
+	ip := b.ClientIP()
 	if l.byIP[ip] <= 1 {
 		delete(l.byIP, ip)
 	} else {
@@ -440,6 +453,7 @@ type RegistrationInfo struct {
 	User      string
 	Transport string
 	Source    string // transport source "IP:port"
+	Client    string // client address a same-host proxy reported, or ""
 	ExpiresAt time.Time
 }
 
@@ -464,7 +478,7 @@ func (l *Location) Registrations(user string, limit, offset int) (page []Registr
 			continue
 		}
 		all = append(all, RegistrationInfo{AOR: b.AOR, User: b.User, Transport: b.Transport,
-			Source: b.Source.String(), ExpiresAt: b.ExpiresAt})
+			Source: b.Source.String(), Client: clientString(b), ExpiresAt: b.ExpiresAt})
 	}
 	l.mu.RUnlock()
 	sort.Slice(all, func(i, j int) bool {
@@ -481,4 +495,12 @@ func (l *Location) Registrations(user string, limit, offset int) (page []Registr
 		return []RegistrationInfo{}, total
 	}
 	return append([]RegistrationInfo{}, all[offset:min(offset+limit, total)]...), total
+}
+
+// clientString is the proxy-reported client of b, "" when there is none.
+func clientString(b *Binding) string {
+	if b.Client.IsValid() {
+		return b.Client.String()
+	}
+	return ""
 }

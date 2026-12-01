@@ -363,7 +363,7 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 	body := req.Body()
 
 	if carrier == "" {
-		release, ok := s.admitEarly(src.Addr())
+		release, ok := s.admitEarly(s.clientIP(sip.NetworkToLower(req.Transport()), src))
 		if !ok {
 			s.log.Warn("rejecting call: too many unanswered calls from one source",
 				"public_remote", src.String(), "limit", maxEarlyPerSource, "sip_call_id", fsip.CallID(req))

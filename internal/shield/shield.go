@@ -147,10 +147,20 @@ func (s *Shield) CheckFrom(srcAP netip.AddrPort, userAgent string, transport str
 // its IP, and an abuser is bounded by the IP bucket plus its floor. A global
 // (per_ip: false) limit is one bucket with no class split or floor.
 func (s *Shield) AllowRate(src netip.AddrPort, transport string) bool {
+	return s.AllowRateFor(src.Addr(), src, transport)
+}
+
+// AllowRateFor is AllowRate for a source whose per-IP identity is not its
+// socket's address: client is the address the IP bucket is keyed on (the
+// client a same-host reverse proxy reported), while the carrier class and
+// the per-socket floor (the vouched predicate) stay on the real socket src.
+// With client equal to src.Addr() it is AllowRate.
+func (s *Shield) AllowRateFor(client netip.Addr, src netip.AddrPort, transport string) bool {
 	src = netip.AddrPortFrom(src.Addr().Unmap().WithZone(""), src.Port())
+	client = client.Unmap().WithZone("")
 	rl := s.rateLimit(s.store.Current(), s.isCarrier(src.Addr()))
 	stream := bannableTransport(transport)
-	ipKey := rateKey{src: netip.AddrPortFrom(bucketKey(src.Addr()), 0), stream: stream}
+	ipKey := rateKey{src: netip.AddrPortFrom(bucketKey(client), 0), stream: stream}
 	if s.limiter.take(ipKey, rl.Rate, rl.Interval, rl.PerIP) {
 		return true
 	}
@@ -158,7 +168,11 @@ func (s *Shield) AllowRate(src netip.AddrPort, transport string) bool {
 		s.limiter.take(rateKey{src: src, stream: stream, socket: true}, rl.Rate, rl.Interval, true) {
 		return true
 	}
-	s.log.Debug("shield rate-limited", "source", src)
+	if client != src.Addr() {
+		s.log.Debug("shield rate-limited", "source", src, "client", client)
+	} else {
+		s.log.Debug("shield rate-limited", "source", src)
+	}
 	s.dropsRate.Add(1)
 	return false
 }

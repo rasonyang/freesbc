@@ -965,7 +965,7 @@
     regPage.total = (data && data.total) || 0;
     fillTable("reg", items, regPage.total, function (r) {
       return [monoCell(r.aor), monoCell(r.user), badgeCell(r.transport, "outline"),
-        monoCell(r.source), secCell(r.expires_in)];
+        monoCell(r.client ? r.source + " (client " + r.client + ")" : r.source), secCell(r.expires_in)];
     });
     setPager("reg", regPage, items.length);
   }

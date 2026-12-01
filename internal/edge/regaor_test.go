@@ -28,7 +28,7 @@ func setRegisterBanAOR(h *harness, v string) {
 func strikeFromSource(h *harness, i int, aor string) {
 	src := netip.AddrPortFrom(netip.AddrFrom4([4]byte{198, 51, 100, byte(i)}), 5060)
 	h.srv.regGuard.challenged(src.Addr(), "b", []string{"n"})
-	h.srv.registerStrike(src, fsip.RegisterHead{AOR: aor, Auth: true, Nonce: "n", Branch: "b",
+	h.srv.registerStrike("udp", src, fsip.RegisterHead{AOR: aor, Auth: true, Nonce: "n", Branch: "b",
 		CallID: "cid", AuthKey: uint64(i)}, false)
 }
 

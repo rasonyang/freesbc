@@ -66,7 +66,7 @@ func (s *Server) bindingProof(in bindingInput) (bindingReject, bool) {
 		return rejectBindingNoContact, false
 	case s.credentialMatches(in):
 		return 0, true
-	case s.refreshesBinding(in.source.Addr().Unmap(), in.aor, in.callID):
+	case s.refreshesBinding(s.clientIP(in.transport, in.source), in.aor, in.callID):
 		return 0, true
 	case in.head.Auth:
 		return rejectBindingAuthMismatch, false

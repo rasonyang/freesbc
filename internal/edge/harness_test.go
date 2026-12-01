@@ -539,6 +539,9 @@ type fakeSwitch struct {
 	// carries Authorization gets: a registrar refusing the credential. A
 	// 401 carries a fresh challenge with the same nonce.
 	authStatus int
+	// authUsers, when non-nil, limits authStatus to the REGISTERs whose To
+	// user is in it.
+	authUsers map[string]bool
 	// answerSDP is what the switch answers an INVITE with; %d is its RTP
 	// port.
 	rtpPort int
@@ -935,6 +938,11 @@ func (f *fakeSwitch) onRegister(req *sip.Request, tx sip.ServerTransaction) {
 	challenge := f.challenge && implicitCredential(req)
 	status := f.registerStatus
 	authStatus := f.authStatus
+	if f.authUsers != nil {
+		if to := req.To(); to == nil || !f.authUsers[to.Address.User] {
+			authStatus = 0
+		}
+	}
 	f.mu.Unlock()
 	if authStatus != 0 && !implicitCredential(req) {
 		res := sip.NewResponseFromRequest(req, authStatus, "", nil)

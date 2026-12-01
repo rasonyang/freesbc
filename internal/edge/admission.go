@@ -189,21 +189,26 @@ func (s *Server) admitDialogless(req *sip.Request, src netip.AddrPort) bool {
 // onInvite).
 func (s *Server) dropSilently(reason dropReason, req *sip.Request, src netip.AddrPort, attrs ...any) {
 	s.metrics.AdmissionDropped(reason)
-	s.dropSummary.addAdmission(src.Addr())
+	tr := sip.NetworkToLower(req.Transport())
+	client := s.clientIP(tr, src)
+	s.dropSummary.addAdmission(client)
 	// register_aor_locked is the one exempt drop: the lock is the accepted
 	// trade-off against a distributed brute force, and striking the source
 	// of a locked real AoR would ban the user's whole IP.
 	if reason != dropRegisterAORLocked {
-		s.admissionStrike(src.Addr(), sip.NetworkToLower(req.Transport()))
+		s.admissionStrike(src, tr)
 	}
 	args := append([]any{
 		"reason", reason.String(),
 		"method", req.Method.String(),
-		"transport", sip.NetworkToLower(req.Transport()),
+		"transport", tr,
 		"public_remote", src.String(),
 		"sip_call_id", fsip.CallID(req),
 	}, attrs...)
-	if s.dropWarned.first(reason, src.Addr()) {
+	if client != src.Addr() {
+		args = append(args, "client", client.String())
+	}
+	if s.dropWarned.first(reason, client) {
 		s.log.Warn("public request dropped by admission; further drops from this source are logged at debug", args...)
 		return
 	}
@@ -218,16 +223,18 @@ func (s *Server) dropSilently(reason dropReason, req *sip.Request, src netip.Add
 // port must recover), and the shield counts only after a sustained number
 // of drops in a window, never one datagram. The drop itself is already
 // silent, so the ban only stops the parsing cost.
-func (s *Server) admissionStrike(ip netip.Addr, transport string) {
+func (s *Server) admissionStrike(src netip.AddrPort, transport string) {
 	sh := s.currentShield()
 	if sh == nil {
 		return
 	}
-	ip = ip.Unmap()
-	if s.carriers.snapshot().isSource(ip) || s.loc.HasIP(ip) {
+	// The carrier test is on the real socket; everything else counts the
+	// client a same-host proxy reported (forwarded.go).
+	client := s.clientIP(transport, src)
+	if s.carriers.snapshot().isSource(src.Addr().Unmap()) || s.loc.HasIP(client) {
 		return
 	}
-	sh.StrikeOn(ip, shield.StrikeAdmission, transport)
+	sh.StrikeOn(client, shield.StrikeAdmission, transport)
 }
 
 // malformedStrike counts one malformed public read (a UDP datagram or a
@@ -249,8 +256,8 @@ func (s *Server) malformedStrike(info sip.TransportReadProps) {
 	if err != nil {
 		return
 	}
-	ip := ap.Addr().Unmap()
-	if s.carriers.snapshot().isSource(ip) || s.loc.HasIP(ip) {
+	ip := s.clientIP(info.Transport, ap)
+	if s.carriers.snapshot().isSource(ap.Addr().Unmap()) || s.loc.HasIP(ip) {
 		return
 	}
 	s.dropSummary.addMalformed(ip)

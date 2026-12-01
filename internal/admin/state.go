@@ -18,6 +18,7 @@ type Registration struct {
 	User      string
 	Transport string
 	Source    string // transport source "IP:port"
+	Client    string // client address a same-host proxy reported, or ""
 	ExpiresAt time.Time
 }
 
@@ -163,13 +164,17 @@ func (s *Server) handleRegistrations(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	items := make([]map[string]any, 0, len(regs))
 	for _, g := range regs {
-		items = append(items, map[string]any{
+		item := map[string]any{
 			"aor":        g.AOR,
 			"user":       g.User,
 			"transport":  g.Transport,
 			"source":     g.Source,
 			"expires_in": secondsUntil(g.ExpiresAt, now),
-		})
+		}
+		if g.Client != "" {
+			item["client"] = g.Client
+		}
+		items = append(items, item)
 	}
 	writeJSON(w, map[string]any{"items": items, "total": total, "limit": limit, "offset": offset})
 }

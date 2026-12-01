@@ -145,7 +145,7 @@ func TestAdmissionBanSparesCarrierSource(t *testing.T) {
 	h := startHarnessFull(t, false, false, "127.0.0.0/8")
 	setAdmissionBan(h, "1/5m")
 	for i := 0; i < 5; i++ {
-		h.srv.admissionStrike(guardSrc, "udp")
+		h.srv.admissionStrike(netip.AddrPortFrom(guardSrc, 5999), "udp")
 	}
 	if bannedLoopbackUDP(h) {
 		t.Fatal("a carrier source was banned by admission strikes")

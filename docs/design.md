@@ -1047,6 +1047,28 @@ own listener (`streamListener`) and bounds every stream transport the same way.
   handshake (tls, wss) and, for ws/wss, receives the whole HTTP upgrade
   request, each within `streamHandshakeTimeout` (10 s); a failure is
   `closed{handshake}`.
+- **Same-host proxy (`forwarded.go`).** A ws/wss connection whose source is a
+  local address (loopback or an interface address, `localAddrSet`, snapshotted
+  in `New`) is a reverse proxy on the same host, and `prepare` defers its
+  per-source admission: it takes only a global slot (`streamTable.acquireTotal`)
+  and does the TLS handshake and `readUpgrade`; `streamListener.bindClient`
+  then takes the client from the upgrade request's `X-Forwarded-For`
+  (`upgradeClientAddr`: the rightmost entry that is not local, a non-address
+  entry ending the walk with no result) and applies the ban check, the
+  per-source cap (`streamTable.bindIP`) and the connection token to it, or to
+  the socket address when there is no usable header. A forwarded connection is
+  entered in `Server.fwd` (`forwardTable`, a leaf lock) under its transport and
+  real `IP:port`, and `streamConn.Close` removes it and releases the slot under
+  `streamConn.slotIP`, the address it was counted under. Every per-source
+  protection reads the client through `Server.clientIP` / `clientAP`
+  (read-filter ban and rate, `guard`'s scanner verdict, `admissionStrike`,
+  `malformedStrike`, the REGISTER strikes and `regGuard`, `enumLimiter`, the AoR
+  lock exemption, `admitEarly`, `Location.HasIP`, which counts
+  `Binding.ClientIP`); the connection's identity (sipgo's pool, `Binding.Source`,
+  dialog routes, `requireFlow`, the subscription cap, the HEP mirror) stays on
+  the real socket, and so does the shield's per-socket floor
+  (`Shield.AllowRateFor`) and every carrier test. A non-local source's header is
+  ignored. `withLocalAddrs` is the test seam for what counts as local.
 - **Carrier connections.** A connection FreeSBC dials to a tcp/tls carrier and
   one accepted from a carrier source (a resolved carrier address or
   `edge.carrier_sources`) is counted against `streamMaxCarrierConns` (1024),
@@ -4777,6 +4799,12 @@ be used to read an environment variable.
 
 ### 14.2 Deployment assumptions (not all enforced by the code)
 
+- **A same-host proxy names its clients.** A ws/wss connection from a local
+  address has its `X-Forwarded-For` trusted (§7.1a), so any process on the host
+  that can reach the `ws` port can name an arbitrary client address and charge
+  strikes to it. The `ws` port must not be reachable from outside the host, and
+  a proxy on another host shares one source for every per-source limit
+  (docs/edge.md).
 - **In the single-IP layout the switch is identified by its source IP.** A
   forged switch source reaching udp/5060 takes the trusted path and skips the
   shield, and FreeSBC does not defend against this; ingress filtering is out
