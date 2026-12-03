@@ -1,0 +1,183 @@
+# Installing FreeSBC with a coding agent
+
+This page is written for a coding agent (Claude Code, Codex, OpenCode, pi) that a person has asked to install FreeSBC on the machine it runs on. Follow it in order. Everything here uses `install.sh`, `freesbc init` and `freesbc check` as they are; the human-oriented reference is [install.md](install.md), and every config key is in [config.md](config.md).
+
+Rules that hold for every step:
+
+- Ask the person; do not guess an address. Show each value you detected and wait for a yes before you use it.
+- Never open a firewall or security-group port, never change the switch, and never start or restart a service that carries calls, without the person's explicit confirmation. See [When to stop and ask](#when-to-stop-and-ask).
+- Never read, print, log or ask for a password, a password hash or a TLS private key. See [Secrets](#secrets).
+- When a command fails, report the output and the documented fix from [Failures](#failures). Do not retry in a loop and do not work around a check.
+
+## Preflight
+
+Run these and report the result before you ask anything. They need `curl`, and `ip` and `ss` from `iproute2`, which a stock Ubuntu or Debian server has; if one is missing, say so and ask before you install a package.
+
+1. OS and CPU: `uname -s` and `uname -m`. Release builds exist for `Linux` and `Darwin` on `x86_64`/`amd64` and `aarch64`/`arm64`; anything else is not installable with the script (see [Build from source](install.md#build-from-source)).
+2. Root: `id -u`. `0` is root.
+3. systemd: `test -d /run/systemd/system`. The service step of the script runs only on Linux, with systemd running, as root, and without `--no-service`. On every other path the script installs the binary alone and says what it skipped; say the same to the person.
+4. An existing config: `test -e /etc/freesbc/freesbc.yaml`. If it exists it is never overwritten, by the script or by `init`. Keep it, do not ask for addresses, and go to [Verify and start](#verify-and-start) (running `check` on it) after the install step.
+5. A dry run: `curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install.sh | sh -s -- --dry-run`. It downloads and verifies the release into a temporary directory, then prints every change it would make (binary, user, directories, unit, `systemctl`, `init`, `chown`, `chmod`) and makes none. Show the output to the person.
+6. Ports already bound on this host, so a conflict shows up before `run` does: `ss -lunp` and `ss -ltnp`. `check` does not bind a configured port, so only `run` finds a taken one.
+
+If you are not root, the script falls back to `sudo` for the binary directory when it is not writable, and `sudo` may prompt for a password. Do not handle a password: give the person the exact command to run themselves, or install without root into a directory the person owns with `FREESBC_PREFIX=$HOME/.local` and `--no-service`.
+
+## Questions to ask
+
+Ask all of these before you run anything that writes a config. Each has a default; offer it, and wait for the answer.
+
+| Question | Key | Default |
+|---|---|---|
+| Where is the switch (FreeSWITCH or Asterisk)? A literal `IP:port`, not a host name. | `edge.switch` | none; required |
+| Which address of this host faces the switch? | `private.ip` | the local address that routes to the switch |
+| Which address of this host does the public socket bind? | `public.bind` | the local address toward the default route |
+| Which public address do phones and carriers use to reach this host? | `public.ip` | none; see [Public address](#public-address) |
+| Which UDP port for SIP? | `edge.listen.udp` | `5060` |
+| Do browsers (WSS) or TLS phones connect, and where is the certificate? | `edge.listen.wss`, `edge.listen.tls`, top-level `tls` | none; see [WSS and TLS](#wss-and-tls) |
+
+The defaults for `private.ip` and `public.bind` come from the kernel's route table. On a host with two addresses the default route may be the one that faces the switch, so pass `public.bind` explicitly.
+
+## Public address
+
+You find a candidate; the person confirms it; you pass it explicitly. Never let `init` find it for you.
+
+1. Find a candidate: list the interface addresses (`ip -br addr`, `ifconfig` on macOS), and if none of them is a public address, ask the cloud metadata service or an address-echo service yourself, for example `curl -fsS https://api.ipify.org`. Say which source you used.
+2. Show it to the person and wait for a yes. A wrong `public.ip` is advertised to every phone and carrier.
+3. Pass it as `FREESBC_PUBLIC_IP` (script) or `--public-ip` (`freesbc init`). With `init` run directly, also pass `--no-public-lookup`.
+
+Why: without a terminal, `init` looks the address up itself when none is given (`LookupPublicIP`, `internal/app/init_detect.go`: `https://api.ipify.org`, then the EC2-compatible instance metadata service). When both fail it prints `public.ip: lookup failed (...)` and `public.ip: no address found, using public.bind <address> (a host with a direct public IP)` and exits 0, so on a host behind a NAT it writes a private address as `public.ip` without an error (`Init`, `internal/app/init.go`). An explicit `--public-ip` or `FREESBC_PUBLIC_IP` skips every lookup. `install.sh` has no way to pass `--no-public-lookup`, but it needs none: it writes the config only when `FREESBC_PUBLIC_IP` is set, so its `init` never looks anything up.
+
+## Topologies
+
+There are two. Tell them apart with the interface list and the confirmed public address.
+
+**Two addresses.** The host has one address that faces the switch (`private.ip`) and one that faces the internet (`public.bind`). The public address is either on that second interface (then `public.ip` equals `public.bind`) or is the NAT address in front of it (then `public.ip` differs from `public.bind`; see the [1:1 NAT checklist](config.md#11-nat-checklist)). This is the stronger layout. `private.ip` and `public.bind` must differ.
+
+**Single-IP host behind a 1:1 NAT.** The host has one address on its NIC (private, such as `10.77.0.2`), the confirmed public address is not on any interface, and the provider's NAT forwards ports to the host without translating them. `private.ip` and `public.bind` are both that one address, `public.ip` is the NAT address, `edge.listen.udp` is set, and the switch must be on a private address. One UDP socket serves both sides and the switch is trusted by its source IP, which is a weaker trust model: read [Single-IP host behind a 1:1 NAT](edge.md#single-ip-host-behind-a-11-nat) and tell the person so. For a carrier on this layout the ordered go-live steps are in [single-ip-carrier.md](single-ip-carrier.md).
+
+The test: one non-loopback interface address and a public address that is not on it means single-IP behind NAT. `private.ip` equal to `public.bind` with `public.ip` equal to them too (no NAT) is refused: add a second address or NIC.
+
+## Install
+
+Pick the path by the preflight result. Use the confirmed values; the examples use `10.77.0.10:5060` for the switch, `10.77.0.2` for `private.ip`, `203.0.113.7` for `public.ip` and `172.31.5.10` for `public.bind`.
+
+**Path A: service path (Linux, systemd running, root).** Setting all three of `FREESBC_SWITCH`, `FREESBC_PRIVATE_IP` and `FREESBC_PUBLIC_IP` makes the script write `/etc/freesbc/freesbc.yaml` with `freesbc init`, set it to `root:freesbc` mode 0640 and run `freesbc check` on it. `FREESBC_PUBLIC_BIND` and `FREESBC_UDP_PORT` are read by that `init` as well; always set `FREESBC_PUBLIC_BIND`.
+
+```sh
+curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install.sh |
+  FREESBC_SWITCH=10.77.0.10:5060 FREESBC_PRIVATE_IP=10.77.0.2 \
+  FREESBC_PUBLIC_IP=203.0.113.7 FREESBC_PUBLIC_BIND=172.31.5.10 sh
+```
+
+The script creates the `freesbc` user, `/etc/freesbc` and `/etc/systemd/system/freesbc.service`, and never enables or starts the service.
+
+**Path B: every other path.** On any other path (not root, no systemd, macOS, or `--no-service`) the script ignores `FREESBC_SWITCH`, `FREESBC_PRIVATE_IP` and `FREESBC_PUBLIC_IP` and does not warn. Install first, then run `freesbc init` with flags yourself:
+
+```sh
+curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install.sh | sh
+freesbc init -c freesbc.yaml --switch 10.77.0.10:5060 --private-ip 10.77.0.2 \
+  --public-ip 203.0.113.7 --public-bind 172.31.5.10 --no-public-lookup
+```
+
+This is also how to write the config on a systemd host where you ran the script with no variables (the script then prints these steps; as root, write to `/etc/freesbc/freesbc.yaml`, then `chown root:freesbc` and `chmod 0640` it). `init` never prompts without a terminal, refuses an existing file, validates what it writes with the same rules as `check`, and creates the file with mode 0600. `--udp-port N` sets `edge.listen.udp`.
+
+Add `FREESBC_VERSION=vX.Y.Z` to pin a release. With `cosign` installed the script also checks the signature of `SHA256SUMS`; do not set `FREESBC_VERIFY=off` unless the person asks ([Integrity](install.md#integrity)).
+
+## WSS and TLS
+
+`init` has no flags for WSS, TLS or carriers. Edit the YAML after `init`, following [config.md](config.md#tls) and [edge.listen](config.md#edgelisten):
+
+- add `wss: 443` (or another port) and/or `tls: 5061` under `edge.listen`;
+- add the top-level `tls` section with `cert` and `key` paths, for example under `/etc/freesbc/`.
+
+A port below 1024 works: the unit grants `CAP_NET_BIND_SERVICE`. The person places the certificate and key files, readable by the `freesbc` group (`root:freesbc`, mode 0640). The key never passes through the conversation: do not ask for it, do not `cat` it, and refer to it by path only. Then run `freesbc check -c /etc/freesbc/freesbc.yaml`; `check --deploy` in the next step opens the files.
+
+## Secrets
+
+- `admin.password_hash`, TLS private keys and any password never appear in the conversation, in a command you write or in a log. The environment-file wrapper in [Environment file](install.md#environment-file) is the one accepted exception on the host: you never see the value, but it expands the file into that one process's arguments, which other local users can read while it runs.
+- A config written by `install.sh` or by `init` without a terminal has no `admin:` section. The WebUI, `/metrics` and the drain used for upgrades need it.
+- To add it, the person runs `freesbc hash-password` themselves (it prompts twice without echo) and puts the result in `/etc/freesbc/freesbc.env` as a `KEY=value` line (`root:freesbc`, mode 0640; see [Environment file](install.md#environment-file)). You add to the YAML only the reference, for example `password_hash: "${FREESBC_ADMIN_HASH}"` under `admin` with `listen: 127.0.0.1:8080`, and check it as the page describes, because `check` does not read the environment file.
+- `admin` is restart-only. On a host with live calls that is a restart the person decides on; on a fresh install it takes effect at the first start.
+
+## Verify and start
+
+1. `sudo -u freesbc /usr/local/bin/freesbc check --deploy --local-addresses -c /etc/freesbc/freesbc.yaml` (use the binary path the script printed; add the environment-file wrapper from [Environment file](install.md#environment-file) when the config uses `${VAR}`). Running as the `freesbc` user proves the service can read the config and the TLS files. The check opens the TLS pair, carrier CA files and HEP files, prints each certificate's subject, SANs, issuer and not-after (expired is an error, under 30 days a warning), confirms `public.bind` and `private.ip` are on this host, and binds no configured port. It exits 1 on any failure.
+2. Read the NAT section of its output. `NAT mode ... REQUIRED forwards` lists the ports the provider's NAT must forward. It also prints a note, which is not an error, for each UDP socket buffer cap below the request; see [Failures](#failures).
+3. Report the result to the person: the check output, the ports ([Ports and the switch](#ports-and-the-switch)), and what is left. Ask: "May I enable and start FreeSBC now?"
+4. Only after a yes: `systemctl enable --now freesbc`, then `journalctl -u freesbc -n 50 --no-pager`. A healthy start logs `media planes ready`, `freesbc started` and then `edge proxy listening` (with `advertised` and `bind` lists). Only `edge proxy listening` proves the sockets are bound: a start that fails logs the first two as well, then `edge proxy exited` at Error with the cause, and exits 1. systemd retries every 5 s: read the error in the journal and report it, do not wait for a retry to succeed.
+5. First registration. When a phone registers, the log has `registration accepted aor=... transport=... public_remote=...` at Info. A challenge is Debug only. A failure is `registration rejected` with `status=`. See [Troubleshooting](troubleshooting.md) for calls that connect and then drop.
+6. First call. A call from a client to the switch logs `proxying INVITE upstream` (`direction=public->private`); from the switch to a client, `proxying INVITE to client`; from the switch to a carrier, `proxying INVITE to carrier`. A browser call adds `webrtc media established`. One `call ended` line with `reason` and `terminated_by` closes each confirmed call, and a call that never connected writes `invite failed` instead. The person places the calls; you read the log.
+
+## Register the skill
+
+When `check` passes, `freesbc skill` prints a `SKILL.md` (the Agent Skills format) embedded in the binary, so it matches the installed version. It teaches operation: config changes, reload and restart, carriers, reading a call, and what needs a person. Save it for the tool you are, creating the directory first:
+
+| Tool | Personal (user-level) location |
+|---|---|
+| Claude Code | `~/.claude/skills/freesbc/SKILL.md` |
+| Codex | `~/.agents/skills/freesbc/SKILL.md` |
+| OpenCode | `~/.config/opencode/skills/freesbc/SKILL.md` (it also reads `~/.agents/skills/` and `~/.claude/skills/`) |
+| pi | `~/.agents/skills/freesbc/SKILL.md` |
+
+```sh
+# Codex and pi; use your own tool's directory from the table.
+mkdir -p ~/.agents/skills/freesbc
+freesbc skill > ~/.agents/skills/freesbc/SKILL.md
+```
+
+Tool locations change between versions. These were confirmed against each tool's documentation (Claude Code skills, Codex skills, OpenCode skills, pi `docs/skills.md`); if your tool's documentation says otherwise, or the skill does not appear in its list after a restart of the session, follow your tool's documentation and tell the person where you put it. Write only to the personal location; do not install the skill into a project repository.
+
+## Ports and the switch
+
+Print these for the person; do not act on them. Derive the list from the config you wrote, not from this page.
+
+Ports to open from the internet, on `public.bind` (the provider's security group, the host firewall, and the NAT forward when `public.ip` differs from `public.bind`):
+
+- every `edge.listen` entry: `udp` over UDP; `tcp`, `tls` and `wss` over TCP (the port numbers in the file). A `ws` listener is for a TLS proxy on the same host: do not open it;
+- the `rtp` range (default `20000-29999`) over UDP, the same port numbers on both sides of a NAT;
+- nothing for `admin` (it stays on loopback) and nothing for the private side.
+
+`freesbc check` prints the NAT forwards when `public.ip` differs from `public.bind`. On the single-IP layout, only the carrier's and the switch's addresses need to reach those ports ([single-ip-carrier.md](single-ip-carrier.md#1-before-the-config-forwards-and-security-group)).
+
+The private side is one UDP socket, `private.ip:5060` (the shared socket's port in the single-IP layout is `edge.listen.udp`). The switch must send everything to it and accept SIP only from `private.ip`. The full list is [Switch-side requirements](edge.md#switch-side-requirements), with verified FreeSWITCH and Asterisk configurations in [`examples/switch/`](../examples/switch/README.md): point carrier gateways and registrations at FreeSBC as outbound proxy, make each `edge.carriers` entry equal the Request-URI host the switch uses, never trust a request by FreeSBC's address on the client port, and restrict the carrier port to `private.ip`. Give the person this list. Do not edit the switch.
+
+## Host that already runs ai-native-callcenter
+
+A host with an [ai-native-callcenter](https://github.com/rasonyang/ai-native-callcenter) stack has it under `/opt/aicc` (`test -d /opt/aicc`). Do not use the questions and topologies above for it. Follow that project's [`deploy/single-host-sbc.md`](https://github.com/rasonyang/ai-native-callcenter/blob/main/deploy/single-host-sbc.md), which is the source of the addresses, ports and config for this layout (the switch and FreeSBC's private side on loopback addresses, public listeners for SIP, WSS and RTP on the NIC). Read it, take every value from it, and do not copy values from this page or from memory.
+
+Two things stay yours: the public address is confirmed by the person as in [Public address](#public-address), and the guide's step that moves the switch to loopback restarts that stack's switch and application. It belongs to that guide, and you run it only after the person confirms. FreeSBC's side is the same as above: `check --deploy --local-addresses` as the `freesbc` user, then the person's yes before `systemctl enable --now freesbc`, and the ports and switch-side steps printed for the person.
+
+## Upgrade
+
+The one-node drain, restart and verify sequence is in [Restart and upgrade on one node](install.md#restart-and-upgrade-on-one-node). It drains through the admin API, so the config needs an `admin` section first: see [Secrets](#secrets). A config without one cannot drain; say so, and leave the restart to the person (a plain restart drops every call). Installing a new binary with the script does not restart anything. The person runs the drain script, because it needs the admin password.
+
+## Uninstall
+
+The steps, each optional after the first, are in [Uninstall](install.md#uninstall). Run none of them unless the person asks, and stop the service only after they confirm.
+
+## Failures
+
+| Symptom | Cause | What to do |
+|---|---|---|
+| `freesbc-install: keeping the existing /etc/freesbc/freesbc.yaml`, or `freesbc: <path> already exists; refusing to overwrite` | A config is already there; neither the script nor `init` replaces one. | Keep it. Run `check` on it and report; edit it only if the person asks. |
+| `freesbc-install: systemd is not running; skipping the service setup` or `not root; skipping the service setup` | The service step did not run, and `FREESBC_SWITCH` and the others were ignored. | Tell the person what was skipped. Run `freesbc init` with flags (Path B), or have the person re-run the script with `sudo`. |
+| `proxy: public.bind <ip> is not assigned to any local interface` (same for `private.ip`; from `check --deploy --local-addresses` and `run`) | The address is not on this host. Behind a NAT `public.bind` is the host's own private address, not `public.ip`. | Compare with `ip -br addr`; correct the key with the person. |
+| `private.ip: "<ip>" must differ from public.bind; the two sides need separate sockets`, or `init: private.ip and public.bind are both <ip>: FreeSBC needs two addresses ...` (`validateTopology`, `internal/config/validate.go`) | One address on both sides with no NAT (`public.ip` equals `public.bind`). | Add a second IP or NIC (a VLAN or loopback alias works for the private side), or confirm whether the host is behind a 1:1 NAT. |
+| `private.ip: "<ip>" is shared with public.bind but is not a private or CGNAT address ...`, or an `edge.switch` error naming "private or CGNAT" | The single-IP layout needs private addresses for the shared address and the switch. | Read [Single-IP host behind a 1:1 NAT](edge.md#single-ip-host-behind-a-11-nat); use the two-address layout if it does not apply. |
+| `proxy listen udp://<addr>: ... address already in use` at `run` (not at `check`) | Another process holds the port (`ss -lunp`, `ss -ltnp`). | Tell the person which process. Do not stop it. Pick another port with the person (`--udp-port`, or `edge.listen`) or let them free it. |
+| `tls.cert/tls.key <files>: ...` or `certificate expired <time>` from `check --deploy` | The file is unreadable by the `freesbc` user, malformed, or past its not-after. | For a permission error, the group `freesbc` needs read on the files (`root:freesbc`, mode 0640). For an expired or bad certificate, the person renews it; a renewed one is served only after a restart. Report; do not loop. |
+| `net.core.rmem_max <n> < 8388608 requested by every UDP SIP socket ...` (also `wmem_max`) | A note, not an error: the kernel caps the UDP socket buffers, and datagrams may drop under bursts. | Print the sysctl drop-in from [UDP socket buffers](install.md#udp-socket-buffers) and leave applying it to the person. It takes effect when the service starts. |
+| `public.ip: lookup failed (...)` followed by `no address found, using public.bind ...`, exit 0 | `init` looked the address up itself and fell back to `public.bind`. | Run `init` again with an explicit, confirmed `--public-ip` and `--no-public-lookup`. Remove the config it wrote first only if the person agrees. |
+| `edge.switch "<value>" is not a literal IP or IP:port (hostnames are not resolved)` from `init`, `edge.switch[0]: "<host>" is not a literal IP` from `check`, or `init: the switch address is required` | The switch must be a literal address. | Ask the person for the switch's IP. |
+
+## When to stop and ask
+
+Stop and ask the person before:
+
+- starting, restarting, reloading or stopping `freesbc`, or any other service on the host (the switch, another stack);
+- changing a firewall, a security group, a NAT or a router, or the switch's configuration. Print what is needed and leave it to them;
+- anything that needs a password, a hash or a private key;
+- writing a config over a file that exists, or removing anything;
+- placing a call or running a test that sends traffic to a carrier.
+
+On a failing `check`, report the output and the documented fix from [Failures](#failures) once, and wait.

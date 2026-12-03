@@ -320,3 +320,25 @@ echo "draining: $(api "$ADMIN/api/drain" | field draining)   (must be false)"
 ```
 
 The unit has `Restart=on-failure`, so a restart that fails to start is retried every 5 s and the health wait times out: read `journalctl -u freesbc`.
+
+## Uninstall
+
+Stopping the service drops every call it carries (see [Reload and signals](#reload-and-signals)); [drain the node](#restart-and-upgrade-on-one-node) first when calls matter. The install script made only the things below, so this removes all of it. As root, on a host where the script prepared the service:
+
+```sh
+systemctl disable --now freesbc
+rm /etc/systemd/system/freesbc.service
+rm -r /etc/systemd/system/freesbc.service.d   # only if `systemctl edit freesbc` made a drop-in
+systemctl daemon-reload
+systemctl reset-failed freesbc 2>/dev/null || true
+rm /usr/local/bin/freesbc                     # $FREESBC_PREFIX/bin/freesbc if the install used a prefix
+rm -f /usr/local/bin/freesbc.prev             # the copy the upgrade steps keep
+```
+
+Without the service step (macOS, not root, `--no-service`) only the binary was installed: remove it from `$FREESBC_PREFIX/bin` (default `/usr/local/bin`), and delete any `freesbc.yaml` you wrote by hand.
+
+The next steps are separate and optional. Each deletes something the installer or you put there, so do one only when you want that thing gone:
+
+- The configuration: `rm -r /etc/freesbc` removes `freesbc.yaml`, `freesbc.env` (which may hold an `admin.password_hash`) and any certificate or key you stored there. Copy out a certificate you still need first.
+- The service user: `userdel freesbc`. `useradd --system` normally creates a `freesbc` group of the same name, and `userdel` removes it with the user; if `getent group freesbc` still prints it afterwards, run `groupdel freesbc`. Remove the user after `/etc/freesbc`, since the directory's group is `freesbc`.
+- The socket buffer drop-in: `rm /etc/sysctl.d/90-freesbc.conf`, if you created it from the install script's or `check --deploy`'s suggestion (see [UDP socket buffers](#udp-socket-buffers)). The values it set stay in the kernel until the next boot or `sysctl --system`, and other software on the host may rely on them.

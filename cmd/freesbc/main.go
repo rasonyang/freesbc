@@ -4,9 +4,11 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -33,7 +35,14 @@ Usage:
   freesbc version                   print the version and exit
   freesbc hash-password             print a bcrypt hash for admin.password_hash
                                     (prompts on a terminal, else reads one line of stdin)
+  freesbc skill                     print the SKILL.md for a coding agent operating this build
 `
+
+// skillText is the Agent Skills file `freesbc skill` prints, embedded so it
+// always matches the installed binary.
+//
+//go:embed SKILL.md
+var skillText []byte
 
 // version is the build version, overridable via `-ldflags "-X main.version=…"`.
 var version = "dev"
@@ -74,6 +83,10 @@ func run(args []string) int {
 	// in shell history and the process list.
 	if cmd == "hash-password" {
 		return hashPasswordCmd(args[1:])
+	}
+	// skill prints the embedded SKILL.md; like version it takes no arguments.
+	if cmd == "skill" {
+		return skillCmd(args[1:], os.Stdout, os.Stderr)
 	}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	cfgPath := fs.String("c", "freesbc.yaml", "path to config file")
@@ -174,6 +187,24 @@ func run(args []string) int {
 		fmt.Fprint(os.Stderr, usage)
 		return 2
 	}
+}
+
+// skillCmd writes the embedded SKILL.md to out. Only -h/--help is accepted
+// as an argument; anything else is a usage error.
+func skillCmd(args []string, out, errw io.Writer) int {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprint(out, "usage: freesbc skill\n\nPrints the SKILL.md embedded in this build to stdout.\n")
+		return 0
+	}
+	if len(args) > 0 {
+		fmt.Fprintf(errw, "freesbc skill: unexpected argument %q (skill takes no arguments)\n\n%s", args[0], usage)
+		return 2
+	}
+	if _, err := out.Write(skillText); err != nil {
+		fmt.Fprintf(errw, "freesbc skill: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 // withSignals runs fn under a context cancelled by the first SIGINT or
