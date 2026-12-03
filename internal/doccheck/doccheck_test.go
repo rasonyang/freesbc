@@ -1,4 +1,5 @@
-// Package doccheck keeps the code citations in the Markdown docs valid.
+// Package doccheck keeps the code citations in the Markdown docs valid. It
+// covers README.md, CLAUDE.md, docs/ and the SKILL.md embedded in the binary.
 //
 // The docs cite code by symbol and file, never by line number, because line
 // numbers rot with every edit. This package has no non-test code; it is a
@@ -413,7 +414,8 @@ func repoRoot(t testing.TB) string {
 	}
 }
 
-// docFiles lists the documents to check as repo-relative or given paths.
+// docFiles lists the documents to check as repo-relative or given paths:
+// README.md, CLAUDE.md, the SKILL.md embedded in the binary and docs/*.md.
 func docFiles(t testing.TB, root string) []string {
 	t.Helper()
 	if env := os.Getenv("DOCCHECK_FILES"); env != "" {
@@ -425,7 +427,7 @@ func docFiles(t testing.TB, root string) []string {
 		}
 		return out
 	}
-	out := []string{"README.md", "CLAUDE.md"}
+	out := []string{"README.md", "CLAUDE.md", "cmd/freesbc/SKILL.md"}
 	err := filepath.WalkDir(filepath.Join(root, "docs"), func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err

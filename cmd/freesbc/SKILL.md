@@ -1,0 +1,54 @@
+---
+name: freesbc
+description: Operate an installed FreeSBC edge SIP/WebRTC session border controller. Load it when asked to change, reconfigure, restart, upgrade, monitor or troubleshoot a FreeSBC install, add or change a carrier, or work out why a call failed or dropped. It does not cover installing FreeSBC.
+---
+
+# Operating FreeSBC
+
+FreeSBC is a stateful SIP proxy that sits between the public internet and one SIP switch (FreeSWITCH or Asterisk) on a private LAN. This skill is for running an install that already exists. The text is embedded in the binary: `freesbc skill` prints the version that matches the installed build. Docs: https://github.com/rasonyang/freesbc/blob/main/docs/ (the repo's `docs/` directory; the doc names below are files in it).
+
+## The config is the product surface
+
+- One YAML file, packaged path `/etc/freesbc/freesbc.yaml` (root:freesbc, mode 0640). Every key is in https://github.com/rasonyang/freesbc/blob/main/docs/config.md. Unknown keys are errors. Do not invent keys; read config.md.
+- Always pass `-c`. A positional path is a usage error.
+- Check every change before it is applied, in two steps:
+  1. `freesbc check -c <file>` parses and validates only.
+  2. On the target host, as the service user: `sudo -u freesbc freesbc check --deploy --local-addresses -c /etc/freesbc/freesbc.yaml`. It opens the TLS, CA and HEP files the way `run` does, prints certificate expiry, and checks `public.bind` and `private.ip` are local. It binds no configured port, so it is safe next to the running process.
+- `${VAR}` values (such as `admin.password_hash`) come from `/etc/freesbc/freesbc.env`, which `check` does not read; see "Environment file" in https://github.com/rasonyang/freesbc/blob/main/docs/install.md for how to check such a config.
+- Edit the file, check it, save it. There is no write API and no SIGHUP.
+
+## What a change needs
+
+- Only `shield.*` is hot: the file watcher validates and applies it when the file is saved. A bad edit leaves the previous config running and logs the error.
+- Every other key (`public`, `private`, `rtp`, `tls`, all of `edge`, `admin`, `hep`) is read at startup. A save that edits one is still logged as a warning listing the keys, and the running process keeps its old values until restart. The classes are in the "Reload classes" section of config.md.
+- A restart drops every call (no BYE is sent) and loses client bindings, carrier registrations, bans and the drain state. Restart sequence for one node: "Restart and upgrade on one node" in https://github.com/rasonyang/freesbc/blob/main/docs/install.md. In short: record the running version, check the config with `--deploy --local-addresses`, drain (`POST /api/drain`), wait for `active_calls` to reach 0 or a deadline, `systemctl restart freesbc`, verify the version and drain state, make a test call per path. The drain uses the admin API, so the config needs an `admin:` section. With two nodes see https://github.com/rasonyang/freesbc/blob/main/docs/two-node.md.
+- A drain refuses new carrier calls with 503 (and answers carrier OPTIONS 503) while client calls stay admitted. It is a short outage by design.
+
+## Carriers
+
+- `edge.carriers` maps a name to `host[:port]` (or a mapping with `transport`, `ca_file`, `client_cert`, `client_key`) and is an allowlist: the switch's Request-URI must equal the entry. `edge.carrier_sources` adds inbound IPs or CIDRs. Both are restart-only. Reference: config.md.
+- The switch must use FreeSBC as outbound proxy for each carrier (FreeSWITCH gateway `proxy`, `outbound-proxy`, `register-proxy`; Asterisk `outbound_proxy` with `;lr`) and must not trust FreeSBC's IP on the client port. The normative list is "Switch-side requirements" in https://github.com/rasonyang/freesbc/blob/main/docs/edge.md. Single-IP layout behind a 1:1 NAT: https://github.com/rasonyang/freesbc/blob/main/docs/single-ip-carrier.md. Switch examples are in the repo's `examples/switch/`.
+- Carrier accounts, line selection and failover live on the switch, not in FreeSBC.
+
+## Reading a call
+
+- Logs: `journalctl -u freesbc` (`-f` to follow). A confirmed call ends with one `call ended` line carrying `reason` and `terminated_by`; a call that never connected has an `invite failed` line. Start from those, then use the symptom table in https://github.com/rasonyang/freesbc/blob/main/docs/troubleshooting.md.
+- Admin interface (the `admin:` section; loopback only unless `admin.allow_remote: true`, which needs the top-level `tls`): a web UI plus `GET /api/status`, `/api/calls`, `/api/health`, `/api/drain` and `/metrics`. Auth is the admin user with the password behind `admin.password_hash`. See https://github.com/rasonyang/freesbc/blob/main/docs/admin-ui.md.
+- SIP capture: the optional `hep:` section mirrors signalling to HOMER; see https://github.com/rasonyang/freesbc/blob/main/docs/homer.md. On the host, `tcpdump -ni any udp port 5060` shows the wire.
+- `freesbc version` prints the binary on disk; the running process's version is `version` in `/api/status`.
+
+## Stop and ask a person
+
+Do not do these on your own. Say what you intend, why, and wait.
+
+- Anything that restarts or stops a service carrying calls, including the drain-and-restart sequence and `systemctl restart freesbc`.
+- A firewall, security-group or NAT forwarding change.
+- Any change on the switch (FreeSWITCH or Asterisk config, gateways, ACLs, dialplan).
+- Any secret: `admin.password_hash`, TLS private keys, carrier credentials. Never ask for one, print one or put one in the conversation, a command line or a log. The person puts them in `/etc/freesbc/freesbc.env` or on disk, and runs `freesbc hash-password` themselves.
+- Real calls: placing a test call, or anything that touches live traffic.
+
+Reading config, logs and read-only API output, and running `check`, need no approval.
+
+## Scope
+
+FreeSBC does only what makes one switch on a private LAN safely reachable from the public internet: things only the edge can see or do (the public wire, TLS/WSS/WebRTC termination, NAT, topology hiding, media anchoring, public-side admission, its own state), or things the switch cannot do well from behind it. Anything the switch already does well (per-carrier limits, call duration caps, toll-fraud rules, CDR, line failover) stays on the switch; see "Scope rule" in https://github.com/rasonyang/freesbc/blob/main/docs/edge.md. If a request falls outside it, say so and point at the switch.

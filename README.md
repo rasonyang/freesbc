@@ -38,6 +38,14 @@ Manual download with checksum and signature checks, building from source, the sy
 
 > **Read before exposing to the public internet:** [`docs/design.md`](docs/design.md) (topology, security model) and [`docs/edge.md`](docs/edge.md) (switch-side requirements).
 
+## Setup prompt
+
+Paste this into Claude Code, Codex, OpenCode or pi on the host that will run FreeSBC:
+
+```text
+Install the latest release of FreeSBC on this machine with its install script, following https://github.com/rasonyang/freesbc/blob/main/docs/agent-install.md. Ask me where the switch is, which address faces the switch, which faces the internet and whether this host is behind a 1:1 NAT, and show me the public address you find before you use it. Do not start the service, open a firewall port or change the switch until I confirm. When `freesbc check --deploy --local-addresses` passes, register the skill printed by `freesbc skill`, then tell me which ports must be open and what is left to do on the switch.
+```
+
 ## Performance
 
 Measured on one 4 vCPU / 8 GiB cloud VM running FreeSBC v0.5.0, with the load generator and the switch on separate hosts:
@@ -90,6 +98,7 @@ Endpoints, drain mode, health conditions, the audit log and pprof: [`docs/config
 ## Documentation
 
 - [`docs/install.md`](docs/install.md): install script, manual download, source build, systemd service, `freesbc init`
+- [`docs/agent-install.md`](docs/agent-install.md): the install steps for a coding agent (questions to ask, non-interactive run, verification, what needs a person)
 - [`docs/config.md`](docs/config.md): every key, default, validation rule and reload class
 - [`docs/edge.md`](docs/edge.md): topology, behaviour, switch-side requirements, scope rule, non-goals, known limitations
 - [`docs/single-ip-carrier.md`](docs/single-ip-carrier.md): ordered go-live checklist for one host behind a 1:1 NAT with a carrier (security group, ALG check, first calls, caps)
