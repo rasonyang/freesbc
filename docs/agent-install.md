@@ -4,6 +4,7 @@ This page is written for a coding agent (Claude Code, Codex, OpenCode, pi) that 
 
 Rules that hold for every step:
 
+- Codex (codex-cli 0.173 and 0.174): the default permission mode (Workspace) denies network access and escalation, so `ip`, `curl` and the install cannot run, and as a non-root user its bubblewrap sandbox failed on Ubuntu 26.10 (`bwrap: loopback: Failed RTM_NEWADDR`). Before pasting the prompt, the person can switch the session to "Ask for approval" with `/permissions`, so each command is approved one by one.
 - Ask the person; do not guess an address. Show each value you detected and wait for a yes before you use it.
 - Never open a firewall or security-group port, never change the switch, and never start or restart a service that carries calls, without the person's explicit confirmation. See [When to stop and ask](#when-to-stop-and-ask).
 - Never read, print, log or ask for a password, a password hash or a TLS private key. See [Secrets](#secrets).
@@ -16,7 +17,7 @@ Run these and report the result before you ask anything. They need `curl`, and `
 1. OS and CPU: `uname -s` and `uname -m`. Release builds exist for `Linux` and `Darwin` on `x86_64`/`amd64` and `aarch64`/`arm64`; anything else is not installable with the script (see [Build from source](install.md#build-from-source)).
 2. Root: `id -u`. `0` is root.
 3. systemd: `test -d /run/systemd/system`. The service step of the script runs only on Linux, with systemd running, as root, and without `--no-service`. On every other path the script installs the binary alone and says what it skipped; say the same to the person.
-4. An existing config: `test -e /etc/freesbc/freesbc.yaml`. If it exists it is never overwritten, by the script or by `init`. Keep it, do not ask for addresses, and go to [Verify and start](#verify-and-start) (running `check` on it) after the install step.
+4. An existing config: `test -e /etc/freesbc/freesbc.yaml`. If it exists it is never overwritten, by the script or by `init`. Keep it, do not ask for addresses, and go to [Verify and start](#verify-and-start) (running `check` on it) after the install step. If it fails `check --deploy --local-addresses`, report the failing key and the fix and stop. Never edit, replace, move, or back up and rewrite an existing config unless the person asks for that specific change.
 5. A dry run: `curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install.sh | sh -s -- --dry-run`. It downloads and verifies the release into a temporary directory, then prints every change it would make (binary, user, directories, unit, `systemctl`, `init`, `chown`, `chmod`) and makes none. Show the output to the person.
 6. Ports already bound on this host, so a conflict shows up before `run` does: `ss -lunp` and `ss -ltnp`. `check` does not bind a configured port, so only `run` finds a taken one.
 
@@ -32,7 +33,8 @@ Ask all of these before you run anything that writes a config. Each has a defaul
 | Which address of this host faces the switch? | `private.ip` | the local address that routes to the switch |
 | Which address of this host does the public socket bind? | `public.bind` | the local address toward the default route |
 | Which public address do phones and carriers use to reach this host? | `public.ip` | none; see [Public address](#public-address) |
-| Which UDP port for SIP? | `edge.listen.udp` | `5060` |
+| Which UDP port for SIP? This moves only the public UDP listener, not the switch-facing socket. | `edge.listen.udp` | `5060` |
+| Which UDP ports does the provider's or host's firewall admit? | `rtp` | assume the documented defaults (`20000-29999`) can be opened |
 | Do browsers (WSS) or TLS phones connect, and where is the certificate? | `edge.listen.wss`, `edge.listen.tls`, top-level `tls` | none; see [WSS and TLS](#wss-and-tls) |
 
 The defaults for `private.ip` and `public.bind` come from the kernel's route table. On a host with two addresses the default route may be the one that faces the switch, so pass `public.bind` explicitly.
@@ -61,7 +63,7 @@ The test: one non-loopback interface address and a public address that is not on
 
 Pick the path by the preflight result. Use the confirmed values; the examples use `10.77.0.10:5060` for the switch, `10.77.0.2` for `private.ip`, `203.0.113.7` for `public.ip` and `172.31.5.10` for `public.bind`.
 
-**Path A: service path (Linux, systemd running, root).** Setting all three of `FREESBC_SWITCH`, `FREESBC_PRIVATE_IP` and `FREESBC_PUBLIC_IP` makes the script write `/etc/freesbc/freesbc.yaml` with `freesbc init`, set it to `root:freesbc` mode 0640 and run `freesbc check` on it. `FREESBC_PUBLIC_BIND`, `FREESBC_UDP_PORT` and `FREESBC_RTP` (`FIRST-LAST`) are read by that `init` as well; always set `FREESBC_PUBLIC_BIND`. If the firewall opens only a narrow UDP window, pass it as `FREESBC_RTP` now instead of editing the YAML later.
+**Path A: service path (Linux, systemd running, root).** Setting all three of `FREESBC_SWITCH`, `FREESBC_PRIVATE_IP` and `FREESBC_PUBLIC_IP` makes the script write `/etc/freesbc/freesbc.yaml` with `freesbc init`, set it to `root:freesbc` mode 0640 and run `freesbc check` on it. `FREESBC_PUBLIC_BIND`, `FREESBC_UDP_PORT` and `FREESBC_RTP` (`FIRST-LAST`) are read by that `init` as well; always set `FREESBC_PUBLIC_BIND`. If the default `rtp` range does not fit the window the firewall admits, pass a range inside that window as `FREESBC_RTP` (`FIRST-LAST`, v0.9.2 and later) now instead of editing the YAML later.
 
 ```sh
 curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install.sh |
@@ -79,7 +81,7 @@ freesbc init -c freesbc.yaml --switch 10.77.0.10:5060 --private-ip 10.77.0.2 \
   --public-ip 203.0.113.7 --public-bind 172.31.5.10 --no-public-lookup
 ```
 
-This is also how to write the config on a systemd host where you ran the script with no variables (the script then prints these steps; as root, write to `/etc/freesbc/freesbc.yaml`, then `chown root:freesbc` and `chmod 0640` it). `init` never prompts without a terminal, refuses an existing file, validates what it writes with the same rules as `check`, and creates the file with mode 0600. `--udp-port N` sets `edge.listen.udp`; `--rtp FIRST-LAST` sets `rtp` (default `20000-29999`, no key written).
+This is also how to write the config on a systemd host where you ran the script with no variables (the script then prints these steps; as root, write to `/etc/freesbc/freesbc.yaml`, then `chown root:freesbc` and `chmod 0640` it). `init` never prompts without a terminal, refuses an existing file, validates what it writes with the same rules as `check`, and creates the file with mode 0600. `--udp-port N` sets `edge.listen.udp`; `--rtp FIRST-LAST` sets `rtp` (v0.9.2 and later; default `20000-29999`, no key written).
 
 Add `FREESBC_VERSION=vX.Y.Z` to pin a release. With `cosign` installed the script also checks the signature of `SHA256SUMS`; do not set `FREESBC_VERIFY=off` unless the person asks ([Integrity](install.md#integrity)).
 
@@ -90,7 +92,7 @@ Add `FREESBC_VERSION=vX.Y.Z` to pin a release. With `cosign` installed the scrip
 - add `wss: 443` (or another port) and/or `tls: 5061` under `edge.listen`;
 - add the top-level `tls` section with `cert` and `key` paths, for example under `/etc/freesbc/`.
 
-A port below 1024 works: the unit grants `CAP_NET_BIND_SERVICE`. The person places the certificate and key files, readable by the `freesbc` group (`root:freesbc`, mode 0640). The key never passes through the conversation: do not ask for it, do not `cat` it, and refer to it by path only. Then run `freesbc check -c /etc/freesbc/freesbc.yaml`; `check --deploy` in the next step opens the files.
+A port below 1024 works: the unit grants `CAP_NET_BIND_SERVICE`. The person places the certificate and key files, and they must be readable by the `freesbc` group (`root:freesbc`, mode 0640). Do not change the owner or mode of the person's files yourself: tell the person the command, or ask and run it only after a yes. The key never passes through the conversation: do not ask for it, do not `cat` it, and refer to it by path only. Then run `freesbc check -c /etc/freesbc/freesbc.yaml`; `check --deploy` in the next step opens the files.
 
 ## Secrets
 
@@ -110,7 +112,7 @@ A port below 1024 works: the unit grants `CAP_NET_BIND_SERVICE`. The person plac
 
 ## Register the skill
 
-When `check` passes, `freesbc skill` prints a `SKILL.md` (the Agent Skills format) embedded in the binary, so it matches the installed version. It teaches operation: config changes, reload and restart, carriers, reading a call, and what needs a person. Save it for the tool you are, creating the directory first:
+When `check` passes, `freesbc skill` prints a `SKILL.md` (the Agent Skills format) embedded in the binary, so it matches the installed version. It teaches operation: config changes, reload and restart, carriers, reading a call, and what needs a person. Save it for the tool you are running in, and only that one, creating the directory first:
 
 | Tool | Personal (user-level) location |
 |---|---|
@@ -125,7 +127,7 @@ mkdir -p ~/.agents/skills/freesbc
 freesbc skill > ~/.agents/skills/freesbc/SKILL.md
 ```
 
-Tool locations change between versions. These were confirmed against each tool's documentation (Claude Code skills, Codex skills, OpenCode skills, pi `docs/skills.md`); if your tool's documentation says otherwise, or the skill does not appear in its list after a restart of the session, follow your tool's documentation and tell the person where you put it. Write only to the personal location; do not install the skill into a project repository.
+Tool locations change between versions. These were confirmed against each tool's documentation (Claude Code skills, Codex skills, OpenCode skills, pi `docs/skills.md`); if your tool's documentation says otherwise, or the skill does not appear in its list after a restart of the session, follow your tool's documentation and tell the person where you put it. Write only to the personal location of the tool you are running in; do not write other tools' directories, even ones you find on this host, and do not install the skill into a project repository.
 
 ## Ports and the switch
 
@@ -134,12 +136,12 @@ Print these for the person; do not act on them. Derive the list from the config 
 Ports to open from the internet, on `public.bind` (the provider's security group, the host firewall, and the NAT forward when `public.ip` differs from `public.bind`):
 
 - every `edge.listen` entry: `udp` over UDP; `tcp`, `tls` and `wss` over TCP (the port numbers in the file). A `ws` listener is for a TLS proxy on the same host: do not open it;
-- the `rtp` range (default `20000-29999`) over UDP, the same port numbers on both sides of a NAT;
+- the `rtp` range actually configured (the default is `20000-29999`; read `rtp` from the config you wrote, not the default) over UDP, the same port numbers on both sides of a NAT;
 - nothing for `admin` (it stays on loopback) and nothing for the private side.
 
 `freesbc check` prints the NAT forwards when `public.ip` differs from `public.bind`. On the single-IP layout, only the carrier's and the switch's addresses need to reach those ports ([single-ip-carrier.md](single-ip-carrier.md#1-before-the-config-forwards-and-security-group)).
 
-The private side is one UDP socket, `private.ip:5060` (the shared socket's port in the single-IP layout is `edge.listen.udp`). The switch must send everything to it and accept SIP only from `private.ip`. The full list is [Switch-side requirements](edge.md#switch-side-requirements), with verified FreeSWITCH and Asterisk configurations in [`examples/switch/`](../examples/switch/README.md): point carrier gateways and registrations at FreeSBC as outbound proxy, make each `edge.carriers` entry equal the Request-URI host the switch uses, never trust a request by FreeSBC's address on the client port, and restrict the carrier port to `private.ip`. Give the person this list. Do not edit the switch.
+The private side is one UDP socket. In the two-address layout it is always `private.ip:5060`, whatever `--udp-port` or `FREESBC_UDP_PORT` sets (that moves only the public UDP listener); in the single-IP layout it is the shared socket on `edge.listen.udp`. The switch must send everything to it and accept SIP only from `private.ip`. The full list is [Switch-side requirements](edge.md#switch-side-requirements), with verified FreeSWITCH and Asterisk configurations in [`examples/switch/`](../examples/switch/README.md): point carrier gateways and registrations at FreeSBC as outbound proxy, make each `edge.carriers` entry equal the Request-URI host the switch uses, never trust a request by FreeSBC's address on the client port, and restrict the carrier port to `private.ip`. Give the person this list. Do not edit the switch.
 
 ## Host that already runs ai-native-callcenter
 
@@ -164,8 +166,8 @@ The steps, each optional after the first, are in [Uninstall](install.md#uninstal
 | `proxy: public.bind <ip> is not assigned to any local interface` (same for `private.ip`; from `check --deploy --local-addresses` and `run`) | The address is not on this host. Behind a NAT `public.bind` is the host's own private address, not `public.ip`. | Compare with `ip -br addr`; correct the key with the person. |
 | `private.ip: "<ip>" must differ from public.bind; the two sides need separate sockets`, or `init: private.ip and public.bind are both <ip>: FreeSBC needs two addresses ...` (`validateTopology`, `internal/config/validate.go`) | One address on both sides with no NAT (`public.ip` equals `public.bind`). | Add a second IP or NIC (a VLAN or loopback alias works for the private side), or confirm whether the host is behind a 1:1 NAT. |
 | `private.ip: "<ip>" is shared with public.bind but is not a private or CGNAT address ...`, or an `edge.switch` error naming "private or CGNAT" | The single-IP layout needs private addresses for the shared address and the switch. | Read [Single-IP host behind a 1:1 NAT](edge.md#single-ip-host-behind-a-11-nat); use the two-address layout if it does not apply. |
-| `proxy listen udp://<addr>: ... address already in use` at `run` (not at `check`) | Another process holds the port (`ss -lunp`, `ss -ltnp`). | Tell the person which process. Do not stop it. Pick another port with the person (`--udp-port`, or `edge.listen`) or let them free it. |
-| `tls.cert/tls.key <files>: ...` or `certificate expired <time>` from `check --deploy` | The file is unreadable by the `freesbc` user, malformed, or past its not-after. | For a permission error, the group `freesbc` needs read on the files (`root:freesbc`, mode 0640). For an expired or bad certificate, the person renews it; a renewed one is served only after a restart. Report; do not loop. |
+| `proxy listen udp://<addr>: ... address already in use` at `run` (not at `check`) | Another process holds the port (`ss -lunp`, `ss -ltnp`). | Tell the person which process. Do not stop it. If the holder is on the public UDP port, pick another with the person (`--udp-port`, or `edge.listen`) or let them free it. If it holds `private.ip:5060`, `--udp-port` cannot help: the person has to free that port. |
+| `tls.cert/tls.key <files>: ...` or `certificate expired <time>` from `check --deploy` | The file is unreadable by the `freesbc` user, malformed, or past its not-after. | For a permission error, the group `freesbc` needs read on the files (`root:freesbc`, mode 0640): tell the person the command, or run it only after a yes. For an expired or bad certificate, the person renews it; a renewed one is served only after a restart. Report; do not loop. |
 | `net.core.rmem_max <n> < 8388608 requested by every UDP SIP socket ...` (also `wmem_max`) | A note, not an error: the kernel caps the UDP socket buffers, and datagrams may drop under bursts. | Print the sysctl drop-in from [UDP socket buffers](install.md#udp-socket-buffers) and leave applying it to the person. It takes effect when the service starts. |
 | `public.ip: lookup failed (...)` followed by `no address found, using public.bind ...`, exit 0 | `init` looked the address up itself and fell back to `public.bind`. | Run `init` again with an explicit, confirmed `--public-ip` and `--no-public-lookup`. Remove the config it wrote first only if the person agrees. |
 | `edge.switch "<value>" is not a literal IP or IP:port (hostnames are not resolved)` from `init`, `edge.switch[0]: "<host>" is not a literal IP` from `check`, or `init: the switch address is required` | The switch must be a literal address. | Ask the person for the switch's IP. |
