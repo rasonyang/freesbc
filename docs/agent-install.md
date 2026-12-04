@@ -61,7 +61,7 @@ The test: one non-loopback interface address and a public address that is not on
 
 Pick the path by the preflight result. Use the confirmed values; the examples use `10.77.0.10:5060` for the switch, `10.77.0.2` for `private.ip`, `203.0.113.7` for `public.ip` and `172.31.5.10` for `public.bind`.
 
-**Path A: service path (Linux, systemd running, root).** Setting all three of `FREESBC_SWITCH`, `FREESBC_PRIVATE_IP` and `FREESBC_PUBLIC_IP` makes the script write `/etc/freesbc/freesbc.yaml` with `freesbc init`, set it to `root:freesbc` mode 0640 and run `freesbc check` on it. `FREESBC_PUBLIC_BIND` and `FREESBC_UDP_PORT` are read by that `init` as well; always set `FREESBC_PUBLIC_BIND`.
+**Path A: service path (Linux, systemd running, root).** Setting all three of `FREESBC_SWITCH`, `FREESBC_PRIVATE_IP` and `FREESBC_PUBLIC_IP` makes the script write `/etc/freesbc/freesbc.yaml` with `freesbc init`, set it to `root:freesbc` mode 0640 and run `freesbc check` on it. `FREESBC_PUBLIC_BIND`, `FREESBC_UDP_PORT` and `FREESBC_RTP` (`FIRST-LAST`) are read by that `init` as well; always set `FREESBC_PUBLIC_BIND`. If the firewall opens only a narrow UDP window, pass it as `FREESBC_RTP` now instead of editing the YAML later.
 
 ```sh
 curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install.sh |
@@ -79,7 +79,7 @@ freesbc init -c freesbc.yaml --switch 10.77.0.10:5060 --private-ip 10.77.0.2 \
   --public-ip 203.0.113.7 --public-bind 172.31.5.10 --no-public-lookup
 ```
 
-This is also how to write the config on a systemd host where you ran the script with no variables (the script then prints these steps; as root, write to `/etc/freesbc/freesbc.yaml`, then `chown root:freesbc` and `chmod 0640` it). `init` never prompts without a terminal, refuses an existing file, validates what it writes with the same rules as `check`, and creates the file with mode 0600. `--udp-port N` sets `edge.listen.udp`.
+This is also how to write the config on a systemd host where you ran the script with no variables (the script then prints these steps; as root, write to `/etc/freesbc/freesbc.yaml`, then `chown root:freesbc` and `chmod 0640` it). `init` never prompts without a terminal, refuses an existing file, validates what it writes with the same rules as `check`, and creates the file with mode 0600. `--udp-port N` sets `edge.listen.udp`; `--rtp FIRST-LAST` sets `rtp` (default `20000-29999`, no key written).
 
 Add `FREESBC_VERSION=vX.Y.Z` to pin a release. With `cosign` installed the script also checks the signature of `SHA256SUMS`; do not set `FREESBC_VERIFY=off` unless the person asks ([Integrity](install.md#integrity)).
 

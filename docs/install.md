@@ -45,7 +45,7 @@ curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install
 | `FREESBC_BASE_URL` | `https://github.com/rasonyang/freesbc/releases` | Download from a mirror, or a local file server for testing (files under `<base>/download/<tag>/`, the tag from `<base>/latest`) |
 | `FREESBC_VERIFY` | `auto` | The signature check of `SHA256SUMS` (see [Integrity](#integrity)): `auto` checks it when `cosign` is installed and the release has a bundle, and says so when it does not; `require` fails when `cosign` or the bundle is missing; `off` skips it, for a mirror that does not carry the bundle. Any other value exits 2 |
 | `FREESBC_SWITCH`, `FREESBC_PRIVATE_IP`, `FREESBC_PUBLIC_IP` | unset | All three set: write `/etc/freesbc/freesbc.yaml` with `freesbc init` in the service step (see step 6) |
-| `FREESBC_PUBLIC_BIND`, `FREESBC_UDP_PORT` | unset | Read by that `init` as well (see [`freesbc init`](#freesbc-init)) |
+| `FREESBC_PUBLIC_BIND`, `FREESBC_UDP_PORT`, `FREESBC_RTP` | unset | Read by that `init` as well (see [`freesbc init`](#freesbc-init)) |
 
 A non-interactive install, as root, that leaves a checked config:
 
@@ -182,6 +182,7 @@ freesbc init -c freesbc.yaml --switch 10.77.0.10:5060 \
 | `--public-ip` | `FREESBC_PUBLIC_IP` | `public.ip` | looked up (ipify, then cloud metadata), else `public.bind` |
 | `--public-bind` | `FREESBC_PUBLIC_BIND` | `public.bind` | local address toward the default route |
 | `--udp-port N` | `FREESBC_UDP_PORT` | `edge.listen.udp` | 5060 |
+| `--rtp FIRST-LAST` | `FREESBC_RTP` | `rtp` | 20000-29999 (no key written) |
 | `--no-public-lookup` | | | look up `public.ip` |
 
 Without a terminal the public address is looked up without asking, unless `--no-public-lookup` or a public IP is given.
