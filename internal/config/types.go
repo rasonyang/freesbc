@@ -88,23 +88,33 @@ func (p *PortRange) UnmarshalYAML(b []byte) error {
 	if err != nil {
 		return fmt.Errorf("invalid port range %q: %w", string(b), err)
 	}
+	r, err := ParsePortRange(s)
+	if err != nil {
+		return err
+	}
+	*p = r
+	return nil
+}
+
+// ParsePortRange parses "min-max", the form the rtp key takes.
+func ParsePortRange(s string) (PortRange, error) {
+	s = strings.TrimSpace(s)
 	lo, hi, ok := strings.Cut(s, "-")
 	if !ok {
-		return fmt.Errorf("invalid port range %q: want \"min-max\"", s)
+		return PortRange{}, fmt.Errorf("invalid port range %q: want \"min-max\"", s)
 	}
 	minP, err := strconv.ParseUint(strings.TrimSpace(lo), 10, 16)
 	if err != nil {
-		return fmt.Errorf("invalid port range %q: %w", s, err)
+		return PortRange{}, fmt.Errorf("invalid port range %q: %w", s, err)
 	}
 	maxP, err := strconv.ParseUint(strings.TrimSpace(hi), 10, 16)
 	if err != nil {
-		return fmt.Errorf("invalid port range %q: %w", s, err)
+		return PortRange{}, fmt.Errorf("invalid port range %q: %w", s, err)
 	}
 	if minP == 0 || minP >= maxP {
-		return fmt.Errorf("invalid port range %q: min must be >0 and < max", s)
+		return PortRange{}, fmt.Errorf("invalid port range %q: min must be >0 and < max", s)
 	}
-	p.Min, p.Max = uint16(minP), uint16(maxP)
-	return nil
+	return PortRange{Min: uint16(minP), Max: uint16(maxP)}, nil
 }
 
 // RateLimit is the parsed form of a shield rate limit, e.g. "20/s per_ip".

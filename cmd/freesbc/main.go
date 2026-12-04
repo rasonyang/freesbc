@@ -19,6 +19,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/freesbc/freesbc/internal/app"
+	"github.com/freesbc/freesbc/internal/config"
 )
 
 const usage = `FreeSBC — SIP/WebRTC edge session border controller
@@ -30,8 +31,8 @@ Usage:
         certificate; --local-addresses checks public.bind and private.ip are on this host
   freesbc init  [-c freesbc.yaml]   write a minimal config with detected addresses
         [--switch IP[:port]] [--private-ip IP] [--public-ip IP] [--public-bind IP]
-        [--udp-port N] [--no-public-lookup]   (env: FREESBC_SWITCH, FREESBC_PRIVATE_IP,
-        FREESBC_PUBLIC_IP, FREESBC_PUBLIC_BIND, FREESBC_UDP_PORT)
+        [--udp-port N] [--rtp FIRST-LAST] [--no-public-lookup]   (env: FREESBC_SWITCH,
+        FREESBC_PRIVATE_IP, FREESBC_PUBLIC_IP, FREESBC_PUBLIC_BIND, FREESBC_UDP_PORT, FREESBC_RTP)
   freesbc version                   print the version and exit
   freesbc hash-password             print a bcrypt hash for admin.password_hash
                                     (prompts on a terminal, else reads one line of stdin)
@@ -96,13 +97,14 @@ func run(args []string) int {
 		fs.BoolVar(&localAddrs, "local-addresses", false, "with --deploy: public.bind and private.ip must be local")
 	}
 	var initOpts app.InitOptions
-	var udpPort string
+	var udpPort, rtpRange string
 	if cmd == "init" {
 		fs.StringVar(&initOpts.Switch, "switch", os.Getenv("FREESBC_SWITCH"), "switch address, IP[:port]")
 		fs.StringVar(&initOpts.PrivateIP, "private-ip", os.Getenv("FREESBC_PRIVATE_IP"), "private.ip (default: detected)")
 		fs.StringVar(&initOpts.PublicIP, "public-ip", os.Getenv("FREESBC_PUBLIC_IP"), "public.ip (default: looked up)")
 		fs.StringVar(&initOpts.PublicBind, "public-bind", os.Getenv("FREESBC_PUBLIC_BIND"), "public.bind (default: detected)")
 		fs.StringVar(&udpPort, "udp-port", os.Getenv("FREESBC_UDP_PORT"), "edge.listen.udp (default 5060; in the single-IP layout also the switch-facing port)")
+		fs.StringVar(&rtpRange, "rtp", os.Getenv("FREESBC_RTP"), "rtp range FIRST-LAST (default 20000-29999)")
 		fs.BoolVar(&initOpts.NoPublicLookup, "no-public-lookup", false, "do not ask a public service for public.ip")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
@@ -129,6 +131,14 @@ func run(args []string) int {
 				return 2
 			}
 			initOpts.UDPPort = n
+		}
+		if rtpRange != "" {
+			r, err := config.ParsePortRange(rtpRange)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "freesbc init: --rtp: %v\n", err)
+				return 2
+			}
+			initOpts.RTP = r
 		}
 		fd := int(os.Stdin.Fd())
 		initOpts.Path = *cfgPath

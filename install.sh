@@ -63,8 +63,8 @@ Environment:
   FREESBC_SWITCH, FREESBC_PRIVATE_IP, FREESBC_PUBLIC_IP
                     When all three are set and the service step runs, the
                     script writes /etc/freesbc/freesbc.yaml with
-                    `freesbc init` (FREESBC_PUBLIC_BIND and FREESBC_UDP_PORT
-                    are read by init too), unless the file already exists.
+                    `freesbc init` (FREESBC_PUBLIC_BIND, FREESBC_UDP_PORT and
+                    FREESBC_RTP are read by init too), unless the file already exists.
                     An existing config is never overwritten.
 
 Re-running is safe: it replaces the binary and the unit file and keeps the

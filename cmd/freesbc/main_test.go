@@ -128,6 +128,8 @@ func TestInitArgumentHandling(t *testing.T) {
 		{"init", "-c", path, "other.yaml"},
 		{"init", "--bogus"},
 		{"init", "-c", path, "--udp-port", "abc"},
+		{"init", "-c", path, "--rtp", "16090-16062"},
+		{"init", "-c", path, "--rtp", "16062"},
 	} {
 		if got := run(args); got != 2 {
 			t.Errorf("run(%q) = %d, want 2", args, got)
@@ -179,6 +181,37 @@ func TestCheckDeployFlags(t *testing.T) {
 		got := run(tc.args)
 		if got != tc.want {
 			t.Errorf("run(%q) = %d, want %d", tc.args, got, tc.want)
+		}
+	}
+}
+
+// --rtp beats FREESBC_RTP, and FREESBC_RTP alone is used when no flag is given.
+func TestInitRTPFlagAndEnv(t *testing.T) {
+	base := []string{"init", "--switch", "10.0.0.5", "--private-ip", "10.0.0.2", "--public-ip", "203.0.113.7", "--public-bind", "192.0.2.10", "--no-public-lookup"}
+	for _, tc := range []struct {
+		env, flag, want string
+	}{
+		{"", "16062-16090", "16062-16090"},
+		{"17000-17100", "", "17000-17100"},
+		{"17000-17100", "16062-16090", "16062-16090"},
+		{"", "", ""},
+	} {
+		t.Setenv("FREESBC_RTP", tc.env)
+		path := filepath.Join(t.TempDir(), "freesbc.yaml")
+		args := append(append([]string{}, base...), "-c", path)
+		if tc.flag != "" {
+			args = append(args, "--rtp", tc.flag)
+		}
+		if got := run(args); got != 0 {
+			t.Fatalf("env %q flag %q: exit %d", tc.env, tc.flag, got)
+		}
+		data, _ := os.ReadFile(path)
+		has := strings.Contains(string(data), `rtp: "`+tc.want+`"`)
+		if tc.want == "" {
+			has = !strings.Contains(string(data), "rtp")
+		}
+		if !has {
+			t.Errorf("env %q flag %q: want %q in\n%s", tc.env, tc.flag, tc.want, data)
 		}
 	}
 }

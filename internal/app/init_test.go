@@ -286,3 +286,45 @@ func TestInitPrintsNATChecklist(t *testing.T) {
 		})
 	}
 }
+
+func TestInitRTPRange(t *testing.T) {
+	o, _ := fakeInit(t, "10.9.9.9", "172.16.0.1", "198.51.100.1")
+	o.Switch = "10.0.0.5"
+	if err := Init(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	def, _ := os.ReadFile(o.Path)
+	if strings.Contains(string(def), "rtp") {
+		t.Errorf("rtp key written without a range:\n%s", def)
+	}
+	if c := parseFile(t, o.Path); c.RTP != config.DefaultRTP {
+		t.Errorf("default range = %v", c.RTP)
+	}
+
+	o2, _ := fakeInit(t, "10.9.9.9", "172.16.0.1", "198.51.100.1")
+	o2.Switch = "10.0.0.5"
+	o2.RTP = config.PortRange{Min: 16062, Max: 16090}
+	if err := Init(context.Background(), o2); err != nil {
+		t.Fatal(err)
+	}
+	if c := parseFile(t, o2.Path); c.RTP != o2.RTP {
+		t.Errorf("rtp = %v, want %v", c.RTP, o2.RTP)
+	}
+	// Only the rtp key differs from the default output.
+	got, _ := os.ReadFile(o2.Path)
+	if strings.Replace(string(got), "\nrtp: \"16062-16090\"\n", "", 1) != string(def) {
+		t.Errorf("output differs beyond the rtp key:\n%s\nvs\n%s", got, def)
+	}
+}
+
+func TestInitRTPInvalidWritesNothing(t *testing.T) {
+	o, _ := fakeInit(t, "10.9.9.9", "172.16.0.1", "198.51.100.1")
+	o.Switch = "10.0.0.5"
+	o.RTP = config.PortRange{Min: 16090, Max: 16062}
+	if err := Init(context.Background(), o); err == nil {
+		t.Fatal("inverted range accepted")
+	}
+	if _, err := os.Stat(o.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("file written for an invalid range: %v", err)
+	}
+}
