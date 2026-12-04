@@ -1,10 +1,9 @@
 # Installing FreeSBC with a coding agent
 
-This page is written for a coding agent (Claude Code, Codex, OpenCode, pi) that a person has asked to install FreeSBC on the machine it runs on. Follow it in order. Everything here uses `install.sh`, `freesbc init` and `freesbc check` as they are; the human-oriented reference is [install.md](install.md), and every config key is in [config.md](config.md).
+This page is written for a coding agent (Claude Code, OpenCode, pi) that a person has asked to install FreeSBC on the machine it runs on. Follow it in order. Everything here uses `install.sh`, `freesbc init` and `freesbc check` as they are; the human-oriented reference is [install.md](install.md), and every config key is in [config.md](config.md).
 
 Rules that hold for every step:
 
-- Codex (codex-cli 0.173 and 0.174): the default permission mode (Workspace) denies network access and escalation, so `ip`, `curl` and the install cannot run, and as a non-root user its bubblewrap sandbox failed on Ubuntu 26.10 (`bwrap: loopback: Failed RTM_NEWADDR`). Before pasting the prompt, the person can switch the session to "Ask for approval" with `/permissions`, so each command is approved one by one.
 - Ask the person; do not guess an address. Show each value you detected and wait for a yes before you use it.
 - Never open a firewall or security-group port, never change the switch, and never start or restart a service that carries calls, without the person's explicit confirmation. See [When to stop and ask](#when-to-stop-and-ask).
 - Never read, print, log or ask for a password, a password hash or a TLS private key. See [Secrets](#secrets).
@@ -117,17 +116,16 @@ When `check` passes, `freesbc skill` prints a `SKILL.md` (the Agent Skills forma
 | Tool | Personal (user-level) location |
 |---|---|
 | Claude Code | `~/.claude/skills/freesbc/SKILL.md` |
-| Codex | `~/.agents/skills/freesbc/SKILL.md` |
 | OpenCode | `~/.config/opencode/skills/freesbc/SKILL.md` (it also reads `~/.agents/skills/` and `~/.claude/skills/`) |
 | pi | `~/.agents/skills/freesbc/SKILL.md` |
 
 ```sh
-# Codex and pi; use your own tool's directory from the table.
+# pi; use your own tool's directory from the table.
 mkdir -p ~/.agents/skills/freesbc
 freesbc skill > ~/.agents/skills/freesbc/SKILL.md
 ```
 
-Tool locations change between versions. These were confirmed against each tool's documentation (Claude Code skills, Codex skills, OpenCode skills, pi `docs/skills.md`); if your tool's documentation says otherwise, or the skill does not appear in its list after a restart of the session, follow your tool's documentation and tell the person where you put it. Write only to the personal location of the tool you are running in; do not write other tools' directories, even ones you find on this host, and do not install the skill into a project repository.
+Tool locations change between versions. These were confirmed against each tool's documentation (Claude Code skills, OpenCode skills, pi `docs/skills.md`); if your tool's documentation says otherwise, or the skill does not appear in its list after a restart of the session, follow your tool's documentation and tell the person where you put it. Write only to the personal location of the tool you are running in; do not write other tools' directories, even ones you find on this host, and do not install the skill into a project repository.
 
 ## Ports and the switch
 

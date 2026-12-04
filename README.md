@@ -40,7 +40,7 @@ Manual download with checksum and signature checks, building from source, the sy
 
 ## Setup prompt
 
-Paste this into Claude Code, Codex, OpenCode or pi on the host that will run FreeSBC. In Codex (codex-cli 0.173 and 0.174) the default permission mode denies network access, so switch the session to "Ask for approval" with `/permissions` first:
+Paste this into Claude Code, OpenCode or pi on the host that will run FreeSBC:
 
 ```text
 Install the latest release of FreeSBC on this machine with its install script, following https://github.com/rasonyang/freesbc/blob/main/docs/agent-install.md. Unless a FreeSBC config already exists, ask me where the switch is, which address faces the switch, which faces the internet and whether this host is behind a 1:1 NAT, and show me the public address you find before you use it. Do not start the service, open a firewall port or change the switch until I confirm. When `freesbc check --deploy --local-addresses` passes, register the skill printed by `freesbc skill`, then tell me which ports must be open and what is left to do on the switch.
