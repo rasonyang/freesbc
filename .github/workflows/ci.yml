@@ -145,13 +145,24 @@ jobs:
           if [ -f LICENSE ]; then cp LICENSE "$stage"/; fi
           cp packaging/freesbc.service "$stage"/
           tar -C "${RUNNER_TEMP}/stage" -czf "${srv}/${name}.tar.gz" "$name"
-          (cd "$srv" && sha256sum ./*.tar.gz | sed 's| \./| |' > SHA256SUMS && cat SHA256SUMS)
+          # The agent install guide ships beside the installer exactly as
+          # release.yml does, and its line joins SHA256SUMS.
+          install -m 0644 docs/agent-install.md "${srv}/agent-install.md"
+          (cd "$srv" && sha256sum ./*.tar.gz agent-install.md | sed 's| \./| |' > SHA256SUMS && cat SHA256SUMS)
           # A second release whose tarball no longer matches its own line.
           bad="${RUNNER_TEMP}/srv/download/${BAD}"
           mkdir -p "$bad"
           cp "${srv}/${name}.tar.gz" "${bad}/freesbc_${BAD}_linux_amd64.tar.gz"
           (cd "$bad" && sha256sum ./*.tar.gz | sed 's| \./| |' > SHA256SUMS)
           printf 'corrupt' | dd of="${bad}/freesbc_${BAD}_linux_amd64.tar.gz" bs=1 seek=100 conv=notrunc
+
+      - name: agent-install.md asset
+        run: |
+          set -euo pipefail
+          srv="${RUNNER_TEMP}/srv/download/${TAG}"
+          [ -f "${srv}/agent-install.md" ] || { echo "::error::no agent-install.md asset on the test release"; exit 1; }
+          grep '  agent-install.md$' "${srv}/SHA256SUMS" >/dev/null \
+            || { echo "::error::agent-install.md is missing from SHA256SUMS"; exit 1; }
 
       - name: package signed test releases
         run: |

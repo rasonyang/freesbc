@@ -103,6 +103,21 @@ jobs:
           echo "freesbc $got"
           [ "$got" = "$want" ] || { echo "::error::version is $got, want $want"; exit 1; }
 
+      - name: agent-install.md asset
+        if: matrix.version == '' && env.SKIP != '1'
+        run: |
+          latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/rasonyang/freesbc/releases/latest)
+          tag=${latest##*/}
+          # A release built from a tag that has the guide attaches it; tags
+          # from before the guide existed cannot, so the check waits for
+          # the next tag instead of failing on an old latest release.
+          if curl -fsSL -o /dev/null "https://raw.githubusercontent.com/rasonyang/freesbc/${tag}/docs/agent-install.md"; then
+            curl -fsSL -o /dev/null "https://github.com/rasonyang/freesbc/releases/download/${tag}/agent-install.md"
+            echo "agent-install.md asset: ok on ${tag}"
+          else
+            echo "::notice::${tag} predates the agent-install.md asset; skipping"
+          fi
+
   macos:
     name: macOS (${{ matrix.name }})
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
@@ -153,3 +168,19 @@ jobs:
           got=$("${RUNNER_TEMP}/freesbc/bin/freesbc" version | awk '{print $2}')
           echo "freesbc $got"
           [ "$got" = "$want" ] || { echo "::error::version is $got, want $want"; exit 1; }
+
+      - name: agent-install.md asset
+        if: matrix.version == '' && env.SKIP != '1'
+        run: |
+          latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/rasonyang/freesbc/releases/latest)
+          tag=${latest##*/}
+          # A release built from a tag that has the guide attaches it; tags
+          # from before the guide existed cannot, so the check waits for
+          # the next tag instead of failing on an old latest release.
+          if curl -fsSL -o /dev/null "https://raw.githubusercontent.com/rasonyang/freesbc/${tag}/docs/agent-install.md"; then
+            curl -fsSL -o /dev/null "https://github.com/rasonyang/freesbc/releases/download/${tag}/agent-install.md"
+            echo "agent-install.md asset: ok on ${tag}"
+          else
+            echo "::notice::${tag} predates the agent-install.md asset; skipping"
+          fi
+
