@@ -164,9 +164,18 @@ func Init(ctx context.Context, o InitOptions) error {
 			}
 			if look {
 				fmt.Fprintf(o.Err, "public.ip: asking %s (skip with --no-public-lookup or --public-ip)\n", PublicIPService)
-				if a, lerr := o.LookupPublicIP(ctx); lerr == nil && a.IsValid() {
+				a, lerr := o.LookupPublicIP(ctx)
+				if lerr == nil && !a.IsValid() {
+					lerr = errors.New("no address returned")
+				}
+				switch {
+				case lerr == nil:
 					def = a.String()
-				} else {
+				case !o.Interactive:
+					// Nobody can correct the fallback: public.bind would be
+					// written as public.ip, wrong behind a NAT.
+					return fmt.Errorf("init: public.ip: lookup failed (%v); nothing written. Pass --public-ip (or set FREESBC_PUBLIC_IP), or pass --no-public-lookup to use public.bind as public.ip", lerr)
+				default:
 					fmt.Fprintf(o.Err, "public.ip: lookup failed (%v)\n", lerr)
 				}
 			}
