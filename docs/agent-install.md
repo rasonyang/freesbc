@@ -147,6 +147,8 @@ A host with an [ai-native-callcenter](https://github.com/rasonyang/ai-native-cal
 
 Two things stay yours: the public address is confirmed by the person as in [Public address](#public-address), and the guide's step that moves the switch to loopback restarts that stack's switch and application. It belongs to that guide, and you run it only after the person confirms. FreeSBC's side is the same as above: `check --deploy --local-addresses` as the `freesbc` user, then the person's yes before `systemctl enable --now freesbc`, and the ports and switch-side steps printed for the person.
 
+On this host the switch-side steps are the ones in that project's guide and nothing more. Do not propose changes to that stack's FreeSWITCH (profiles, ACLs, vars) from `examples/switch/` or from FreeSBC's own switch-side requirements; if something in the switch config looks wrong, report it to the person as a question, not as a step.
+
 ## Upgrade
 
 The one-node drain, restart and verify sequence is in [Restart and upgrade on one node](install.md#restart-and-upgrade-on-one-node). It drains through the admin API, so the config needs an `admin` section first: see [Secrets](#secrets). A config without one cannot drain; say so, and leave the restart to the person (a plain restart drops every call). Installing a new binary with the script does not restart anything. The person runs the drain script, because it needs the admin password.
