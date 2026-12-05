@@ -65,9 +65,18 @@ jobs:
           # releases/latest/download/install.sh URL matches the release. A
           # backfilled tag from before install.sh existed has none.
           if [ -f install.sh ]; then install -m 0755 install.sh dist/install.sh; fi
+          # The agent install guide is published the same way, so the Setup
+          # prompt's releases/latest/download/agent-install.md URL matches
+          # the release install.sh serves: a guide merged to main reaches an
+          # agent only at the next tag. A backfilled tag from before the
+          # guide existed has none.
+          if [ -f docs/agent-install.md ]; then
+            install -m 0644 docs/agent-install.md dist/agent-install.md
+          fi
           cd dist
           sums=(./*.tar.gz)
           if [ -f install.sh ]; then sums+=(./install.sh); fi
+          if [ -f agent-install.md ]; then sums+=(./agent-install.md); fi
           sha256sum "${sums[@]}" | sed 's| \./| |' > SHA256SUMS
           cat SHA256SUMS
 
@@ -104,6 +113,7 @@ jobs:
           set -euo pipefail
           assets=(dist/*.tar.gz dist/SHA256SUMS dist/SHA256SUMS.sigstore.json)
           if [ -f dist/install.sh ]; then assets+=(dist/install.sh); fi
+          if [ -f dist/agent-install.md ]; then assets+=(dist/agent-install.md); fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --clobber
           else
