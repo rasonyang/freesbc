@@ -44,7 +44,8 @@ The defaults for `private.ip` and `public.bind` come from the kernel's route tab
 
 You find a candidate; the person confirms it; you pass it explicitly. Never let `init` find it for you.
 
-1. Find a candidate: list the interface addresses (`ip -br addr`, `ifconfig` on macOS), and if none of them is a public address, ask the cloud metadata service or an address-echo service yourself, for example `curl -fsS https://api.ipify.org`. Say which source you used.
+1. Find a candidate: list the interface addresses (`ip -br addr`, `ifconfig` on macOS). If the host has a DNS name whose A record points at it (ask the person; do not read it from files outside FreeSBC's), resolve that name on the host, for example `getent ahostsv4 sip.example.com`: it needs no call to an outside service. If neither gives a public address, ask the cloud metadata service or an address-echo service yourself, for example `curl -fsS https://api.ipify.org`. Say which source you used.
+   Cross-check a resolved name: it must give one IPv4 address, and that address must not be a private or CGNAT one such as the NIC address behind a 1:1 NAT (a name that resolves to the NIC address, or to several addresses, is not the public address). When an address-echo or metadata answer is also at hand, the two should agree; show the person both if they differ.
 2. Show it to the person and wait for a yes. A wrong `public.ip` is advertised to every phone and carrier.
 3. Pass it as `FREESBC_PUBLIC_IP` (script) or `--public-ip` (`freesbc init`). With `init` run directly, also pass `--no-public-lookup`.
 
@@ -88,12 +89,30 @@ Add `FREESBC_VERSION=vX.Y.Z` to pin a release. With `cosign` installed the scrip
 
 ## WSS and TLS
 
-`init` has no flags for WSS, TLS or carriers. Edit the YAML after `init`, following [config.md](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#tls) and [edge.listen](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#edgelisten):
+`init` has no flags for WSS, TLS or carriers. It also leaves out `edge.listen.ws`, `edge.switch_carrier_port` and `edge.carriers`. Add what the deployment needs by hand to the file `init` wrote, then run `check` again. Edit the YAML after `init`, following [config.md](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#tls) and [edge.listen](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#edgelisten):
 
-- add `wss: 443` (or another port) and/or `tls: 5061` under `edge.listen`;
+- add `wss: 443` (or another port) and/or `tls: 5061` under `edge.listen`; add `ws: <port>` only when a TLS-terminating reverse proxy on this host forwards to it (see [Behind a reverse proxy on the same host](https://github.com/rasonyang/freesbc/blob/main/docs/edge.md#behind-a-reverse-proxy-on-the-same-host));
 - add the top-level `tls` section with `cert` and `key` paths, for example under `/etc/freesbc/`.
 
 A port below 1024 works: the unit grants `CAP_NET_BIND_SERVICE`. The person places the certificate and key files, and they must be readable by the `freesbc` group (`root:freesbc`, mode 0640). Do not change the owner or mode of the person's files yourself: tell the person the command, or ask and run it only after a yes. The key never passes through the conversation: do not ask for it, do not `cat` it, and refer to it by path only. Then run `freesbc check -c /etc/freesbc/freesbc.yaml`; `check --deploy` in the next step opens the files.
+
+## Carrier trunk
+
+For a trunk that authenticates by the sender's IP address and has no registration, add one literal entry to `edge.carriers` in the file `init` wrote (`198.51.100.20:5060` is an example value):
+
+```yaml
+edge:
+  carriers:
+    carrier-a: 198.51.100.20:5060
+  switch_carrier_port: 5080   # only if the switch takes carrier traffic on a port other than its edge.switch port
+```
+
+- The switch's gateway for this carrier uses FreeSBC's private side as its outbound proxy, and the Request-URI host and port it writes must equal the `edge.carriers` entry byte for byte (`198.51.100.20:5060` here). That equality is what routes the request to a carrier; anything else from the switch is 404 (`classifySwitchRequest`, `internal/edge/carrier.go`). The gateway is the switch's configuration: you print what is needed and the person applies it (see [Ports and the switch](#ports-and-the-switch)).
+- Carrier traffic to the switch arrives on `edge.switch_carrier_port` of each `edge.switch` node. Unset, it is that node's own `edge.switch` port, and client traffic uses that port too. FreeSWITCH's usual split is the authenticated `internal` profile (5060) for clients and the `external` profile (5080) for carriers; then set `switch_carrier_port: 5080`. Ask the person which port the switch's carrier profile listens on.
+- A literal entry makes that IP a carrier source on that entry's transport, and FreeSBC answers the carrier's own OPTIONS itself (`200`, or `503` with `Retry-After: 30` while draining), so the carrier's health check needs nothing from the switch (`onOptions`, `internal/edge/edge.go`).
+- Ask the carrier to send to `public.ip` and the SIP port, and the person to open that port and the `rtp` range to the carrier's addresses.
+
+Details: [`edge.carriers`](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#edgecarriers), [`edge.switch_carrier_port`](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#edgeswitch_carrier_port) and [Switch-side requirements](https://github.com/rasonyang/freesbc/blob/main/docs/edge.md#switch-side-requirements). A DNS-named carrier, a registering carrier and tcp or tls carriers add rules in those pages. For the single-IP layout, follow [single-ip-carrier.md](https://github.com/rasonyang/freesbc/blob/main/docs/single-ip-carrier.md) instead. Then run `freesbc check` again and continue with [Verify and start](#verify-and-start).
 
 ## Secrets
 
