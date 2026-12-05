@@ -284,6 +284,61 @@ jobs:
           fi
           [ ! -e "${RUNNER_TEMP}/bad" ] || { echo "::error::a failed verification left files behind"; exit 1; }
 
+      # A stalled download must fail within the bound, not hang. The stubs
+      # accept connections on loopback: "silent" never answers, "midbody"
+      # sends headers and a few body bytes, then nothing. Each attempt aborts
+      # after 30 s below 1 KiB/s, so four attempts take about two minutes;
+      # the cases run side by side and `timeout` turns a regression into a
+      # failed step instead of a hung job.
+      - name: stalled downloads fail within the bound
+        run: |
+          set -euo pipefail
+          cat > "${RUNNER_TEMP}/stall.py" <<'PY'
+          import socket, sys, threading, time
+          port, mode = int(sys.argv[1]), sys.argv[2]
+          srv = socket.socket()
+          srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          srv.bind(("127.0.0.1", port))
+          srv.listen(16)
+          def serve(c):
+              try:
+                  if mode == "midbody":
+                      c.recv(4096)
+                      c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 10000000\r\n\r\n" + b"x" * 100)
+                  time.sleep(600)
+              except OSError:
+                  pass
+          while True:
+              c, _ = srv.accept()
+              threading.Thread(target=serve, args=(c,), daemon=True).start()
+          PY
+          python3 "${RUNNER_TEMP}/stall.py" 18081 silent &
+          python3 "${RUNNER_TEMP}/stall.py" 18082 midbody &
+          sleep 1
+          pids=
+          for name in silent:18081 midbody:18082; do
+            (
+              start=$(date +%s)
+              rc=0
+              FREESBC_BASE_URL="http://127.0.0.1:${name#*:}" FREESBC_VERSION="$TAG" \
+                FREESBC_PREFIX="${RUNNER_TEMP}/stall-${name%%:*}" \
+                timeout 240 sh install.sh --no-service > "${RUNNER_TEMP}/stall-${name%%:*}.log" 2>&1 || rc=$?
+              echo "$(( $(date +%s) - start ))" > "${RUNNER_TEMP}/stall-${name%%:*}.secs"
+              echo "$rc" > "${RUNNER_TEMP}/stall-${name%%:*}.rc"
+            ) &
+            pids="$pids $!"
+          done
+          # shellcheck disable=SC2086
+          wait $pids
+          for name in silent midbody; do
+            rc=$(cat "${RUNNER_TEMP}/stall-${name}.rc")
+            cat "${RUNNER_TEMP}/stall-${name}.log"
+            echo "${name}: exit ${rc} after $(cat "${RUNNER_TEMP}/stall-${name}.secs") s"
+            { [ "$rc" != 0 ] && [ "$rc" != 124 ]; } || { echo "::error::${name}: exit ${rc}, want a plain failure within the bound"; exit 1; }
+            grep -q 'download failed' "${RUNNER_TEMP}/stall-${name}.log" || { echo "::error::${name}: no 'download failed' message"; exit 1; }
+            [ ! -e "${RUNNER_TEMP}/stall-${name}" ] || { echo "::error::${name}: left files behind"; exit 1; }
+          done
+
       # FREESBC_VERIFY with the stub cosign. Each failing case must exit
       # non-zero and leave its prefix uncreated.
       - name: signature of SHA256SUMS

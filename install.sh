@@ -107,12 +107,52 @@ need() {
 	have "$1" || die "$1 is required but not installed"
 }
 
+# Every download is bounded so --retry (curl) and --tries (GNU wget) can act:
+# a connect timeout plus an abort when the transfer runs below 1 KiB/s for 30 s
+# (a stalled or silent connection, never a slow but moving one, so the tarball
+# on a slow link still completes). curl treats a timeout as transient and
+# retries it; a connection reset it retries only with --retry-all-errors
+# (curl 7.71+), which is used when this curl lists it. BusyBox wget has -T but
+# no retry count, so it gets the read timeout alone.
+set_downloader_opts() {
+	if [ "$DOWNLOADER" = curl ]; then
+		CURL_OPTS="--retry 3 --connect-timeout 15 --speed-limit 1024 --speed-time 30"
+		if { curl --help all 2>/dev/null || curl --help 2>/dev/null; } | grep -q -- '--retry-all-errors'; then
+			CURL_OPTS="$CURL_OPTS --retry-all-errors"
+		fi
+	else
+		WGET_OPTS="-T 30"
+		if wget --help 2>&1 | grep -q -- '--tries'; then
+			WGET_OPTS="$WGET_OPTS --tries=3"
+		fi
+	fi
+}
+
+# curl_get and wget_get run the downloader with the bounds above.
+curl_get() {
+	# shellcheck disable=SC2086
+	curl $CURL_OPTS "$@"
+}
+
+wget_get() {
+	# shellcheck disable=SC2086
+	wget $WGET_OPTS "$@"
+}
+
+# download_failed URL EXIT_CODE
+download_failed() {
+	if [ "$DOWNLOADER" = curl ] && [ "$2" = 28 ]; then
+		die "download failed: $1 (timed out)"
+	fi
+	die "download failed: $1"
+}
+
 # fetch URL FILE
 fetch() {
 	if [ "$DOWNLOADER" = curl ]; then
-		curl -fsSL --retry 3 -o "$2" "$1" || die "download failed: $1"
+		curl_get -fsSL -o "$2" "$1" || download_failed "$1" $?
 	else
-		wget -q -O "$2" "$1" || die "download failed: $1"
+		wget_get -q -O "$2" "$1" || download_failed "$1" $?
 	fi
 }
 
@@ -120,14 +160,14 @@ fetch() {
 # returns 1 when the server answers 404 and fails on any other error.
 fetch_optional() {
 	if [ "$DOWNLOADER" = curl ]; then
-		code=$(curl -sSL --retry 3 -o "$2" -w '%{http_code}' "$1") || die "download failed: $1"
+		code=$(curl_get -sSL -o "$2" -w '%{http_code}' "$1") || download_failed "$1" $?
 		case $code in
 		2??) return 0 ;;
 		404) return 1 ;;
 		*) die "download failed: $1 (HTTP $code)" ;;
 		esac
 	fi
-	if wget -S -O "$2" "$1" 2>"$2.log"; then
+	if wget_get -S -O "$2" "$1" 2>"$2.log"; then
 		return 0
 	fi
 	# GNU wget prints "HTTP/1.1 404 Not Found" (and "ERROR 404"), BusyBox
@@ -139,10 +179,10 @@ fetch_optional() {
 # latest_tag prints the tag the releases/latest URL redirects to.
 latest_tag() {
 	if [ "$DOWNLOADER" = curl ]; then
-		final=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "$BASE_URL/latest") ||
+		final=$(curl_get -fsSL -o /dev/null -w '%{url_effective}' "$BASE_URL/latest") ||
 			die "could not resolve the latest release from $BASE_URL/latest"
 	else
-		final=$(wget -S --spider "$BASE_URL/latest" 2>&1 |
+		final=$(wget_get -S --spider "$BASE_URL/latest" 2>&1 |
 			tr -d '\r' | sed -n 's/^ *[Ll]ocation: *\([^ ]*\).*/\1/p' | tail -n 1) || true
 		[ -n "$final" ] || die "could not resolve the latest release from $BASE_URL/latest"
 	fi
@@ -422,6 +462,7 @@ main() {
 	else
 		die "curl or wget is required"
 	fi
+	set_downloader_opts
 
 	TAG=${FREESBC_VERSION:-}
 	if [ -z "$TAG" ]; then
