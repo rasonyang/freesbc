@@ -28,14 +28,30 @@ REQUIRED forwards -> 172.20.0.4 (same port numbers):
   udp/16060
   tcp/16060
   tcp/16061 (tls)
-  tcp/8080 (ws)
+  tcp/8080 (ws, only a same-host TLS proxy: do not forward)
   tcp/7443 (wss)
   udp/16800-16900 (rtp)
 in-dialog requests (2xx ACK, BYE) use Contact/Record-Route, not Via:
-these ports MUST be reachable from clients.
+the other ports MUST be reachable from clients.
 `
 	if got := c.NATChecklist(); got != want {
 		t.Errorf("NATChecklist =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Without a ws listener the list is unchanged; with one, only the ws line is
+// labelled and the closing line says the other ports must be reachable.
+func TestNATChecklistWS(t *testing.T) {
+	with := mustParse(t, natYAML).NATChecklist()
+	for _, w := range []string{"  tcp/8080 (ws, only a same-host TLS proxy: do not forward)\n", "  tcp/7443 (wss)\n", "the other ports MUST be reachable from clients.\n",
+		"(udp/16060 tcp/16060 tcp/16061 (tls) tcp/8080 (ws) tcp/7443 (wss)"} {
+		if !strings.Contains(with, w) {
+			t.Errorf("checklist with ws lacks %q:\n%s", w, with)
+		}
+	}
+	without := mustParse(t, replace(t, natYAML, "tls: 16061, ws: 8080, wss", "tls: 16061, wss")).NATChecklist()
+	if strings.Contains(without, "same-host") || strings.Contains(without, "the other ports") || !strings.Contains(without, "these ports MUST be reachable from clients.\n") {
+		t.Errorf("checklist without ws:\n%s", without)
 	}
 }
 

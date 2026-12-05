@@ -106,11 +106,11 @@ REQUIRED forwards -> 172.20.0.4 (external->internal where shown, else the same p
   udp/16060->5060
   tcp/16060->5060
   tcp/16061->5061 (tls)
-  tcp/8080 (ws)
+  tcp/8080 (ws, only a same-host TLS proxy: do not forward)
   tcp/7443 (wss)
   udp/16800-16900 (rtp)
 in-dialog requests (2xx ACK, BYE) use Contact/Record-Route, not Via:
-these ports MUST be reachable from clients.
+the other ports MUST be reachable from clients.
 `
 	if got := c.NATChecklist(); got != want {
 		t.Errorf("NATChecklist =\n%s\nwant\n%s", got, want)
