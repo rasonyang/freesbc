@@ -182,6 +182,7 @@ Stop and ask the person before:
 - changing a firewall, a security group, a NAT or a router, or the switch's configuration. Print what is needed and leave it to them;
 - anything that needs a password, a hash or a private key;
 - writing a config over a file that exists, or removing anything;
-- placing a call or running a test that sends traffic to a carrier.
+- placing a call or running a test that sends traffic to a carrier;
+- sending any other traffic (SIP probes, test registrations), capturing packets, or reading anything outside FreeSBC's own files and logs (shell history, home directories, other services' data). Work from the `freesbc` log, `check` and the config, and say what you would run and why.
 
 On a failing `check`, report the output and the documented fix from [Failures](#failures) once, and wait.
