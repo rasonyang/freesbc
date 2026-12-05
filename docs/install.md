@@ -119,7 +119,7 @@ FREESBC_VERSION=$v FREESBC_VERIFY=require sh install.sh
 
 ## Release download
 
-Each [release](https://github.com/rasonyang/freesbc/releases) carries `freesbc_<version>_<os>_<arch>.tar.gz` for linux and darwin on amd64 and arm64, plus `install.sh`, `SHA256SUMS` and (after v0.6.1) its signature `SHA256SUMS.sigstore.json`. Each archive holds the binary, the README, the license and `freesbc.example.yaml`; linux archives add `freesbc.service` (see [Run as a systemd service](#run-as-a-systemd-service)).
+Each [release](https://github.com/rasonyang/freesbc/releases) carries `freesbc_<version>_<os>_<arch>.tar.gz` for linux and darwin on amd64 and arm64, plus `install.sh`, `agent-install.md` (the [agent install guide](agent-install.md), from the first release that carries it), `SHA256SUMS` and (after v0.6.1) its signature `SHA256SUMS.sigstore.json`. Each archive holds the binary, the README, the license and `freesbc.example.yaml`; linux archives add `freesbc.service` (see [Run as a systemd service](#run-as-a-systemd-service)).
 
 ```sh
 v=v0.5.0 os=linux arch=amd64   # os: linux|darwin, arch: amd64|arm64

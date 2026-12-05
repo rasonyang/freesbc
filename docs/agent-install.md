@@ -2,7 +2,7 @@
 
 This page is written for a coding agent (Claude Code, OpenCode, pi) that a person has asked to install FreeSBC on the machine it runs on. Follow it in order. Everything here uses `install.sh`, `freesbc init` and `freesbc check` as they are; the human-oriented reference is [install.md](https://github.com/rasonyang/freesbc/blob/main/docs/install.md), and every config key is in [config.md](https://github.com/rasonyang/freesbc/blob/main/docs/config.md).
 
-This page is attached to a release beside `install.sh` (`releases/latest/download/agent-install.md`), so it documents the `install.sh` of that release: a change merged to `main` reaches it only at the next tag. Its links to other pages of this repository point at `main`, which can be ahead of this release; only this page itself is versioned with it.
+From the first release that carries it, this page is attached to the release beside `install.sh` (`releases/latest/download/agent-install.md`) and documents the `install.sh` of that release; read from `main` it can describe a newer `install.sh` than the latest release has. Its links to other pages of this repository point at `main`, which can be ahead of a release; only this page itself is versioned with a release.
 
 Rules that hold for every step:
 
