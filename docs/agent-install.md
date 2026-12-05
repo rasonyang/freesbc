@@ -89,7 +89,7 @@ Add `FREESBC_VERSION=vX.Y.Z` to pin a release. With `cosign` installed the scrip
 
 ## WSS and TLS
 
-`init` has no flags for WSS, TLS or carriers. It also leaves out `edge.listen.ws`, `edge.switch_carrier_port` and `edge.carriers`. Add what the deployment needs by hand to the file `init` wrote, then run `check` again. Edit the YAML after `init`, following [config.md](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#tls) and [edge.listen](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#edgelisten):
+`init` has no flags for WSS, TLS, `edge.listen.ws`, `edge.switch_carrier_port` or carriers: add what the deployment needs by hand to the file `init` wrote, following [config.md](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#tls) and [edge.listen](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#edgelisten), then run `check` again:
 
 - add `wss: 443` (or another port) and/or `tls: 5061` under `edge.listen`; add `ws: <port>` only when a TLS-terminating reverse proxy on this host forwards to it (see [Behind a reverse proxy on the same host](https://github.com/rasonyang/freesbc/blob/main/docs/edge.md#behind-a-reverse-proxy-on-the-same-host));
 - add the top-level `tls` section with `cert` and `key` paths, for example under `/etc/freesbc/`.
