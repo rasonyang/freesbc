@@ -15,7 +15,11 @@ FreeSBC is a stateful SIP proxy that sits between the public internet and one SI
   1. `freesbc check -c <file>` parses and validates only.
   2. On the target host, as the service user: `sudo -u freesbc freesbc check --deploy --local-addresses -c /etc/freesbc/freesbc.yaml`. It opens the TLS, CA and HEP files the way `run` does, prints certificate expiry, and checks `public.bind` and `private.ip` are local. It binds no configured port, so it is safe next to the running process.
 - `${VAR}` values (such as `admin.password_hash`) come from `/etc/freesbc/freesbc.env`, which `check` does not read; see "Environment file" in https://github.com/rasonyang/freesbc/blob/main/docs/install.md for how to check such a config.
-- Edit the file, check it, save it. There is no write API and no SIGHUP.
+- There is no write API and no SIGHUP, and the watcher (it watches the parent directory) publishes the live file as soon as it is written or replaced, so writing it is itself the action. Stage the change first:
+  1. Copy the live file to a candidate that the `freesbc` user can read, edit the candidate, and run both checks on it (`-c <candidate>`).
+  2. Show the person the diff and say what applying it does: a `shield.*` change applies as soon as the file is saved; any other key waits for a restart, which drops calls in progress.
+  3. Only after they agree, write it to `/etc/freesbc/freesbc.yaml` (owner root:freesbc, mode 0640). For a restart-only change, write it together with the restart they agreed to.
+  4. Remove the candidate and any scratch copies. Leave no backup next to the config unless the person asks.
 
 ## What a change needs
 
