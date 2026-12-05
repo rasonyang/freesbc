@@ -158,7 +158,7 @@ On a terminal it prompts for each value not given by a flag or environment varia
 1. `edge.switch`: the switch, `IP[:port]` (port 5060 when omitted). No default; hostnames are not resolved.
 2. `private.ip`: default, the local address that routes to the switch.
 3. `public.bind`: default, the local address toward the default route.
-4. `public.ip`: it first asks whether to look up the public address through `https://api.ipify.org` (Enter means yes). The lookup falls back to the EC2-compatible cloud instance metadata service, and with no answer the default is `public.bind` (a host with a direct public IP). `--no-public-lookup` or `--public-ip` skips the lookup.
+4. `public.ip`: it first asks whether to look up the public address through `https://api.ipify.org` (Enter means yes). The lookup falls back to the EC2-compatible cloud instance metadata service, and with no answer the default is `public.bind` (a host with a direct public IP), which you can correct at the prompt. `--no-public-lookup` or `--public-ip` skips the lookup.
 5. `edge.listen.udp`: the public SIP UDP port, default 5060.
 6. An optional admin password, read twice without echo and stored as a bcrypt hash (with `admin.listen: 127.0.0.1:8080`). Enter leaves out the `admin` section. A password is never taken from a flag or the environment.
 
@@ -179,13 +179,13 @@ freesbc init -c freesbc.yaml --switch 10.77.0.10:5060 \
 |---|---|---|---|
 | `--switch IP[:port]` | `FREESBC_SWITCH` | `edge.switch` | required |
 | `--private-ip` | `FREESBC_PRIVATE_IP` | `private.ip` | local address that routes to the switch |
-| `--public-ip` | `FREESBC_PUBLIC_IP` | `public.ip` | looked up (ipify, then cloud metadata), else `public.bind` |
+| `--public-ip` | `FREESBC_PUBLIC_IP` | `public.ip` | looked up (ipify, then cloud metadata); no answer is an error, see below |
 | `--public-bind` | `FREESBC_PUBLIC_BIND` | `public.bind` | local address toward the default route |
 | `--udp-port N` | `FREESBC_UDP_PORT` | `edge.listen.udp` | 5060 |
 | `--rtp FIRST-LAST` | `FREESBC_RTP` | `rtp` | 20000-29999 (no key written) |
 | `--no-public-lookup` | | | look up `public.ip` |
 
-Without a terminal the public address is looked up without asking, unless `--no-public-lookup` or a public IP is given.
+Without a terminal the public address is looked up without asking, unless `--no-public-lookup` or a public IP is given. If the lookup finds nothing, `init` writes nothing and exits 1 with a message that names `--public-ip` (or `FREESBC_PUBLIC_IP`) and `--no-public-lookup`, so a host behind a NAT never gets a private address as `public.ip` unnoticed. Pass `--no-public-lookup` to take `public.bind` as `public.ip` on purpose (a host with a direct public IP).
 
 Instead of `init`, you can copy the annotated `freesbc.example.yaml` and edit it by hand.
 

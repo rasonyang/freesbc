@@ -56,7 +56,6 @@ func TestInitTopologies(t *testing.T) {
 	}{
 		{"single NIC behind NAT", "10.0.0.2", "172.31.5.10", "203.0.113.7", "203.0.113.7", "172.31.5.10", true},
 		{"dual NIC", "10.77.0.2", "192.0.2.10", "192.0.2.10", "192.0.2.10", "192.0.2.10", false},
-		{"direct public IP, lookup fails", "10.77.0.2", "192.0.2.10", "", "192.0.2.10", "192.0.2.10", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -175,7 +174,7 @@ func TestInitNonInteractiveNeedsSwitchAndNeverReads(t *testing.T) {
 
 func TestInitPrivateEqualsBind(t *testing.T) {
 	o, _ := fakeInit(t, "10.0.0.2", "10.0.0.2", "")
-	o.Switch = "10.0.0.5"
+	o.Switch, o.NoPublicLookup = "10.0.0.5", true
 	err := Init(context.Background(), o)
 	if err == nil || !strings.Contains(err.Error(), "second IP") {
 		t.Fatalf("err = %v, want second-IP error", err)
@@ -326,5 +325,59 @@ func TestInitRTPInvalidWritesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(o.Path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("file written for an invalid range: %v", err)
+	}
+}
+
+// Without a terminal a failed lookup is an error that writes nothing and
+// names both ways out; with --no-public-lookup the same host succeeds.
+func TestInitNonInteractiveLookupFailureIsError(t *testing.T) {
+	o, lookups := fakeInit(t, "10.77.0.2", "192.0.2.10", "")
+	o.Switch = "10.77.0.10"
+	err := Init(context.Background(), o)
+	if err == nil {
+		t.Fatal("failed lookup without a terminal returned nil")
+	}
+	for _, want := range []string{"--public-ip", "FREESBC_PUBLIC_IP", "--no-public-lookup", "lookup failed"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %q, missing %q", err, want)
+		}
+	}
+	if *lookups != 1 {
+		t.Errorf("lookups = %d, want 1", *lookups)
+	}
+	if _, serr := os.Stat(o.Path); !errors.Is(serr, os.ErrNotExist) {
+		t.Error("file written despite error")
+	}
+
+	o, lookups = fakeInit(t, "10.77.0.2", "192.0.2.10", "")
+	o.Switch, o.NoPublicLookup = "10.77.0.10", true
+	if err := Init(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if *lookups != 0 {
+		t.Error("lookup ran with NoPublicLookup")
+	}
+	if c := parseFile(t, o.Path); c.Public.IP != "192.0.2.10" {
+		t.Errorf("public.ip = %s, want public.bind", c.Public.IP)
+	}
+}
+
+// On a terminal a failed lookup still falls back to public.bind as the
+// prompt default, which Enter accepts.
+func TestInitInteractiveLookupFailureFallsBack(t *testing.T) {
+	o, _ := fakeInit(t, "10.0.0.2", "192.0.2.10", "")
+	o.Interactive = true
+	o.In = strings.NewReader("10.0.0.5\n\n\n\n\n\n")
+	o.ReadPassword = func() (string, error) { return "", nil }
+	var errOut strings.Builder
+	o.Err = &errOut
+	if err := Init(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if c := parseFile(t, o.Path); c.Public.IP != "192.0.2.10" {
+		t.Errorf("public.ip = %s, want public.bind", c.Public.IP)
+	}
+	if !strings.Contains(errOut.String(), "lookup failed") {
+		t.Errorf("notice = %q", errOut.String())
 	}
 }
