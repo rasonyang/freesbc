@@ -84,6 +84,8 @@ in-dialog requests (2xx ACK, BYE) use Contact/Record-Route, not Via:
 these ports MUST be reachable from clients.
 ```
 
+A `ws` listener is listed too, with its own label, `tcp/7080 (ws, only a same-host TLS proxy: do not forward)`, and the closing line then reads "the other ports MUST be reachable from clients." FreeSBC cannot tell whether a proxy sits in front of a `ws` listener, so it labels the line instead of guessing: behind a same-host TLS proxy (see [Behind a reverse proxy on the same host](edge.md#behind-a-reverse-proxy-on-the-same-host)) the `ws` port stays closed to everything but the proxy, and the port clients use is the proxy's, which is not FreeSBC's to list. The `run` WARN carries the same label in its `ports` list.
+
 With `private.ip` equal to `public.bind` (single-IP layout) the checklist ends with three more lines, and `run` logs a WARN in the same terms: that one UDP socket serves both sides, that the switch is identified by its source IP, and the forwards (`udp/<edge.listen.udp>` and the `rtp` range). Other configs print nothing extra.
 
 At startup `run` fails if `public.bind` or `private.ip` is not assigned to a local interface (`CheckLocalAddr`, `internal/edge/edge.go`). An IPv4 loopback address counts when the kernel binds it: on Linux any 127/8 address works without an alias (for example `private.ip: 127.0.0.3` beside a switch on `127.0.0.2`), while on macOS a loopback address other than `127.0.0.1` needs `sudo ifconfig lo0 alias <ip> up`. `check` does not test this.

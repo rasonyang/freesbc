@@ -16,6 +16,20 @@ type NATForward struct {
 	Label string // the edge.listen key, "rtp" for media
 }
 
+// wsProxyNote replaces the plain "ws" label on a required-forwards line: a ws
+// listener is for a TLS proxy on the same host (or development), and FreeSBC
+// cannot tell which, so the line says what to do in the proxy layout.
+const wsProxyNote = "ws, only a same-host TLS proxy: do not forward"
+
+// Required renders the line of the REQUIRED forwards list: String, except the
+// ws listener, which carries wsProxyNote instead of its bare label.
+func (f NATForward) Required() string {
+	if f.Label == "ws" {
+		return strings.Replace(f.String(), "(ws)", "("+wsProxyNote+")", 1)
+	}
+	return f.String()
+}
+
 // String renders "udp/5060", "udp/16060->5060" for a translated port, plus
 // " (label)" when the label adds information.
 func (f NATForward) String() string {
@@ -78,9 +92,11 @@ func (c *Config) NATChecklist() string {
 		return ""
 	}
 	var adv, req []string
+	hasWS := false
 	for _, f := range fw {
 		adv = append(adv, f.String())
-		req = append(req, "  "+f.String())
+		req = append(req, "  "+f.Required())
+		hasWS = hasWS || f.Label == "ws"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "NAT mode: advertised public endpoint = %s (%s)\n", c.Public.IP, strings.Join(adv, " "))
@@ -91,7 +107,11 @@ func (c *Config) NATChecklist() string {
 		fmt.Fprintf(&b, "REQUIRED forwards -> %s (same port numbers):\n%s\n", c.Public.Bind, strings.Join(req, "\n"))
 	}
 	b.WriteString("in-dialog requests (2xx ACK, BYE) use Contact/Record-Route, not Via:\n")
-	b.WriteString("these ports MUST be reachable from clients.\n")
+	if hasWS {
+		b.WriteString("the other ports MUST be reachable from clients.\n")
+	} else {
+		b.WriteString("these ports MUST be reachable from clients.\n")
+	}
 	b.WriteString(c.SharedSocketNote())
 	return b.String()
 }
