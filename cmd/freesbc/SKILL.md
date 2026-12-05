@@ -38,7 +38,7 @@ FreeSBC is a stateful SIP proxy that sits between the public internet and one SI
 
 - Logs: `journalctl -u freesbc` (`-f` to follow). A confirmed call ends with one `call ended` line carrying `reason` and `terminated_by`; a call that never connected has an `invite failed` line. Start from those, then use the symptom table in https://github.com/rasonyang/freesbc/blob/main/docs/troubleshooting.md.
 - Admin interface (the `admin:` section; loopback only unless `admin.allow_remote: true`, which needs the top-level `tls`): a web UI plus `GET /api/status`, `/api/calls`, `/api/health`, `/api/drain` and `/metrics`. Auth is the admin user with the password behind `admin.password_hash`. See https://github.com/rasonyang/freesbc/blob/main/docs/admin-ui.md.
-- SIP capture: the optional `hep:` section mirrors signalling to HOMER; see https://github.com/rasonyang/freesbc/blob/main/docs/homer.md. On the host, `tcpdump -ni any udp port 5060` shows the wire.
+- SIP capture: the optional `hep:` section mirrors signalling to HOMER; see https://github.com/rasonyang/freesbc/blob/main/docs/homer.md. With the person's agreement, `tcpdump -ni any udp port 5060` on the host shows the wire.
 - `freesbc version` prints the binary on disk; the running process's version is `version` in `/api/status`.
 
 ## Stop and ask a person
@@ -50,6 +50,7 @@ Do not do these on your own. Say what you intend, why, and wait.
 - Any change on the switch (FreeSWITCH or Asterisk config, gateways, ACLs, dialplan).
 - Any secret: `admin.password_hash`, TLS private keys, carrier credentials. Never ask for one, print one or put one in the conversation, a command line or a log. The person puts them in `/etc/freesbc/freesbc.env` or on disk, and runs `freesbc hash-password` themselves.
 - Real calls: placing a test call, or anything that touches live traffic.
+- Probing and looking elsewhere: sending any traffic (a SIP probe with a script, `sipsak`, `sipp` or `nc`, a test registration), capturing packets (`tcpdump`, `sngrep`), or reading anything outside FreeSBC's own files and logs (shell history, home directories, other services' configs or data). Diagnose from the log, `check`, the config and the symptom table first. Say what you would run and why; naming the next thing to capture as a recommendation is fine.
 
 Reading config, logs and read-only API output, and running `check`, need no approval.
 
