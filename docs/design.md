@@ -203,7 +203,7 @@ after the first SIGINT/SIGTERM.
 | Goroutine | Started | Exits |
 |---|---|---|
 | per listener: closer (`<-listenCtx.Done(); ln.Close()`) and `ln.Serve` | `Server.Run` (`edge.go`) | `listenCtx` cancel / serve error |
-| registration and carrier-token prune ticker (30 s): `Location.Prune`, `carrierRegTable.prune`, then `publishCarrierRegistrations` | `Server.Run` (`edge.go`) | `listenCtx` cancel |
+| registration and carrier-token prune ticker (30 s): `Server.pruneExpiredRegistrations`, `carrierRegTable.prune`, then `publishCarrierRegistrations` | `Server.Run` (`edge.go`) | `listenCtx` cancel |
 | carrier directory refresh (`carrierDirectory.Run`) | `Server.Run` (`edge.go`) | `listenCtx` cancel |
 | per confirmed dialog: media watcher (`<-sess.Done()`, then end the dialog) | `dialog.confirm` (`dialog.go`) | session `Done` closed |
 | WebRTC establishment | `Server.startWebRTC` (`edge/media.go`) | `WebRTCSession.Start` returns |
@@ -1477,7 +1477,9 @@ hottest path, and sweeping the whole table would make one registration's cost
 grow with the table), refreshes in place when (AoR, Call-ID) already exists —
 reusing the token — and otherwise enforces the two caps, returning
 `ErrTooManyBindings`. Expired bindings are invisible to `ByToken`/`ByAOR`
-before any prune runs; the 30-second `Prune` ticker only reclaims memory.
+before any prune runs; the 30-second prune ticker
+(`Server.pruneExpiredRegistrations`, `edge.go`) reclaims memory and republishes
+`freesbc_active_registrations` from `Location.Count`.
 
 ```mermaid
 stateDiagram-v2
@@ -5009,8 +5011,9 @@ answers **482** (503 once shutdown has closed the table).
 
 **Expired bindings.** An expired client `Binding` is invisible to `ByToken` and
 `ByAOR` immediately (the predicate is checked on lookup), so an inbound call to
-it 404s before any prune runs; the 30-second ticker only reclaims memory. A
-binding table that is full fails the `Put` while the registration still
+it 404s before any prune runs; the 30-second ticker reclaims memory and
+republishes `freesbc_active_registrations`. A binding table that is full fails
+the `Put` while the registration still
 succeeded upstream, so the client believes it is registered and refreshes
 normally while inbound calls 404. An expired carrier registration is likewise
 invisible to lookup at once: a carrier request naming its token is then

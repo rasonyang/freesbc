@@ -535,6 +535,9 @@ type fakeSwitch struct {
 	// gets instead of the challenge-then-200 exchange — a registrar that
 	// refuses the AoR outright.
 	registerStatus int
+	// registerGrant, when non-zero, is the expiry in seconds the registrar
+	// grants instead of its 120-second default.
+	registerGrant int
 	// authStatus, when non-zero, is the final status every REGISTER that
 	// carries Authorization gets: a registrar refusing the credential. A
 	// 401 carries a fresh challenge with the same nonce.
@@ -937,6 +940,7 @@ func (f *fakeSwitch) onRegister(req *sip.Request, tx sip.ServerTransaction) {
 	f.mu.Lock()
 	challenge := f.challenge && implicitCredential(req)
 	status := f.registerStatus
+	grant := f.registerGrant
 	authStatus := f.authStatus
 	if f.authUsers != nil {
 		if to := req.To(); to == nil || !f.authUsers[to.Address.User] {
@@ -965,7 +969,10 @@ func (f *fakeSwitch) onRegister(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	res := sip.NewResponseFromRequest(req, 200, "OK", nil)
-	granted := "120"
+	if grant == 0 {
+		grant = 120
+	}
+	granted := fmt.Sprintf("%d", grant)
 	if d, ok := requestedExpires(req); ok && d == 0 {
 		granted = "0"
 	}
