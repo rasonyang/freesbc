@@ -675,7 +675,10 @@ func TestStreamConnectionCaps(t *testing.T) {
 			for i := 0; i < 3; i++ {
 				conns = append(conns, upgrade(dialRaw(t, tr, h.streamAddr(tr))))
 			}
-			waitFor(t, 3*time.Second, "three connections", func() bool { return h.srv.streams.open() == 3 })
+			// Wait on the per-source count: the total is taken at accept, before
+			// a ws connection holds its per-source slot.
+			local := netip.MustParseAddr("127.0.0.1")
+			waitFor(t, 3*time.Second, "three per-source slots", func() bool { return h.srv.streams.perSource(local) == 3 })
 			over := upgrade(dialRawHandshake(t, tr, h.streamAddr(tr), false))
 			over.expectClosed(t, 3*time.Second, "the connection over the per-source cap")
 			if n := h.srv.metrics.Snapshot().StreamRefused["ip_cap"]; n != 1 {
@@ -683,9 +686,9 @@ func TestStreamConnectionCaps(t *testing.T) {
 			}
 			// A freed slot is usable again.
 			_ = conns[0].Close()
-			waitFor(t, 3*time.Second, "a slot to free", func() bool { return h.srv.streams.open() == 2 })
+			waitFor(t, 3*time.Second, "a slot to free", func() bool { return h.srv.streams.perSource(local) == 2 })
 			upgrade(dialRaw(t, tr, h.streamAddr(tr)))
-			waitFor(t, 3*time.Second, "the new connection to be admitted", func() bool { return h.srv.streams.open() == 3 })
+			waitFor(t, 3*time.Second, "the new connection to be admitted", func() bool { return h.srv.streams.perSource(local) == 3 })
 		})
 	}
 	t.Run("global", func(t *testing.T) {
