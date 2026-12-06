@@ -1,0 +1,246 @@
+# Focused promtool unit tests for alerts.yml. Each distinct annotation set is
+# written once, as a YAML anchor, and reused by alias.
+# Run from the repository root:
+# docker run --rm -v "$PWD:/src" -w /src --entrypoint promtool prom/prometheus:v3.5.0 test rules examples/prometheus/alerts.test.yml
+rule_files:
+  - alerts.yml
+
+tests:
+  # Four 5xx plus four timeout failures on one instance are one combined
+  # alert, not one alert per class series.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="freesbc",instance="edge1"}'
+        values: '1+0x15'
+      - series: 'freesbc_edge_invite_failures_total{job="freesbc",instance="edge1",leg="carrier",direction="outbound",class="5xx"}'
+        values: '0 0 4+0x13'
+      - series: 'freesbc_edge_invite_failures_total{job="freesbc",instance="edge1",leg="carrier",direction="outbound",class="timeout"}'
+        values: '0 0 4+0x13'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FreeSBCCarrierInviteFailure
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: freesbc
+              instance: edge1
+            exp_annotations: &carrier_ann
+              summary: Outbound carrier calls are failing repeatedly
+              description: >-
+                More than five outbound carrier-call attempts in 15 minutes
+                ended in a 5xx or with no final response. The count includes
+                rejections FreeSBC itself generated (drain, session or
+                invite-rate caps, no target or public side, media-capacity
+                failure); the `invite failed` log line names the source and carrier
+                (docs/troubleshooting.md#a-call-never-connects).
+
+  # Six failures from one class are over the threshold.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="freesbc",instance="edge1"}'
+        values: '1+0x15'
+      - series: 'freesbc_edge_invite_failures_total{job="freesbc",instance="edge1",leg="carrier",direction="outbound",class="5xx"}'
+        values: '0 0 6+0x13'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FreeSBCCarrierInviteFailure
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: freesbc
+              instance: edge1
+            exp_annotations: *carrier_ann
+
+  # Exactly five is not over the threshold.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="freesbc",instance="edge1"}'
+        values: '1+0x15'
+      - series: 'freesbc_edge_invite_failures_total{job="freesbc",instance="edge1",leg="carrier",direction="outbound",class="5xx"}'
+        values: '0 0 5+0x13'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FreeSBCCarrierInviteFailure
+        exp_alerts: []
+
+  # Four failures on each of two instances must not combine into one
+  # over-threshold count: the rule groups by job and instance.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="freesbc",instance="edge1"}'
+        values: '1+0x15'
+      - series: 'up{job="freesbc",instance="edge2"}'
+        values: '1+0x15'
+      - series: 'freesbc_edge_invite_failures_total{job="freesbc",instance="edge1",leg="carrier",direction="outbound",class="5xx"}'
+        values: '0 0 4+0x13'
+      - series: 'freesbc_edge_invite_failures_total{job="freesbc",instance="edge2",leg="carrier",direction="outbound",class="timeout"}'
+        values: '0 0 4+0x13'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FreeSBCCarrierInviteFailure
+        exp_alerts: []
+
+  # Above 80% of 65536 (52428.8) for the 5m `for` fires; 60000 is well over.
+  # At 3m the alert is still pending.
+  - interval: 1m
+    input_series:
+      - series: 'freesbc_shield_bans{job="freesbc",instance="edge1",kind="ip"}'
+        values: '60000+0x15'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: FreeSBCBanTableNearFull
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: FreeSBCBanTableNearFull
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: freesbc
+              instance: edge1
+              kind: ip
+            exp_annotations:
+              summary: A shield ban table is above 80% of its cap
+              description: >-
+                Each ban table holds at most 65536 entries and refuses new bans
+                when full; check the attack and the shield keys
+                (docs/config.md#shield).
+
+  # 50000 is under 80% of the cap: no alert even after the `for`.
+  - interval: 1m
+    input_series:
+      - series: 'freesbc_shield_bans{job="freesbc",instance="edge1",kind="ip"}'
+        values: '50000+0x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FreeSBCBanTableNearFull
+        exp_alerts: []
+
+  # Rejected bans grew by 3 at minute 10, inside the 10m window: the table is
+  # full.
+  - interval: 1m
+    input_series:
+      - series: 'freesbc_shield_ban_adds_rejected_total{job="freesbc",instance="edge1",kind="ip"}'
+        values: '0+0x9 3+0x5'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FreeSBCBanTableFull
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: freesbc
+              instance: edge1
+              kind: ip
+            exp_annotations:
+              summary: A shield ban table is full and refusing new bans
+              description: >-
+                A ban table is at its 65536-entry cap and refused bans in the
+                last 10 minutes, so offenders are no longer being banned; check
+                the attack and the shield keys (docs/config.md#shield).
+
+  # A flat rejected counter is not an alert.
+  - interval: 1m
+    input_series:
+      - series: 'freesbc_shield_ban_adds_rejected_total{job="freesbc",instance="edge1",kind="ip"}'
+        values: '5+0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FreeSBCBanTableFull
+        exp_alerts: []
+
+  # No up series for the freesbc job (another job is scraped) fires after 10m.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="other",instance="x"}'
+        values: '1+0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FreeSBCScrapeAbsent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: freesbc
+            exp_annotations:
+              summary: No FreeSBC target is scraped at all
+              description: >-
+                The freesbc job has no target in the scrape config (a target
+                removed from the config produces no up series, so FreeSBCDown
+                cannot see it); check the Prometheus configuration
+                (docs/config.md#alerting).
+
+  # With the freesbc job present, nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="freesbc",instance="edge1"}'
+        values: '1+0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FreeSBCScrapeAbsent
+        exp_alerts: []
+
+  # Three lost ACKs in 15m fire; one and two do not (the counter starts at 0,
+  # so increase() is not extrapolated past the first sample).
+  - interval: 1m
+    input_series:
+      - series: 'freesbc_edge_calls_ended_total{job="freesbc",instance="edge1",reason="ack_timeout"}'
+        values: '0 0 3+0x13'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FreeSBCAckTimeout
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: freesbc
+              instance: edge1
+              reason: ack_timeout
+            exp_annotations:
+              summary: Calls keep ending because their ACK never arrived
+              description: >-
+                Three or more calls in 15 minutes ended because the ACK to the
+                2xx never arrived (the callee gave up or FreeSBC's 32 s backstop
+                fired). One is routine, for example a single client behind a SIP
+                ALG; a burst points at a missing NAT forward or an ALG eating
+                in-dialog requests
+                (docs/troubleshooting.md#lost-ack-reasonack_timeout).
+
+  - interval: 1m
+    input_series:
+      - series: 'freesbc_edge_calls_ended_total{job="freesbc",instance="edge1",reason="ack_timeout"}'
+        values: '0 0 2+0x13'
+      - series: 'freesbc_edge_calls_ended_total{job="freesbc",instance="edge2",reason="ack_timeout"}'
+        values: '0 0 1+0x13'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FreeSBCAckTimeout
+        exp_alerts: []
+
+  # Same threshold for RTP silence.
+  - interval: 1m
+    input_series:
+      - series: 'freesbc_edge_calls_ended_total{job="freesbc",instance="edge1",reason="rtp_silence"}'
+        values: '0 0 3+0x13'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FreeSBCRTPSilence
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: freesbc
+              instance: edge1
+              reason: rtp_silence
+            exp_annotations:
+              summary: Calls keep ending for RTP silence
+              description: >-
+                Three or more calls in 15 minutes were reclaimed by the silence
+                watchdog because one side sent no genuine RTP or RTCP for 5
+                minutes. One is routine, for example a call whose BYE was lost; a
+                burst points at one-way or dead media from a NAT, ALG or path
+                problem (docs/troubleshooting.md#rtp-silence-reasonrtp_silence).
+
+  - interval: 1m
+    input_series:
+      - series: 'freesbc_edge_calls_ended_total{job="freesbc",instance="edge1",reason="rtp_silence"}'
+        values: '0 0 2+0x13'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FreeSBCRTPSilence
+        exp_alerts: []
