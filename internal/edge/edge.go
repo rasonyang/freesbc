@@ -659,6 +659,16 @@ func CheckLocalAddr(key string, ip netip.Addr) (iface string, err error) {
 	return name, nil
 }
 
+// pruneExpiredRegistrations drops lapsed client bindings and returns how
+// many went.
+func (s *Server) pruneExpiredRegistrations() int {
+	n := s.loc.Prune()
+	if n > 0 {
+		s.metrics.SetRegistrations(s.loc.Count())
+	}
+	return n
+}
+
 // Run binds every listener and blocks until ctx is cancelled. It returns
 // the first fatal bind error, or nil on clean shutdown.
 func (s *Server) Run(ctx context.Context) error {
@@ -856,7 +866,7 @@ func (s *Server) Run(ctx context.Context) error {
 			case <-listenCtx.Done():
 				return
 			case <-t.C:
-				if n := s.loc.Prune(); n > 0 {
+				if n := s.pruneExpiredRegistrations(); n > 0 {
 					s.log.Debug("pruned expired registration bindings", "count", n)
 				}
 				if n := s.subs.prune(time.Now()); n > 0 {
