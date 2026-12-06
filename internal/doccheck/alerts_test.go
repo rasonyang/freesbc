@@ -9,7 +9,8 @@
 // group_left()/group_right() label list belongs to the other side of the
 // join and is not checked against freesbc_* series.
 // reason="..." matcher values are checked against endReasonLabels in
-// internal/edge/dialog.go.
+// internal/edge/dialog.go. The ban-table cap written in the FreeSBCBanTable*
+// rules must equal banCap in internal/shield/banlist.go.
 
 package doccheck
 
@@ -32,6 +33,7 @@ const (
 	alertsYAML = "examples/prometheus/alerts.yml"
 	metricsGo  = "internal/admin/metrics.go"
 	dialogGo   = "internal/edge/dialog.go"
+	banlistGo  = "internal/shield/banlist.go"
 )
 
 // scrapeLabels are labels Prometheus attaches to every scraped series rather
@@ -164,6 +166,58 @@ func endReasons(t *testing.T, path string) map[string]bool {
 	return out
 }
 
+// banCapValue returns the integer value of the const banCap in banlist.go,
+// read from the source so the test needs no import of internal/shield.
+func banCapValue(t *testing.T, path string) string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out string
+	ast.Inspect(f, func(n ast.Node) bool {
+		vs, ok := n.(*ast.ValueSpec)
+		if !ok {
+			return true
+		}
+		for i, name := range vs.Names {
+			if name.Name != "banCap" || i >= len(vs.Values) {
+				continue
+			}
+			if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.INT {
+				out = lit.Value
+			}
+		}
+		return true
+	})
+	if out == "" {
+		t.Fatalf("%s: no integer const banCap found", path)
+	}
+	return out
+}
+
+// reCapLiteral finds a number of four or more digits: the ban cap as an
+// alert expr or description writes it.
+var reCapLiteral = regexp.MustCompile(`\b\d{4,}\b`)
+
+// banRuleCapErrors checks that every cap-sized number in the expr and
+// description of a FreeSBCBanTable* rule equals the cap, and that the
+// near-full expr states it at least once.
+func banRuleCapErrors(alert, expr, description, capValue string) []string {
+	var errs []string
+	for _, text := range []string{expr, description} {
+		for _, lit := range reCapLiteral.FindAllString(text, -1) {
+			if lit != capValue {
+				errs = append(errs, fmt.Sprintf("%s: writes the ban cap as %s, but banCap in %s is %s", alert, lit, banlistGo, capValue))
+			}
+		}
+	}
+	if alert == "FreeSBCBanTableNearFull" && !strings.Contains(expr, capValue) {
+		errs = append(errs, fmt.Sprintf("%s: expr does not contain the ban cap %s (banCap in %s)", alert, capValue, banlistGo))
+	}
+	return errs
+}
+
 // validateAlertExpr verifies the freesbc_* names and labels of one expr
 // and returns each failure, so regression tests can check negative cases.
 func validateAlertExpr(alert, expr string, declared map[string]map[string]bool, reasons map[string]bool) []string {
@@ -282,6 +336,15 @@ func TestAlertExprExplicitMetricNameSelector(t *testing.T) {
 	}
 }
 
+func TestAlertBanCapRegression(t *testing.T) {
+	if errs := banRuleCapErrors("FreeSBCBanTableNearFull", "freesbc_shield_bans > 0.8 * 65535", "holds 65536", "65536"); len(errs) != 2 {
+		t.Fatalf("mismatched cap errors = %v, want two (wrong literal, cap missing)", errs)
+	}
+	if errs := banRuleCapErrors("FreeSBCBanTableNearFull", "freesbc_shield_bans > 0.8 * 65536", "holds 65536", "65536"); len(errs) != 0 {
+		t.Fatalf("matching cap rejected: %v", errs)
+	}
+}
+
 func TestAlertRulesMetricNames(t *testing.T) {
 	root := repoRoot(t)
 	declared := metricLabels(t, filepath.Join(root, filepath.FromSlash(metricsGo)))
@@ -298,6 +361,8 @@ func TestAlertRulesMetricNames(t *testing.T) {
 	if len(rf.Groups) == 0 {
 		t.Fatalf("%s: no groups", alertsYAML)
 	}
+	capValue := banCapValue(t, filepath.Join(root, filepath.FromSlash(banlistGo)))
+	banRules := map[string]bool{}
 	rules := 0
 	for _, g := range rf.Groups {
 		for i, r := range g.Rules {
@@ -319,10 +384,21 @@ func TestAlertRulesMetricNames(t *testing.T) {
 				t.Errorf("%s: no annotations.description", where)
 			}
 			checkAlertExpr(t, r.Alert, r.Expr, declared, reasons)
+			if strings.HasPrefix(r.Alert, "FreeSBCBanTable") {
+				banRules[r.Alert] = true
+				for _, e := range banRuleCapErrors(r.Alert, r.Expr, r.Annotations["description"], capValue) {
+					t.Error(e)
+				}
+			}
 			rules++
 		}
 	}
 	if rules == 0 {
 		t.Fatalf("%s: no rules", alertsYAML)
+	}
+	for _, name := range []string{"FreeSBCBanTableNearFull", "FreeSBCBanTableFull"} {
+		if !banRules[name] {
+			t.Errorf("%s: no %s rule", alertsYAML, name)
+		}
 	}
 }

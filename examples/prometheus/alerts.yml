@@ -58,24 +58,31 @@ groups:
             (docs/design.md#136-health-conditions).
 
       - alert: FreeSBCAckTimeout
-        expr: 'increase(freesbc_edge_calls_ended_total{reason="ack_timeout"}[15m]) > 0'
+        expr: 'increase(freesbc_edge_calls_ended_total{reason="ack_timeout"}[15m]) > 2'
         labels:
           severity: warning
         annotations:
-          summary: A call ended because its ACK never arrived
+          summary: Calls keep ending because their ACK never arrived
           description: >-
-            Usually a missing NAT forward or a SIP ALG eating in-dialog
-            requests (docs/troubleshooting.md#lost-ack-reasonack_timeout).
+            Three or more calls in 15 minutes ended because the ACK to the
+            2xx never arrived (the callee gave up or FreeSBC's 32 s backstop
+            fired). One is routine, for example a single client behind a SIP
+            ALG; a burst points at a missing NAT forward or an ALG eating
+            in-dialog requests
+            (docs/troubleshooting.md#lost-ack-reasonack_timeout).
 
       - alert: FreeSBCRTPSilence
-        expr: 'increase(freesbc_edge_calls_ended_total{reason="rtp_silence"}[15m]) > 0'
+        expr: 'increase(freesbc_edge_calls_ended_total{reason="rtp_silence"}[15m]) > 2'
         labels:
           severity: warning
         annotations:
-          summary: A call ended for RTP silence
+          summary: Calls keep ending for RTP silence
           description: >-
-            One side sent no genuine RTP or RTCP for 5 minutes: one-way or
-            dead media (docs/troubleshooting.md#rtp-silence-reasonrtp_silence).
+            Three or more calls in 15 minutes were reclaimed by the silence
+            watchdog because one side sent no genuine RTP or RTCP for 5
+            minutes. One is routine, for example a call whose BYE was lost; a
+            burst points at one-way or dead media from a NAT, ALG or path
+            problem (docs/troubleshooting.md#rtp-silence-reasonrtp_silence).
 
       - alert: FreeSBCCarrierInviteFailure
         expr: 'sum by (job, instance) (increase(freesbc_edge_invite_failures_total{leg="carrier",class=~"5xx|timeout"}[15m])) > 5'
@@ -92,17 +99,18 @@ groups:
             (docs/troubleshooting.md#a-call-never-connects).
 
       - alert: FreeSBCMediaRejected
-        expr: sum by (instance, plane) (rate(freesbc_rtp_packets_rejected_total[5m])) > 5
+        expr: sum by (job, instance, plane) (rate(freesbc_rtp_packets_rejected_total[5m])) > 5
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: The media latch is refusing packets
           description: >-
-            Packets arrive from a source the latch refuses; a SIP ALG, a wrong
-            SDP port or a stray sender. Grouped by instance so the alert
-            names the node (docs/troubleshooting.md#rtp-silence-reasonrtp_silence,
-            docs/two-node.md).
+            RTP packets arrive from a source the latch refuses; a SIP ALG, a
+            wrong SDP port or a stray sender. Grouped by job, instance and
+            plane so the alert names the node and the side
+            (docs/design.md#84-latching,
+            docs/troubleshooting.md#rtp-silence-reasonrtp_silence).
 
       - alert: FreeSBCUDPDrops
         expr: rate(freesbc_udp_socket_drops_total[5m]) > 0
@@ -117,16 +125,28 @@ groups:
             (docs/troubleshooting.md#sip-datagrams-lost-under-bursts,
             docs/edge.md#udp-socket-buffers).
 
-      - alert: FreeSBCBanTableFull
-        expr: freesbc_shield_bans > 0.8 * 65536 or increase(freesbc_shield_ban_adds_rejected_total[10m]) > 0
+      - alert: FreeSBCBanTableNearFull
+        expr: freesbc_shield_bans > 0.8 * 65536
+        for: 5m
         labels:
-          severity: critical
+          severity: warning
         annotations:
-          summary: A shield ban table is near or at its cap
+          summary: A shield ban table is above 80% of its cap
           description: >-
             Each ban table holds at most 65536 entries and refuses new bans
             when full; check the attack and the shield keys
             (docs/config.md#shield).
+
+      - alert: FreeSBCBanTableFull
+        expr: increase(freesbc_shield_ban_adds_rejected_total[10m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: A shield ban table is full and refusing new bans
+          description: >-
+            A ban table is at its 65536-entry cap and refused bans in the
+            last 10 minutes, so offenders are no longer being banned; check
+            the attack and the shield keys (docs/config.md#shield).
 
       - alert: FreeSBCConfigReloadFailed
         expr: freesbc_config_reload_failed == 1
