@@ -659,13 +659,11 @@ func CheckLocalAddr(key string, ip netip.Addr) (iface string, err error) {
 	return name, nil
 }
 
-// pruneExpiredRegistrations drops lapsed client bindings and returns how
-// many went.
+// pruneExpiredRegistrations drops lapsed client bindings, publishes the
+// live-binding gauge and returns how many went.
 func (s *Server) pruneExpiredRegistrations() int {
 	n := s.loc.Prune()
-	if n > 0 {
-		s.metrics.SetRegistrations(s.loc.Count())
-	}
+	s.metrics.SetRegistrations(s.loc.Count())
 	return n
 }
 

@@ -3,10 +3,12 @@ package edge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -151,5 +153,44 @@ func TestPruneExpiredRegistrationRefreshesGauge(t *testing.T) {
 	page := getRegistrationPage(t, adminURL)
 	if page.Total != 0 || len(page.Items) != 0 {
 		t.Errorf("/api/registrations after prune = %+v, want empty", page)
+	}
+}
+
+// Location.Put sweeps an AoR's expired bindings before its cap checks. When
+// the table is still full and Put returns ErrTooManyBindings, recordBinding
+// returns before publishing the gauge. The next periodic prune finds nothing
+// left to remove, but must still repair the gauge.
+func TestPruneExpiredRegistrationPublishesGaugeAfterPutSweep(t *testing.T) {
+	s := &Server{loc: NewLocation(), metrics: NewMetrics()}
+	now := time.Now()
+	src := netip.MustParseAddrPort("127.0.0.1:5060")
+	put := func(aor, callID string, expiresAt time.Time) {
+		t.Helper()
+		if _, err := s.loc.Put(Binding{AOR: aor, User: "user", Transport: "udp", Source: src, CallID: callID, ExpiresAt: expiresAt}); err != nil {
+			t.Fatalf("Put %s/%s: %v", aor, callID, err)
+		}
+	}
+	put("fill-a@example.com", "fill-a", now.Add(time.Minute))
+	put("fill-b@example.com", "fill-b", now.Add(time.Minute))
+	put("user@example.com", "expired", now.Add(-time.Minute))
+	s.metrics.SetRegistrations(s.loc.Count())
+	s.loc.maxTotal = 2
+
+	_, err := s.loc.Put(Binding{AOR: "user@example.com", User: "user", Transport: "udp", Source: src, CallID: "new", ExpiresAt: now.Add(time.Minute)})
+	var tooMany *ErrTooManyBindings
+	if !errors.As(err, &tooMany) {
+		t.Fatalf("Put after the table filled = %v, want ErrTooManyBindings", err)
+	}
+	if got := s.loc.Count(); got != 2 {
+		t.Fatalf("Count after Put sweep = %d, want 2", got)
+	}
+	if got := s.Metrics().Snapshot().ActiveRegistrations; got != 3 {
+		t.Fatalf("ActiveRegistrations before periodic prune = %d, want the stale 3", got)
+	}
+	if n := s.pruneExpiredRegistrations(); n != 0 {
+		t.Fatalf("pruneExpiredRegistrations = %d, want 0 after Put swept the expired binding", n)
+	}
+	if got := s.Metrics().Snapshot().ActiveRegistrations; got != 2 {
+		t.Errorf("ActiveRegistrations after periodic prune = %d, want 2", got)
 	}
 }
