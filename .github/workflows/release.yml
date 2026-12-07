@@ -65,9 +65,10 @@ jobs:
           # releases/latest/download/install.sh URL matches the release. A
           # backfilled tag from before install.sh existed has none.
           if [ -f install.sh ]; then install -m 0755 install.sh dist/install.sh; fi
-          # The agent install guide is published the same way, so the Setup
-          # prompt's releases/latest/download/agent-install.md URL matches
-          # the release install.sh serves: a guide merged to main reaches an
+          # The agent install guide is published the same way, so the
+          # README's "Install with a coding agent" prompt's
+          # releases/latest/download/agent-install.md URL matches the
+          # release install.sh serves: a guide merged to main reaches an
           # agent only at the next tag. A backfilled tag from before the
           # guide existed has none.
           if [ -f docs/agent-install.md ]; then
