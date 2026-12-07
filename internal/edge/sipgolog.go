@@ -39,6 +39,85 @@ const sipgoUpgradeCloseFailMsg = "Closing connection failed"
 // The headers are attacker-controlled, so the record is dropped.
 const sipgoWSHeaderMsg = "non-websocket header:"
 
+// Remote-peer Error records logged by sipgo v1.6.0 that an unauthenticated
+// peer can trigger through FreeSBC's public listeners (issue #317).
+// TestSipgoPeerErrorLogContract* fail if a sipgo upgrade changes any message,
+// level or attribute name.
+const (
+	// sipgoTCPReadErrMsg is logged by TransportTCP.readConnection
+	// (sip/transport_tcp.go; TLS embeds TransportTCP) on a non-EOF read error
+	// such as a peer RST.
+	sipgoTCPReadErrMsg = "Read error"
+	// sipgoWSReadErrMsg is logged by TransportWS.readConnection
+	// (sip/transport_ws.go; WSS embeds TransportWS) on a post-upgrade peer
+	// RST or mid-frame FIN (io.ErrUnexpectedEOF).
+	sipgoWSReadErrMsg = "Got TCP error"
+	// sipgoKeepalivePongErrMsg is logged by TransportTCP.readConnection
+	// (sip/transport_tcp.go) when writing the CRLF pong to a peer's double-CRLF
+	// keep-alive fails (for example, a peer RST right after the ping).
+	sipgoKeepalivePongErrMsg = "Failed to pong keep alive"
+	// sipgoServerTxErrMsg is logged by TransactionLayer.handleRequestBackground
+	// (sip/transaction_layer.go) when handleRequest returns an error (missing
+	// Via or CSeq, or a failed connection lookup). Both its req attribute and
+	// its error string (via Request.Short) can carry the Request-URI.
+	sipgoServerTxErrMsg = "Server tx failed to handle request"
+	// sipgoStateless400ErrMsg is logged by TransactionLayer.rejectMalformedRequest
+	// (sip/transaction_layer.go) when writing the stateless 400 fails (MTU
+	// limit on UDP or a closed stream connection). Both its req attribute and
+	// its reason string (via Request.Short) carry the Request-URI.
+	sipgoStateless400ErrMsg = "Failed to send stateless 400 for malformed request"
+	// sipgoClientTxErrMsg is logged by TransactionLayer.handleResponseBackground
+	// (sip/transaction_layer.go) when handleResponse fails (a response lacking
+	// CSeq, Via or an RFC 3261 branch). Its error string (via Response.Short)
+	// carries the status reason phrase.
+	sipgoClientTxErrMsg = "Client tx failed to handle response"
+)
+
+// sipgoTransportPeerErrMsg and sipgoTxPeerErrMsg are the fixed Debug messages
+// emitted when sipgoHandler rewrites one of the six peer-triggered Error
+// records above.
+const (
+	sipgoTransportPeerErrMsg = "sip transport error from a remote peer"
+	sipgoTxPeerErrMsg        = "sip transaction error from a remote peer"
+)
+
+// peerErrorKind is the bounded kind label of freesbc_sip_peer_errors_total.
+type peerErrorKind uint8
+
+const (
+	peerErrStreamRead peerErrorKind = iota
+	peerErrKeepalivePong
+	peerErrRequestTx
+	peerErrStateless400
+	peerErrResponseTx
+	numPeerErrorKinds
+)
+
+var peerErrorKindLabels = [numPeerErrorKinds]string{
+	"stream_read",
+	"keepalive_pong",
+	"request_tx",
+	"stateless_400",
+	"response_tx",
+}
+
+func peerErrorKindIndex(kind string) int {
+	for i, k := range peerErrorKindLabels {
+		if k == kind {
+			return i
+		}
+	}
+	return -1
+}
+
+// sipgoCounts holds the counter callbacks sipgoHandler invokes for each
+// rewritten record class. Any nil callback is a no-op.
+type sipgoCounts struct {
+	parseFailed   func(transport string)
+	upgradeFailed func(transport string)
+	peerError     func(kind string)
+}
+
 // parseFailWarnEvery is the minimum gap between two WARN lines about parse
 // failures, and likewise about upgrade failures. Every failure is counted and
 // logged at Debug; only the WARN is rate-limited.
@@ -68,17 +147,29 @@ type sipgoHandler struct {
 	inner     slog.Handler
 	st        *parseFailState
 	upgrade   *parseFailState // same shape, own WARN budget, for failed WS upgrades
+	peerErr   *parseFailState // same shape, own WARN budget, for peer-triggered Errors
 	transport string          // from the "caller" attr sipgo's per-transport logger adds
 }
 
-// newSipgoHandler wraps inner. count is called once per parse failure and
-// countUpgrade once per failed WebSocket upgrade, with the transport label
-// ("UDP", "WS", ...; metricOther when it cannot be told).
-func newSipgoHandler(inner slog.Handler, count, countUpgrade func(transport string)) *sipgoHandler {
+// newSipgoHandler wraps inner and counts rewritten parse failures, failed
+// WebSocket upgrades, and peer-triggered transport/transaction errors via
+// counts.
+func newSipgoHandler(inner slog.Handler, counts sipgoCounts) *sipgoHandler {
+	noop := func(string) {}
+	if counts.parseFailed == nil {
+		counts.parseFailed = noop
+	}
+	if counts.upgradeFailed == nil {
+		counts.upgradeFailed = noop
+	}
+	if counts.peerError == nil {
+		counts.peerError = noop
+	}
 	return &sipgoHandler{
 		inner:   inner,
-		st:      &parseFailState{count: count, now: time.Now},
-		upgrade: &parseFailState{count: countUpgrade, now: time.Now},
+		st:      &parseFailState{count: counts.parseFailed, now: time.Now},
+		upgrade: &parseFailState{count: counts.upgradeFailed, now: time.Now},
+		peerErr: &parseFailState{count: counts.peerError, now: time.Now},
 	}
 }
 
@@ -140,6 +231,9 @@ func (h *sipgoHandler) Handle(ctx context.Context, r slog.Record) error {
 		return h.handleUpgradeCloseFail(ctx, r)
 	case sipgoWSHeaderMsg:
 		return nil
+	case sipgoTCPReadErrMsg, sipgoWSReadErrMsg, sipgoKeepalivePongErrMsg,
+		sipgoServerTxErrMsg, sipgoStateless400ErrMsg, sipgoClientTxErrMsg:
+		return h.handlePeerError(ctx, r)
 	default:
 		return h.inner.Handle(ctx, r)
 	}
@@ -243,6 +337,113 @@ func (h *sipgoHandler) handleUpgradeCloseFail(ctx context.Context, r slog.Record
 	rec := slog.NewRecord(r.Time, slog.LevelDebug, "websocket upgrade failed; closing the connection also failed", r.PC)
 	rec.AddAttrs(slog.String("transport", transport), slog.Any("error", cause))
 	return h.inner.Handle(ctx, rec)
+}
+
+// handlePeerError rewrites the six sipgo Error records a remote peer can
+// trigger: Debug, counted in freesbc_sip_peer_errors_total{kind}, and at most
+// one WARN per parseFailWarnEvery. Stream kinds keep transport and the socket
+// error (addresses only); transaction kinds keep only a fixed cause enum and
+// drop error, req and reason because sipgo embeds Request.Short/Response.Short
+// in them.
+func (h *sipgoHandler) handlePeerError(ctx context.Context, r slog.Record) error {
+	var kind string
+	var txKind bool
+	switch r.Message {
+	case sipgoTCPReadErrMsg, sipgoWSReadErrMsg:
+		kind = peerErrorKindLabels[peerErrStreamRead]
+	case sipgoKeepalivePongErrMsg:
+		kind = peerErrorKindLabels[peerErrKeepalivePong]
+	case sipgoServerTxErrMsg:
+		kind = peerErrorKindLabels[peerErrRequestTx]
+		txKind = true
+	case sipgoStateless400ErrMsg:
+		kind = peerErrorKindLabels[peerErrStateless400]
+		txKind = true
+	case sipgoClientTxErrMsg:
+		kind = peerErrorKindLabels[peerErrResponseTx]
+		txKind = true
+	}
+
+	var errVal any = "unknown"
+	var errText string
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "error" {
+			errVal = a.Value.Any()
+			if err, ok := errVal.(error); ok && err != nil {
+				errText = err.Error()
+			} else {
+				errText = a.Value.String()
+			}
+		}
+		return true
+	})
+
+	h.peerErr.count(kind)
+
+	var err error
+	if txKind {
+		cause := peerErrorCause(kind, errText)
+		if h.inner.Enabled(ctx, slog.LevelDebug) {
+			rec := slog.NewRecord(r.Time, slog.LevelDebug, sipgoTxPeerErrMsg, r.PC)
+			rec.AddAttrs(slog.String("kind", kind), slog.String("cause", cause))
+			err = h.inner.Handle(ctx, rec)
+		}
+		if n, ok := h.peerErr.takeWarn(); ok && h.inner.Enabled(ctx, slog.LevelWarn) {
+			w := slog.NewRecord(r.Time, slog.LevelWarn,
+				"sip peer errors: transport or transaction errors from a remote peer; request text is never logged", r.PC)
+			w.AddAttrs(slog.String("kind", kind), slog.String("cause", cause),
+				slog.Int("suppressed", n), slog.Duration("interval", parseFailWarnEvery))
+			if werr := h.inner.Handle(ctx, w); err == nil {
+				err = werr
+			}
+		}
+		return err
+	}
+
+	transport := h.transport
+	if transport == "" {
+		transport = metricOther
+	}
+	if h.inner.Enabled(ctx, slog.LevelDebug) {
+		rec := slog.NewRecord(r.Time, slog.LevelDebug, sipgoTransportPeerErrMsg, r.PC)
+		rec.AddAttrs(slog.String("kind", kind), slog.String("transport", transport), slog.Any("error", errVal))
+		err = h.inner.Handle(ctx, rec)
+	}
+	if n, ok := h.peerErr.takeWarn(); ok && h.inner.Enabled(ctx, slog.LevelWarn) {
+		w := slog.NewRecord(r.Time, slog.LevelWarn,
+			"sip peer errors: transport or transaction errors from a remote peer; request text is never logged", r.PC)
+		w.AddAttrs(slog.String("kind", kind), slog.String("transport", transport), slog.Any("error", errVal),
+			slog.Int("suppressed", n), slog.Duration("interval", parseFailWarnEvery))
+		if werr := h.inner.Handle(ctx, w); err == nil {
+			err = werr
+		}
+	}
+	return err
+}
+
+// peerErrorCause classifies a transaction-layer error into a fixed enum without
+// passing any part of sipgo's error text through.
+func peerErrorCause(kind, errText string) string {
+	switch kind {
+	case peerErrorKindLabels[peerErrStateless400]:
+		switch {
+		case strings.Contains(errText, "larger than MTU"):
+			return "mtu"
+		case strings.Contains(errText, "connection does not exist"):
+			return "no_connection"
+		default:
+			return "other"
+		}
+	default:
+		switch {
+		case strings.Contains(errText, "make key failed"):
+			return "make_key"
+		case strings.Contains(errText, "get connection failed"):
+			return "get_connection"
+		default:
+			return "other"
+		}
+	}
 }
 
 // takeWarn reports whether this failure is the one that earns a WARN, and
