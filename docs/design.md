@@ -962,6 +962,37 @@ dropped. `TestSipgoUpgradeFailureLogContract` and
 attribute name changes. The failure is not a strike: the record carries no
 source address.
 
+Six other sipgo Error records are reachable by an unauthenticated remote peer
+on public listeners, and three of them embed request or response text
+(issue #317): `Read error` and `Failed to pong keep alive`
+(`TransportTCP.readConnection`, sipgo `sip/transport_tcp.go`; TLS embeds it),
+`Got TCP error` (`TransportWS.readConnection`, sipgo `sip/transport_ws.go`;
+WSS embeds it), and `Server tx failed to handle request`, `Failed to send
+stateless 400 for malformed request` and `Client tx failed to handle response`
+(`TransactionLayer.handleRequestBackground`, `rejectMalformedRequest` and
+`handleResponseBackground`, sipgo `sip/transaction_layer.go`). The three
+transaction records carry attacker-controlled text because sipgo logs
+`req.StartLine()` and builds its error and reason strings with `Request.Short`
+or `Response.Short`. `sipgoHandler.handlePeerError` (`sipgolog.go`) rewrites
+all six to Debug (`sip transport error from a remote peer` for the stream
+kinds with `kind`, `transport` and the socket `error`; `sip transaction error
+from a remote peer` for the transaction kinds with `kind` and a fixed-enum
+`cause` — `make_key`, `get_connection`, `mtu`, `no_connection` or `other` —
+dropping `error`, `req` and `reason` completely), increments
+`freesbc_sip_peer_errors_total{kind}` (`stream_read`, `keepalive_pong`,
+`request_tx`, `stateless_400`, `response_tx`, every kind exported from zero),
+and emits at most one Warn per minute from its own `peerErr` state.
+`TestSipgoPeerErrorLogContractRequestTx`,
+`TestSipgoPeerErrorLogContractStateless400`,
+`TestSipgoPeerErrorLogContractResponseTx`,
+`TestSipgoPeerErrorLogContractStreamReadTCP`,
+`TestSipgoPeerErrorLogContractStreamReadWS`,
+`TestSipgoPeerErrorLogContractKeepalivePong` and
+`TestSipgoPeerErrorHandlerUnit` (`internal/edge/sipgoerrors_test.go`) fail if
+any message, level or attribute name changes. The Warn sipgo emits on TLS/WSS
+peer resets (`connection pool not clean cleanup`) carries no request text and
+is left unchanged.
+
 **Drain mode.** `Server.SetDraining` (`edge.go`) flips a `drainState`
 (`drainState` (`drain.go`): an atomic flag read lock-free on every INVITE, plus a mutex
 that guards the `since` time) and the gauge `freesbc_edge_draining`
@@ -4044,6 +4075,7 @@ permanent series per call."
 | `freesbc_sip_handler_panics_total` | Counter | — | edge `guard`, one per recovered handler panic |
 | `freesbc_sip_parse_failures_total` | Counter | `transport` ∈ {`UDP`, `TCP`, `TLS`, `WS`, `WSS`, `OTHER`} | edge `sipgoHandler` (`sipgolog.go`), one per read sipgo's parser rejected; every transport is always exported |
 | `freesbc_sip_upgrade_failures_total` | Counter | `transport` ∈ {`UDP`, `TCP`, `TLS`, `WS`, `WSS`, `OTHER`} | edge `sipgoHandler` (`sipgolog.go`), one per ws/wss connection sipgo closed because its request was not a WebSocket upgrade; every transport is always exported |
+| `freesbc_sip_peer_errors_total` | Counter | `kind` ∈ {`stream_read`, `keepalive_pong`, `request_tx`, `stateless_400`, `response_tx`} | edge `sipgoHandler` (`sipgolog.go`), one per sipgo transport or transaction Error record triggered by a remote peer and rewritten to Debug; every kind is always exported |
 | `freesbc_edge_stream_connections` | Gauge | `transport` ∈ {`tcp`, `tls`, `ws`, `wss`} | open public stream connections, moved by `streamConn` open and close (§7.1a); every transport is always exported |
 | `freesbc_edge_stream_refused_total` | Counter | `reason` ∈ {`global_cap`, `ip_cap`, `banned`, `rate`} | connections refused at accept (§7.1a); every reason is always exported |
 | `freesbc_edge_stream_closed_total` | Counter | `reason` ∈ {`idle`, `slow`, `oversize`, `malformed`, `handshake`, `rate`} | connections closed by stream policy (§7.1a); every reason is always exported |

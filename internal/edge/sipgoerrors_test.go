@@ -2,36 +2,39 @@ package edge
 
 import (
 	"bufio"
-	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
-	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-// Issue #317 verification phase: observe which sipgo v1.6.0 Error-level log
-// records a remote peer can trigger through FreeSBC's public listeners on real
-// loopback sockets, on which transports, and whether request/response-derived
-// text (the Request-URI or status reason) leaks into the log.
-//
-// These tests observe rather than judge: they assert only that the setup
-// worked, and log structured observations via t.Logf for both macOS and Linux.
+// Contract tests guarding the sipgoHandler rewrite of the six sipgo v1.6.0
+// Error records a remote peer can trigger on public listeners (issue #317).
+// Each end-to-end test drives real sipgo over loopback sockets through a
+// harness whose logger is wrapped by newSipgoHandler, and fails if a sipgo
+// upgrade changes the message strings, levels or attributes, or lets request
+// or response text reach a log record.
 
 const canary317 = "canary317"
 
-// dialTCPWithTLS connects a raw *net.TCPConn to addr, and when secure is true
-// completes a TLS handshake on top. It returns both the active conn (TLS or
-// plain) and the underlying *net.TCPConn so the caller can force a raw TCP RST
-// via SetLinger(0)+Close without sending a TLS close_notify.
-func dialTCPWithTLS(t *testing.T, addr string, secure bool) (net.Conn, *net.TCPConn) {
+var rawSipgoPeerErrorMsgs = map[string]bool{
+	sipgoTCPReadErrMsg:       true,
+	sipgoWSReadErrMsg:        true,
+	sipgoKeepalivePongErrMsg: true,
+	sipgoServerTxErrMsg:      true,
+	sipgoStateless400ErrMsg:  true,
+	sipgoClientTxErrMsg:      true,
+}
+
+func dialRawTCP(t *testing.T, addr string) *net.TCPConn {
 	t.Helper()
 	raw, err := net.DialTimeout("tcp", addr, 3*time.Second)
 	if err != nil {
@@ -42,19 +45,9 @@ func dialTCPWithTLS(t *testing.T, addr string, secure bool) (net.Conn, *net.TCPC
 		_ = raw.Close()
 		t.Fatalf("dial %s: expected *net.TCPConn, got %T", addr, raw)
 	}
-	if !secure {
-		return tcpConn, tcpConn
-	}
-	tc := tls.Client(tcpConn, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}) // self-signed test listener
-	if err := tc.Handshake(); err != nil {
-		_ = tcpConn.Close()
-		t.Fatalf("tls handshake %s: %v", addr, err)
-	}
-	return tc, tcpConn
+	return tcpConn
 }
 
-// resetTCP forces an immediate TCP RST (SO_LINGER=0 then close) on the
-// underlying TCP socket.
 func resetTCP(t *testing.T, tcpConn *net.TCPConn) {
 	t.Helper()
 	if err := tcpConn.SetLinger(0); err != nil {
@@ -63,9 +56,7 @@ func resetTCP(t *testing.T, tcpConn *net.TCPConn) {
 	_ = tcpConn.Close()
 }
 
-// upgradeWS performs a WebSocket upgrade handshake over an already-connected
-// TCP or TLS conn and returns the buffered reader for subsequent WS frames.
-func upgradeWS(t *testing.T, conn net.Conn, addr string) *bufio.Reader {
+func upgradeWS(t *testing.T, conn net.Conn, addr string) {
 	t.Helper()
 	req := fmt.Sprintf("GET / HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
 		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"+
@@ -73,8 +64,7 @@ func upgradeWS(t *testing.T, conn net.Conn, addr string) *bufio.Reader {
 	if _, err := io.WriteString(conn, req); err != nil {
 		t.Fatalf("write ws upgrade: %v", err)
 	}
-	br := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(br, nil)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
 		t.Fatalf("read ws upgrade response: %v", err)
 	}
@@ -82,35 +72,30 @@ func upgradeWS(t *testing.T, conn net.Conn, addr string) *bufio.Reader {
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("ws upgrade status = %d, want 101", resp.StatusCode)
 	}
-	return br
-}
-
-// maskWSFrame builds a masked RFC 6455 client text frame of up to 65535 bytes.
-func maskWSFrame(payload []byte) []byte {
-	mask := [4]byte{0x12, 0x34, 0x56, 0x78}
-	var hdr []byte
-	switch {
-	case len(payload) < 126:
-		hdr = []byte{0x81, 0x80 | byte(len(payload))}
-	default:
-		hdr = []byte{0x81, 0x80 | 126, 0, 0}
-		binary.BigEndian.PutUint16(hdr[2:4], uint16(len(payload)))
-	}
-	out := make([]byte, 0, len(hdr)+4+len(payload))
-	out = append(out, hdr...)
-	out = append(out, mask[:]...)
-	for i, b := range payload {
-		out = append(out, b^mask[i%4])
-	}
-	return out
 }
 
 // partialWSFrame builds a masked RFC 6455 client text frame header declaring
-// declaredLen bytes of payload, followed by only sentPayload bytes (where
-// len(sentPayload) < declaredLen).
-func partialWSFrame(declaredLen int, sentPayload []byte) []byte {
+// declaredLen bytes of payload (supporting 7-bit, 16-bit and 64-bit length
+// encodings), followed by only sentPayload bytes.
+func partialWSFrame(t *testing.T, declaredLen int, sentPayload []byte) []byte {
+	t.Helper()
+	if declaredLen <= len(sentPayload) {
+		t.Fatalf("partialWSFrame: declaredLen %d must exceed len(sentPayload) %d", declaredLen, len(sentPayload))
+	}
 	mask := [4]byte{0x12, 0x34, 0x56, 0x78}
-	hdr := []byte{0x81, 0x80 | byte(declaredLen)}
+	var hdr []byte
+	switch {
+	case declaredLen < 126:
+		hdr = []byte{0x81, 0x80 | byte(declaredLen)}
+	case declaredLen <= 0xffff:
+		hdr = []byte{0x81, 0x80 | 126, 0, 0}
+		binary.BigEndian.PutUint16(hdr[2:4], uint16(declaredLen))
+	default:
+		hdr = make([]byte, 10)
+		hdr[0] = 0x81
+		hdr[1] = 0x80 | 127
+		binary.BigEndian.PutUint64(hdr[2:10], uint64(declaredLen))
+	}
 	out := make([]byte, 0, len(hdr)+4+len(sentPayload))
 	out = append(out, hdr...)
 	out = append(out, mask[:]...)
@@ -120,748 +105,481 @@ func partialWSFrame(declaredLen int, sentPayload []byte) []byte {
 	return out
 }
 
-// readWSResponse reads one unmasked server-to-client WebSocket frame within d.
-func readWSResponse(conn net.Conn, br *bufio.Reader, d time.Duration) (string, error) {
-	_ = conn.SetReadDeadline(time.Now().Add(d))
-	hdr := make([]byte, 2)
-	if _, err := io.ReadFull(br, hdr); err != nil {
-		return "", err
-	}
-	n := int(hdr[1] & 0x7f)
-	switch n {
-	case 126:
-		ext := make([]byte, 2)
-		if _, err := io.ReadFull(br, ext); err != nil {
-			return "", err
-		}
-		n = int(binary.BigEndian.Uint16(ext))
-	case 127:
-		ext := make([]byte, 8)
-		if _, err := io.ReadFull(br, ext); err != nil {
-			return "", err
-		}
-		n = int(binary.BigEndian.Uint64(ext))
-	}
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(br, buf); err != nil {
-		return "", err
-	}
-	return string(buf), nil
-}
-
-func formatAttrs(m map[string]string) string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		parts = append(parts, fmt.Sprintf("%s=%q", k, m[k]))
-	}
-	return strings.Join(parts, " ")
-}
-
-func logCapturedRecords(t *testing.T, label string, recs []recordedLog, marker string) {
+// assertPeerErrorContract checks the invariants every peer-error contract test
+// shares:
+//   - (a) none of the six raw sipgo messages reached the inner handler at any
+//     level, and no record at Error or above was logged;
+//   - (b) the rewritten Debug record is present with the expected kind and
+//     either cause (transaction kinds, with error/req/reason absent) or
+//     transport + error (stream kinds);
+//   - (c) PeerErrors[kind] >= 1 and every fixed kind is exported from zero;
+//   - (d) neither canary317 nor canary appears in any record at any level.
+func assertPeerErrorContract(t *testing.T, rec *logRecorder, snap Snapshot, wantKind, wantCause, wantTransport string) {
 	t.Helper()
-	var errCount int
-	var leaked []string
-	for _, r := range recs {
+	assertNoPayloadLogged(t, rec)
+
+	txKind := wantCause != ""
+	wantMsg := sipgoTransportPeerErrMsg
+	if txKind {
+		wantMsg = sipgoTxPeerErrMsg
+	}
+
+	var matchedDebug bool
+	for _, r := range rec.snapshot() {
+		if rawSipgoPeerErrorMsgs[r.msg] {
+			t.Errorf("raw sipgo peer error record reached inner handler: level=%s msg=%q attrs=%v", r.level, r.msg, r.attrs)
+		}
 		if r.level >= slog.LevelError {
-			errCount++
+			t.Errorf("ERROR record reached inner handler: msg=%q attrs=%v", r.msg, r.attrs)
 		}
-		if marker != "" {
-			if strings.Contains(r.msg, marker) {
-				leaked = append(leaked, "msg")
+		if strings.Contains(r.msg, canary317) {
+			t.Errorf("record message leaks canary: %q", r.msg)
+		}
+		for k, v := range r.attrs {
+			if strings.Contains(k, canary317) || strings.Contains(v, canary317) {
+				t.Errorf("record %q (level=%s) leaks canary in attribute %s=%q", r.msg, r.level, k, v)
 			}
-			for k, v := range r.attrs {
-				if strings.Contains(k, marker) || strings.Contains(v, marker) {
-					leaked = append(leaked, fmt.Sprintf("%s(msg=%q,level=%s)", k, r.msg, r.level))
+		}
+		if r.level == slog.LevelDebug && r.msg == wantMsg && r.attrs["kind"] == wantKind {
+			if txKind {
+				if r.attrs["cause"] != wantCause {
+					t.Errorf("Debug record cause = %q, want %q (attrs=%v)", r.attrs["cause"], wantCause, r.attrs)
+				}
+				for _, forbidden := range []string{"error", "req", "reason"} {
+					if _, ok := r.attrs[forbidden]; ok {
+						t.Errorf("transaction Debug record carries forbidden attr %q: %v", forbidden, r.attrs)
+					}
+				}
+			} else {
+				if r.attrs["transport"] != wantTransport {
+					t.Errorf("Debug record transport = %q, want %q (attrs=%v)", r.attrs["transport"], wantTransport, r.attrs)
+				}
+				if r.attrs["error"] == "" {
+					t.Errorf("stream Debug record missing error attr: %v", r.attrs)
 				}
 			}
+			matchedDebug = true
 		}
 	}
-	t.Logf("SUMMARY %s: total=%d errors=%d canary_leaks=%v", label, len(recs), errCount, leaked)
-	for _, r := range recs {
-		t.Logf("  REC %s: level=%s msg=%q %s", label, r.level, r.msg, formatAttrs(r.attrs))
+	if !matchedDebug {
+		t.Errorf("missing Debug rewrite %q for kind=%q cause=%q transport=%q", wantMsg, wantKind, wantCause, wantTransport)
+	}
+	if snap.PeerErrors[wantKind] < 1 {
+		t.Errorf("PeerErrors[%q] = %d, want >= 1", wantKind, snap.PeerErrors[wantKind])
+	}
+	for _, label := range peerErrorKindLabels {
+		if _, ok := snap.PeerErrors[label]; !ok {
+			t.Errorf("PeerErrors missing exported zero label %q", label)
+		}
 	}
 }
 
-func waitForRec(rec *logRecorder, from int, d time.Duration, match func(recordedLog) bool) bool {
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		snap := rec.snapshot()
-		for i := from; i < len(snap); i++ {
-			if match(snap[i]) {
-				return true
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return false
-}
+// UDP OPTIONS missing Via with canary in the Request-URI: sipgo's
+// TransactionLayer.handleRequestBackground logs "Server tx failed to handle
+// request", which sipgoHandler rewrites to Debug kind=request_tx
+// cause=make_key with no Request-URI text in any record.
+func TestSipgoPeerErrorLogContractRequestTx(t *testing.T) {
+	rec := newLogRecorder()
+	h := startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", false, false, rec)
+	c := dialRawUDP(t, freePort(t), portOf(h.publicUDP))
+	defer c.Close()
 
-func waitForStreamsOpen(h *harness, want int, d time.Duration) bool {
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		if h.srv.streams.open() == want {
-			return true
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return false
-}
-
-// TestSipgoPeerResetRecords reproduces peer TCP resets (SO_LINGER=0 + Close)
-// against FreeSBC's tcp, tls, ws and wss public listeners in every connection
-// state and records every log line that reaches the production log handler
-// (after newSipgoHandler).
-func TestSipgoPeerResetRecords(t *testing.T) {
-	type resetCase struct {
-		transport string
-		state     string
-	}
-	cases := []resetCase{
-		{"tcp", "idle"},
-		{"tcp", "partial_sip"},
-		{"tls", "idle"},
-		{"tls", "partial_sip"},
-		{"ws", "pre_upgrade_idle"},
-		{"ws", "pre_upgrade_partial_sip"},
-		{"ws", "upgraded_idle"},
-		{"ws", "upgraded_partial_frame"},
-		{"ws", "upgraded_partial_frame_fin"},
-		{"wss", "pre_upgrade_idle"},
-		{"wss", "pre_upgrade_partial_sip"},
-		{"wss", "upgraded_idle"},
-		{"wss", "upgraded_partial_frame"},
-		{"wss", "upgraded_partial_frame_fin"},
-	}
-
-	for _, tc := range cases {
-		name := tc.transport + "/" + tc.state
-		t.Run(name, func(t *testing.T) {
-			rec := newLogRecorder()
-			var h *harness
-			var addr string
-			var secure bool
-			switch tc.transport {
-			case "tcp":
-				h = startStreamHarness(t, streamOpts{tcp: true, log: rec})
-				addr = h.publicTCP
-			case "tls":
-				h = startStreamHarness(t, streamOpts{tls: true, log: rec})
-				addr = h.publicTLS
-				secure = true
-			case "ws":
-				h = startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", true, false, rec)
-				addr = h.publicWS
-			case "wss":
-				h = startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", false, true, rec)
-				addr = h.publicWSS
-				secure = true
-			}
-
-			base := len(rec.snapshot())
-			conn, tcpConn := dialTCPWithTLS(t, addr, secure)
-			localAddr := tcpConn.LocalAddr().String()
-
-			switch tc.state {
-			case "idle":
-				// Wait until sipgo's read loop has accepted the connection.
-				if !waitForRec(rec, base, 3*time.Second, func(r recordedLog) bool {
-					return r.msg == "New connection" && r.attrs["raddr"] == localAddr
-				}) {
-					t.Fatalf("sipgo never logged New connection for %s", localAddr)
-				}
-				time.Sleep(25 * time.Millisecond)
-				resetTCP(t, tcpConn)
-
-			case "partial_sip":
-				if !waitForRec(rec, base, 3*time.Second, func(r recordedLog) bool {
-					return r.msg == "New connection" && r.attrs["raddr"] == localAddr
-				}) {
-					t.Fatalf("sipgo never logged New connection for %s", localAddr)
-				}
-				if _, err := io.WriteString(conn, "INVITE sip:alice@127.0.0.1 SIP/2.0\r\nVia: SIP/2.0/TCP 127.0.0.1"); err != nil {
-					t.Fatalf("write partial SIP: %v", err)
-				}
-				time.Sleep(50 * time.Millisecond)
-				resetTCP(t, tcpConn)
-
-			case "pre_upgrade_idle":
-				if !waitForStreamsOpen(h, 1, 3*time.Second) {
-					t.Fatalf("stream never opened on %s", tc.transport)
-				}
-				time.Sleep(50 * time.Millisecond)
-				resetTCP(t, tcpConn)
-
-			case "pre_upgrade_partial_sip":
-				if !waitForStreamsOpen(h, 1, 3*time.Second) {
-					t.Fatalf("stream never opened on %s", tc.transport)
-				}
-				if _, err := io.WriteString(conn, "INVITE sip:alice@127.0.0.1 SIP/2.0\r\nVia: SIP/2.0/WS 127.0.0.1"); err != nil {
-					t.Fatalf("write partial pre-upgrade SIP: %v", err)
-				}
-				time.Sleep(50 * time.Millisecond)
-				resetTCP(t, tcpConn)
-
-			case "upgraded_idle":
-				_ = upgradeWS(t, conn, addr)
-				if !waitForRec(rec, base, 3*time.Second, func(r recordedLog) bool {
-					return r.msg == "New WS connection" && r.attrs["raddr"] == localAddr
-				}) {
-					t.Fatalf("sipgo never logged New WS connection for %s", localAddr)
-				}
-				time.Sleep(25 * time.Millisecond)
-				resetTCP(t, tcpConn)
-
-			case "upgraded_partial_frame":
-				_ = upgradeWS(t, conn, addr)
-				if !waitForRec(rec, base, 3*time.Second, func(r recordedLog) bool {
-					return r.msg == "New WS connection" && r.attrs["raddr"] == localAddr
-				}) {
-					t.Fatalf("sipgo never logged New WS connection for %s", localAddr)
-				}
-				if _, err := conn.Write(partialWSFrame(40, []byte("OPTIONS si"))); err != nil {
-					t.Fatalf("write partial WS frame: %v", err)
-				}
-				time.Sleep(50 * time.Millisecond)
-				resetTCP(t, tcpConn)
-
-			case "upgraded_partial_frame_fin":
-				_ = upgradeWS(t, conn, addr)
-				if !waitForRec(rec, base, 3*time.Second, func(r recordedLog) bool {
-					return r.msg == "New WS connection" && r.attrs["raddr"] == localAddr
-				}) {
-					t.Fatalf("sipgo never logged New WS connection for %s", localAddr)
-				}
-				if _, err := conn.Write(partialWSFrame(40, []byte("OPTIONS si"))); err != nil {
-					t.Fatalf("write partial WS frame: %v", err)
-				}
-				time.Sleep(50 * time.Millisecond)
-				_ = conn.Close()
-			}
-
-			if !waitForStreamsOpen(h, 0, 3*time.Second) {
-				t.Fatalf("stream did not close after peer reset")
-			}
-			// Let the read goroutine finish logging after streamConn.Close.
-			time.Sleep(50 * time.Millisecond)
-
-			snap := rec.snapshot()[base:]
-			logCapturedRecords(t, name, snap, "")
-		})
-	}
-}
-
-func buildMissingViaReq(edgeAddr, tag string) []byte {
-	return []byte(fmt.Sprintf("OPTIONS sip:%s@%s SIP/2.0\r\n"+
+	req := fmt.Sprintf("OPTIONS sip:%s@%s SIP/2.0\r\n"+
 		"Max-Forwards: 70\r\n"+
-		"From: <sip:probe@example.com>;tag=%s\r\n"+
+		"From: <sip:probe@example.com>;tag=tx1\r\n"+
 		"To: <sip:%s@%s>\r\n"+
-		"Call-ID: call-%s-%d\r\n"+
+		"Call-ID: reqtx-1\r\n"+
 		"CSeq: 1 OPTIONS\r\n"+
 		"Content-Length: 0\r\n\r\n",
-		canary317, edgeAddr, tag, canary317, edgeAddr, tag, time.Now().UnixNano()))
+		canary317, h.publicUDP, canary317, h.publicUDP)
+	if _, err := c.Write([]byte(req)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "request_tx counter", func() bool {
+		return h.srv.metrics.Snapshot().PeerErrors["request_tx"] >= 1
+	})
+	assertPeerErrorContract(t, rec, h.srv.metrics.Snapshot(), "request_tx", "make_key", "")
 }
 
-func buildMissingCSeqReq(transport, edgeAddr, localAddr, tag string) []byte {
-	return []byte(fmt.Sprintf("OPTIONS sip:%s@%s SIP/2.0\r\n"+
-		"Via: SIP/2.0/%s %s;branch=z9hG4bK-%s\r\n"+
-		"Max-Forwards: 70\r\n"+
-		"From: <sip:probe@example.com>;tag=%s\r\n"+
-		"To: <sip:%s@%s>\r\n"+
-		"Call-ID: call-%s-%d\r\n"+
-		"Content-Length: 0\r\n\r\n",
-		canary317, edgeAddr, strings.ToUpper(transport), localAddr, tag, tag, canary317, edgeAddr, tag, time.Now().UnixNano()))
-}
+// Oversized (~8.4 KiB) UDP request missing CSeq whose stateless 400 exceeds
+// UDPMTUSize-200: TransactionLayer.rejectMalformedRequest logs "Failed to send
+// stateless 400 for malformed request", rewritten to Debug kind=stateless_400
+// cause=mtu with no Request-URI text in any record.
+func TestSipgoPeerErrorLogContractStateless400(t *testing.T) {
+	rec := newLogRecorder()
+	h := startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", false, false, rec)
+	c := dialRawUDP(t, freePort(t), portOf(h.publicUDP))
+	defer c.Close()
 
-// buildOversizeMissingCSeqReq builds a ~9 KiB UDP request without CSeq whose
-// stateless 400 response exceeds UDPMTUSize-200 (7992 B) while staying well
-// under fsip.MaxReadSize (24 KiB). NewResponseFromRequest copies Record-Route
-// headers into the 400 response.
-func buildOversizeMissingCSeqReq(edgeAddr, localAddr, tag string) []byte {
 	var b strings.Builder
-	fmt.Fprintf(&b, "OPTIONS sip:%s@%s SIP/2.0\r\n", canary317, edgeAddr)
-	fmt.Fprintf(&b, "Via: SIP/2.0/UDP %s;branch=z9hG4bK-%s\r\n", localAddr, tag)
+	fmt.Fprintf(&b, "OPTIONS sip:%s@%s SIP/2.0\r\n", canary317, h.publicUDP)
+	fmt.Fprintf(&b, "Via: SIP/2.0/UDP %s;branch=z9hG4bK-mtu400\r\n", c.LocalAddr())
 	// 72 Record-Route headers put the request around 8.4 KiB: above
-	// UDPMTUSize-200 (7992 B), below macOS's default net.inet.udp.maxdgram
-	// (9216 B) and well under fsip.MaxReadSize (24 KiB).
+	// UDPMTUSize-200, below macOS's default net.inet.udp.maxdgram, and under
+	// fsip.MaxReadSize.
 	for i := range 72 {
 		fmt.Fprintf(&b, "Record-Route: <sip:pad%03d.example.invalid;lr;p=%s>\r\n", i, strings.Repeat("a", 64))
 	}
 	fmt.Fprintf(&b, "Max-Forwards: 70\r\n")
-	fmt.Fprintf(&b, "From: <sip:probe@example.com>;tag=%s\r\n", tag)
-	fmt.Fprintf(&b, "To: <sip:%s@%s>\r\n", canary317, edgeAddr)
-	fmt.Fprintf(&b, "Call-ID: call-%s-%d\r\n", tag, time.Now().UnixNano())
+	fmt.Fprintf(&b, "From: <sip:probe@example.com>;tag=mtu400\r\n")
+	fmt.Fprintf(&b, "To: <sip:%s@%s>\r\n", canary317, h.publicUDP)
+	fmt.Fprintf(&b, "Call-ID: mtu400-1\r\n")
 	fmt.Fprintf(&b, "Content-Length: 0\r\n\r\n")
-	return []byte(b.String())
+
+	if _, err := c.Write([]byte(b.String())); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "stateless_400 and request_tx counters", func() bool {
+		snap := h.srv.metrics.Snapshot()
+		return snap.PeerErrors["stateless_400"] >= 1 && snap.PeerErrors["request_tx"] >= 1
+	})
+	snap := h.srv.metrics.Snapshot()
+	assertPeerErrorContract(t, rec, snap, "stateless_400", "mtu", "")
+	assertPeerErrorContract(t, rec, snap, "request_tx", "make_key", "")
 }
 
-// TestSipgoMissingViaCSeqRecords sends requests lacking Via and requests
-// lacking CSeq (with a Request-URI canary) on every public transport (udp,
-// tcp, tls, ws, wss) and observes which layer stops each request, whether a
-// stateless 400 is sent, whether sending the 400 can fail, and whether the
-// Request-URI canary reaches the log.
-func TestSipgoMissingViaCSeqRecords(t *testing.T) {
-	transports := []string{"udp", "tcp", "tls", "ws", "wss"}
+// UDP SIP response missing CSeq with canary as the status reason phrase:
+// TransactionLayer.handleResponseBackground logs "Client tx failed to handle
+// response", rewritten to Debug kind=response_tx cause=make_key with no
+// response text in any record.
+func TestSipgoPeerErrorLogContractResponseTx(t *testing.T) {
+	rec := newLogRecorder()
+	h := startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", false, false, rec)
+	c := dialUDP(t, h.publicUDP)
 
-	for _, tr := range transports {
-		for _, kind := range []string{"missing_via", "missing_cseq"} {
-			name := tr + "/" + kind
-			t.Run(name, func(t *testing.T) {
-				rec := newLogRecorder()
-				var h *harness
-				var addr string
-				switch tr {
-				case "udp":
-					h = startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", false, false, rec)
-					addr = h.publicUDP
-				case "tcp":
-					h = startStreamHarness(t, streamOpts{tcp: true, log: rec})
-					addr = h.publicTCP
-				case "tls":
-					h = startStreamHarness(t, streamOpts{tls: true, log: rec})
-					addr = h.publicTLS
-				case "ws":
-					h = startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", true, false, rec)
-					addr = h.publicWS
-				case "wss":
-					h = startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", false, true, rec)
-					addr = h.publicWSS
-				}
-
-				base := len(rec.snapshot())
-				var respLine string
-				var respErr error
-
-				switch tr {
-				case "udp":
-					_, rportStr, err := net.SplitHostPort(addr)
-					if err != nil {
-						t.Fatal(err)
-					}
-					rport, err := strconv.Atoi(rportStr)
-					if err != nil {
-						t.Fatal(err)
-					}
-					c := dialRawUDP(t, freePort(t), rport)
-					defer c.Close()
-					var msg []byte
-					if kind == "missing_via" {
-						msg = buildMissingViaReq(addr, kind)
-					} else {
-						msg = buildMissingCSeqReq(tr, addr, c.LocalAddr().String(), kind)
-					}
-					if _, err := c.Write(msg); err != nil {
-						t.Fatalf("udp write: %v", err)
-					}
-					buf := make([]byte, 4096)
-					_ = c.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
-					n, err := c.Read(buf)
-					if err == nil {
-						respLine, _, _ = strings.Cut(string(buf[:n]), "\r\n")
-					} else {
-						respErr = err
-					}
-
-				case "tcp", "tls":
-					rc := dialRaw(t, tr, addr)
-					var msg []byte
-					if kind == "missing_via" {
-						msg = buildMissingViaReq(addr, kind)
-					} else {
-						msg = buildMissingCSeqReq(tr, addr, rc.LocalAddr().String(), kind)
-					}
-					if _, err := rc.Write(msg); err != nil {
-						t.Fatalf("%s write: %v", tr, err)
-					}
-					respLine, respErr = rc.readStatus(400 * time.Millisecond)
-
-				case "ws", "wss":
-					conn, _ := dialTCPWithTLS(t, addr, tr == "wss")
-					defer conn.Close()
-					br := upgradeWS(t, conn, addr)
-					var msg []byte
-					if kind == "missing_via" {
-						msg = buildMissingViaReq(addr, kind)
-					} else {
-						msg = buildMissingCSeqReq(tr, addr, conn.LocalAddr().String(), kind)
-					}
-					if _, err := conn.Write(maskWSFrame(msg)); err != nil {
-						t.Fatalf("%s write: %v", tr, err)
-					}
-					rawResp, err := readWSResponse(conn, br, 400*time.Millisecond)
-					if err == nil {
-						respLine, _, _ = strings.Cut(rawResp, "\r\n")
-					} else {
-						respErr = err
-					}
-				}
-
-				// Allow background transaction goroutine to finish logging.
-				waitForRec(rec, base, 500*time.Millisecond, func(r recordedLog) bool {
-					return r.level >= slog.LevelError
-				})
-				time.Sleep(50 * time.Millisecond)
-
-				offenders, _ := h.srv.Offenders(10)
-				t.Logf("WIRE %s: resp=%q respErr=%v parseFailures=%d admissionDrops=%d offenders=%d",
-					name, respLine, respErr, h.parseFailures(strings.ToUpper(tr)),
-					h.srv.metrics.Snapshot().AdmissionDrops[dropReasonLabels[dropOptions]], len(offenders))
-				logCapturedRecords(t, name, rec.snapshot()[base:], canary317)
-			})
-		}
-	}
-
-	// Trigger "Failed to send stateless 400 for malformed request" on UDP via
-	// an oversized (> UDPMTUSize-200 = 7992 B) missing-CSeq request.
-	t.Run("udp/stateless_400_oversize_mtu", func(t *testing.T) {
-		rec := newLogRecorder()
-		h := startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", false, false, rec)
-		_, rportStr, err := net.SplitHostPort(h.publicUDP)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rport, _ := strconv.Atoi(rportStr)
-		c := dialRawUDP(t, freePort(t), rport)
-		defer c.Close()
-
-		base := len(rec.snapshot())
-		msg := buildOversizeMissingCSeqReq(h.publicUDP, c.LocalAddr().String(), "oversize400")
-		t.Logf("udp oversize missing-CSeq len=%d", len(msg))
-		if _, err := c.Write(msg); err != nil {
-			t.Fatalf("udp write: %v", err)
-		}
-		waitForRec(rec, base, time.Second, func(r recordedLog) bool {
-			return r.msg == "Failed to send stateless 400 for malformed request"
-		})
-		time.Sleep(50 * time.Millisecond)
-		logCapturedRecords(t, "udp/stateless_400_oversize_mtu", rec.snapshot()[base:], canary317)
-	})
-
-	// Trigger "Failed to send stateless 400 for malformed request" on stream
-	// transports by sending a missing-Via request and immediately resetting
-	// the socket. Because handleRequestBackground races with readConnection's
-	// close/pool-delete, run a small burst of attempts and log every hit.
-	for _, tr := range []string{"tcp", "tls", "ws", "wss"} {
-		t.Run(tr+"/stateless_400_immediate_rst", func(t *testing.T) {
-			rec := newLogRecorder()
-			var h *harness
-			var addr string
-			switch tr {
-			case "tcp":
-				h = startStreamHarness(t, streamOpts{tcp: true, log: rec})
-				addr = h.publicTCP
-			case "tls":
-				h = startStreamHarness(t, streamOpts{tls: true, log: rec})
-				addr = h.publicTLS
-			case "ws":
-				h = startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", true, false, rec)
-				addr = h.publicWS
-			case "wss":
-				h = startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", false, true, rec)
-				addr = h.publicWSS
-			}
-			base := len(rec.snapshot())
-			const attempts = 5
-			for i := range attempts {
-				conn, tcpConn := dialTCPWithTLS(t, addr, tr == "tls" || tr == "wss")
-				if tr == "ws" || tr == "wss" {
-					_ = upgradeWS(t, conn, addr)
-				}
-				msg := buildMissingViaReq(addr, fmt.Sprintf("rst400-%d", i))
-				if tr == "ws" || tr == "wss" {
-					msg = maskWSFrame(msg)
-				}
-				if _, err := conn.Write(msg); err != nil {
-					t.Fatalf("%s write: %v", tr, err)
-				}
-				resetTCP(t, tcpConn)
-			}
-			waitForStreamsOpen(h, 0, 3*time.Second)
-			time.Sleep(100 * time.Millisecond)
-
-			snap := rec.snapshot()[base:]
-			var failed400, failedServerTx int
-			for _, r := range snap {
-				switch r.msg {
-				case "Failed to send stateless 400 for malformed request":
-					failed400++
-				case "Server tx failed to handle request":
-					failedServerTx++
-				}
-			}
-			t.Logf("RACE %s/stateless_400_immediate_rst: attempts=%d failed400=%d failedServerTx=%d",
-				tr, attempts, failed400, failedServerTx)
-			logCapturedRecords(t, tr+"/stateless_400_immediate_rst", snap, canary317)
-		})
-	}
-
-	// Registered source over UDP: confirm registration makes no difference
-	// because TransactionLayer runs before edge handlers and Location.
-	t.Run("udp/registered_source", func(t *testing.T) {
-		rec := newLogRecorder()
-		h := startStreamHarness(t, streamOpts{log: rec})
-		_, rportStr, err := net.SplitHostPort(h.publicUDP)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rport, _ := strconv.Atoi(rportStr)
-		c := dialRawUDP(t, freePort(t), rport)
-		defer c.Close()
-
-		localAddr := c.LocalAddr().String()
-		reg := fmt.Sprintf("REGISTER sip:example.com SIP/2.0\r\n"+
-			"Via: SIP/2.0/UDP %s;branch=z9hG4bK-reg317;rport\r\n"+
-			"Max-Forwards: 70\r\n"+
-			"From: <sip:1001@example.com>;tag=reg317\r\n"+
-			"To: <sip:1001@example.com>\r\n"+
-			"Call-ID: reg317-%d\r\n"+
-			"CSeq: 1 REGISTER\r\n"+
-			"Contact: <sip:1001@%s>\r\n"+
-			"Expires: 600\r\n"+
-			"Authorization: Digest username=\"1001\", realm=\"example.com\", nonce=\"n\", uri=\"sip:example.com\", response=\"00000000000000000000000000000000\"\r\n"+
-			"Content-Length: 0\r\n\r\n",
-			localAddr, time.Now().UnixNano(), localAddr)
-		if _, err := c.Write([]byte(reg)); err != nil {
-			t.Fatalf("register write: %v", err)
-		}
-		buf := make([]byte, 4096)
-		_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
-		n, err := c.Read(buf)
-		if err != nil || !strings.Contains(string(buf[:n]), "200") {
-			t.Fatalf("register response: %q err=%v", string(buf[:n]), err)
-		}
-		ap := netip.MustParseAddrPort(localAddr)
-		if !h.srv.loc.HasSource("udp", ap) {
-			t.Fatalf("expected live registration binding for %s", ap)
-		}
-
-		for _, kind := range []string{"missing_via", "missing_cseq"} {
-			base := len(rec.snapshot())
-			var msg []byte
-			if kind == "missing_via" {
-				msg = buildMissingViaReq(h.publicUDP, "reg-"+kind)
-			} else {
-				msg = buildMissingCSeqReq("udp", h.publicUDP, localAddr, "reg-"+kind)
-			}
-			if _, err := c.Write(msg); err != nil {
-				t.Fatalf("write %s: %v", kind, err)
-			}
-			_ = c.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
-			n, err := c.Read(buf)
-			var respLine string
-			if err == nil {
-				respLine, _, _ = strings.Cut(string(buf[:n]), "\r\n")
-			}
-			waitForRec(rec, base, 500*time.Millisecond, func(r recordedLog) bool {
-				return r.level >= slog.LevelError
-			})
-			time.Sleep(30 * time.Millisecond)
-			t.Logf("WIRE udp/registered/%s: resp=%q err=%v", kind, respLine, err)
-			logCapturedRecords(t, "udp/registered/"+kind, rec.snapshot()[base:], canary317)
-		}
-	})
-}
-
-// TestSipgoExtraErrorRecords checks additional Error-level records found while
-// reading sipgo v1.6.0's sip/transport_*.go and sip/transaction*.go:
-//   - "Client tx failed to handle response" (sip/transaction_layer.go:280)
-//   - "Failed to pong keep alive" (sip/transport_tcp.go:224)
-//   - "Server tx failed to handle request" via non-RFC3261 Via (missing From)
-//     and via stream conn gone before serverRequestConnection.
-func TestSipgoExtraErrorRecords(t *testing.T) {
-	// 1. "Client tx failed to handle response" on all five public transports:
-	//    an unauthenticated peer sends a SIP response lacking CSeq (or Via),
-	//    with a canary in the status reason phrase.
-	const respCanary = "canary317-resp"
-	respNoCSeq := []byte(fmt.Sprintf("SIP/2.0 200 %s\r\n"+
-		"Via: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK-r317\r\n"+
+	resp := fmt.Sprintf("SIP/2.0 200 %s\r\n"+
+		"Via: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK-resp317\r\n"+
 		"From: <sip:a@example.com>;tag=f1\r\n"+
 		"To: <sip:b@example.com>;tag=t1\r\n"+
 		"Call-ID: resp317-1\r\n"+
-		"Content-Length: 0\r\n\r\n", respCanary))
-
-	for _, tr := range []string{"udp", "tcp", "tls", "ws", "wss"} {
-		name := "client_tx_response/" + tr
-		t.Run(name, func(t *testing.T) {
-			rec := newLogRecorder()
-			var h *harness
-			var addr string
-			switch tr {
-			case "udp":
-				h = startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", false, false, rec)
-				addr = h.publicUDP
-			case "tcp":
-				h = startStreamHarness(t, streamOpts{tcp: true, log: rec})
-				addr = h.publicTCP
-			case "tls":
-				h = startStreamHarness(t, streamOpts{tls: true, log: rec})
-				addr = h.publicTLS
-			case "ws":
-				h = startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", true, false, rec)
-				addr = h.publicWS
-			case "wss":
-				h = startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", false, true, rec)
-				addr = h.publicWSS
-			}
-			base := len(rec.snapshot())
-			switch tr {
-			case "udp":
-				c := dialUDP(t, addr)
-				if _, err := c.Write(respNoCSeq); err != nil {
-					t.Fatal(err)
-				}
-			case "tcp", "tls":
-				rc := dialRaw(t, tr, addr)
-				if _, err := rc.Write(respNoCSeq); err != nil {
-					t.Fatal(err)
-				}
-			case "ws", "wss":
-				conn, _ := dialTCPWithTLS(t, addr, tr == "wss")
-				defer conn.Close()
-				_ = upgradeWS(t, conn, addr)
-				if _, err := conn.Write(maskWSFrame(respNoCSeq)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			waitForRec(rec, base, time.Second, func(r recordedLog) bool {
-				return r.msg == "Client tx failed to handle response"
-			})
-			time.Sleep(50 * time.Millisecond)
-			logCapturedRecords(t, name, rec.snapshot()[base:], respCanary)
-		})
+		"Content-Length: 0\r\n\r\n", canary317)
+	if _, err := c.Write([]byte(resp)); err != nil {
+		t.Fatal(err)
 	}
-
-	// 2. "Failed to pong keep alive" on tcp/tls: peer sends "\r\n\r\n" (4-byte
-	//    RFC 5626 double-CRLF ping) and immediately resets the TCP connection
-	//    so conn.Write(data[:2]) races into ECONNRESET/EPIPE.
-	for _, tr := range []string{"tcp", "tls"} {
-		name := "keepalive_pong_fail/" + tr
-		t.Run(name, func(t *testing.T) {
-			rec := newLogRecorder()
-			var h *harness
-			var addr string
-			if tr == "tcp" {
-				h = startStreamHarness(t, streamOpts{tcp: true, log: rec})
-				addr = h.publicTCP
-			} else {
-				h = startStreamHarness(t, streamOpts{tls: true, log: rec})
-				addr = h.publicTLS
-			}
-			base := len(rec.snapshot())
-			const attempts = 10
-			for range attempts {
-				conn, tcpConn := dialTCPWithTLS(t, addr, tr == "tls")
-				if _, err := conn.Write([]byte("\r\n\r\n")); err != nil {
-					_ = tcpConn.Close()
-					continue
-				}
-				resetTCP(t, tcpConn)
-			}
-			waitForStreamsOpen(h, 0, 3*time.Second)
-			time.Sleep(100 * time.Millisecond)
-			snap := rec.snapshot()[base:]
-			var pongFails, readErrs int
-			for _, r := range snap {
-				switch r.msg {
-				case "Failed to pong keep alive":
-					pongFails++
-				case "Read error":
-					readErrs++
-				}
-			}
-			t.Logf("RACE %s: attempts=%d pongFails=%d readErrs=%d", name, attempts, pongFails, readErrs)
-			logCapturedRecords(t, name, snap, "")
-		})
-	}
-
-	// 3. "Server tx failed to handle request" via non-RFC3261 Via (no z9hG4bK
-	//    magic cookie) + missing From header on UDP.
-	t.Run("non_rfc3261_via_missing_from/udp", func(t *testing.T) {
-		rec := newLogRecorder()
-		h := startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", false, false, rec)
-		c := dialUDP(t, h.publicUDP)
-		base := len(rec.snapshot())
-		req := []byte(fmt.Sprintf("OPTIONS sip:%s@%s SIP/2.0\r\n"+
-			"Via: SIP/2.0/UDP 127.0.0.1:5060;branch=legacy123\r\n"+
-			"To: <sip:%s@%s>\r\n"+
-			"Call-ID: legacy-1\r\n"+
-			"CSeq: 1 OPTIONS\r\n"+
-			"Content-Length: 0\r\n\r\n",
-			canary317, h.publicUDP, canary317, h.publicUDP))
-		if _, err := c.Write(req); err != nil {
-			t.Fatal(err)
-		}
-		waitForRec(rec, base, time.Second, func(r recordedLog) bool {
-			return r.msg == "Server tx failed to handle request"
-		})
-		time.Sleep(50 * time.Millisecond)
-		logCapturedRecords(t, "non_rfc3261_via_missing_from/udp", rec.snapshot()[base:], canary317)
+	waitFor(t, 3*time.Second, "response_tx counter", func() bool {
+		return h.srv.metrics.Snapshot().PeerErrors["response_tx"] >= 1
 	})
+	assertPeerErrorContract(t, rec, h.srv.metrics.Snapshot(), "response_tx", "make_key", "")
+}
 
-	// 4. "Server tx failed to handle request" via valid request (has Via and
-	//    CSeq) on a stream transport followed immediately by peer RST, racing
-	//    serverRequestConnection to dial the Via sent-by (closed loopback port).
-	for _, tr := range []string{"tcp", "tls", "ws", "wss"} {
-		name := "valid_req_immediate_rst/" + tr
-		t.Run(name, func(t *testing.T) {
-			rec := newLogRecorder()
-			var h *harness
-			var addr string
-			switch tr {
-			case "tcp":
-				h = startStreamHarness(t, streamOpts{tcp: true, log: rec})
-				addr = h.publicTCP
-			case "tls":
-				h = startStreamHarness(t, streamOpts{tls: true, log: rec})
-				addr = h.publicTLS
-			case "ws":
-				h = startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", true, false, rec)
-				addr = h.publicWS
-			case "wss":
-				h = startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", false, true, rec)
-				addr = h.publicWSS
+// TCP peer RST: TransportTCP.readConnection logs "Read error", rewritten to
+// Debug kind=stream_read with transport=TCP and the socket error.
+func TestSipgoPeerErrorLogContractStreamReadTCP(t *testing.T) {
+	rec := newLogRecorder()
+	h := startStreamHarness(t, streamOpts{tcp: true, log: rec})
+	tcpConn := dialRawTCP(t, h.publicTCP)
+	rc := &rawConn{Conn: tcpConn, br: bufio.NewReader(tcpConn)}
+
+	// Prove the connection is past accept and inside sipgo's read loop without
+	// relying on sipgo's Debug log messages.
+	rc.expectServing(t, "tcp", 1)
+	waitFor(t, 3*time.Second, "stream open", func() bool { return h.srv.streams.open() == 1 })
+
+	resetTCP(t, tcpConn)
+	waitFor(t, 3*time.Second, "stream_read counter and close", func() bool {
+		return h.srv.streams.open() == 0 && h.srv.metrics.Snapshot().PeerErrors["stream_read"] >= 1
+	})
+	assertPeerErrorContract(t, rec, h.srv.metrics.Snapshot(), "stream_read", "", "TCP")
+}
+
+// WS peer FIN partway through a frame after the upgrade: WSConnection.Read
+// returns io.ErrUnexpectedEOF and TransportWS.readConnection logs "Got TCP
+// error", rewritten to Debug kind=stream_read with transport=WS.
+func TestSipgoPeerErrorLogContractStreamReadWS(t *testing.T) {
+	rec := newLogRecorder()
+	h := startShieldHarness(t, "1000/s per_ip", "1000/s per_ip", "", true, false, rec)
+	tcpConn := dialRawTCP(t, h.publicWS)
+	upgradeWS(t, tcpConn, h.publicWS)
+	waitFor(t, 3*time.Second, "ws stream open", func() bool { return h.srv.streams.open() == 1 })
+
+	if _, err := tcpConn.Write(partialWSFrame(t, 40, []byte("OPTIONS si"))); err != nil {
+		t.Fatal(err)
+	}
+	_ = tcpConn.Close()
+	waitFor(t, 3*time.Second, "ws stream_read counter and close", func() bool {
+		return h.srv.streams.open() == 0 && h.srv.metrics.Snapshot().PeerErrors["stream_read"] >= 1
+	})
+	assertPeerErrorContract(t, rec, h.srv.metrics.Snapshot(), "stream_read", "", "WS")
+}
+
+// TCP double-CRLF keep-alive ping followed immediately by a peer RST:
+// TransportTCP.readConnection fails to write the pong and logs "Failed to pong
+// keep alive", rewritten to Debug kind=keepalive_pong with transport=TCP.
+func TestSipgoPeerErrorLogContractKeepalivePong(t *testing.T) {
+	rec := newLogRecorder()
+	h := startStreamHarness(t, streamOpts{tcp: true, log: rec})
+
+	// Writing "\r\n\r\n" and resetting right away hits pong write failure on
+	// the first attempt in practice; allow a few attempts in case an RST
+	// overtakes the read on a loaded machine.
+	for range 8 {
+		tcpConn := dialRawTCP(t, h.publicTCP)
+		waitFor(t, 3*time.Second, "tcp stream open", func() bool { return h.srv.streams.open() >= 1 })
+		if _, err := tcpConn.Write([]byte("\r\n\r\n")); err != nil {
+			_ = tcpConn.Close()
+			t.Fatalf("write keep-alive: %v", err)
+		}
+		resetTCP(t, tcpConn)
+		waitFor(t, 3*time.Second, "tcp stream closed", func() bool { return h.srv.streams.open() == 0 })
+		if h.srv.metrics.Snapshot().PeerErrors["keepalive_pong"] >= 1 {
+			break
+		}
+	}
+	assertPeerErrorContract(t, rec, h.srv.metrics.Snapshot(), "keepalive_pong", "", "TCP")
+}
+
+// Unit test for sipgoHandler.handlePeerError: exercises every kind and every
+// cause (including the racy get_connection path and stateless_400
+// no_connection/other), verifies no canary leaks from req/reason/error,
+// checks the once-a-minute Warn dedupe, and confirms unrelated records pass
+// through unchanged.
+func TestSipgoPeerErrorHandlerUnit(t *testing.T) {
+	rec := newLogRecorder()
+	var mu sync.Mutex
+	counts := map[string]int{}
+	h := newSipgoHandler(rec, sipgoCounts{
+		peerError: func(kind string) {
+			mu.Lock()
+			counts[kind]++
+			mu.Unlock()
+		},
+	})
+	now := time.Unix(2000, 0)
+	h.peerErr.now = func() time.Time { return now }
+
+	root := slog.New(h).With("caller", "sipgo")
+	tcpLog := root.With("caller", "Transport<TCP>")
+	tlsLog := root.With("caller", "Transport<TLS>")
+	wsLog := root.With("caller", "Transport<WS>")
+	wssLog := root.With("caller", "Transport<WSS>")
+	txLog := root.With("caller", "TransactionLayer")
+
+	type unitCase struct {
+		name          string
+		emit          func()
+		wantMsg       string
+		wantKind      string
+		wantCause     string
+		wantTransport string
+	}
+	cases := []unitCase{
+		{
+			name:          "tcp_read_error",
+			emit:          func() { tcpLog.Error(sipgoTCPReadErrMsg, "error", errors.New("read: connection reset by peer")) },
+			wantMsg:       sipgoTransportPeerErrMsg,
+			wantKind:      "stream_read",
+			wantTransport: "TCP",
+		},
+		{
+			name:          "tls_read_error",
+			emit:          func() { tlsLog.Error(sipgoTCPReadErrMsg, "error", errors.New("read: connection reset by peer")) },
+			wantMsg:       sipgoTransportPeerErrMsg,
+			wantKind:      "stream_read",
+			wantTransport: "TLS",
+		},
+		{
+			name:          "ws_got_tcp_error",
+			emit:          func() { wsLog.Error(sipgoWSReadErrMsg, "error", io.ErrUnexpectedEOF) },
+			wantMsg:       sipgoTransportPeerErrMsg,
+			wantKind:      "stream_read",
+			wantTransport: "WS",
+		},
+		{
+			name:          "wss_got_tcp_error",
+			emit:          func() { wssLog.Error(sipgoWSReadErrMsg, "error", errors.New("read: connection reset by peer")) },
+			wantMsg:       sipgoTransportPeerErrMsg,
+			wantKind:      "stream_read",
+			wantTransport: "WSS",
+		},
+		{
+			name:          "tcp_keepalive_pong",
+			emit:          func() { tcpLog.Error(sipgoKeepalivePongErrMsg, "error", errors.New("write: broken pipe")) },
+			wantMsg:       sipgoTransportPeerErrMsg,
+			wantKind:      "keepalive_pong",
+			wantTransport: "TCP",
+		},
+		{
+			name: "request_tx_make_key",
+			emit: func() {
+				txLog.Error(sipgoServerTxErrMsg,
+					"error", fmt.Errorf("make key failed: 'Via' header not found in message 'Recipient=sip:%s@127.0.0.1'", canary317),
+					"req", fmt.Sprintf("OPTIONS sip:%s@127.0.0.1 SIP/2.0", canary317))
+			},
+			wantMsg:   sipgoTxPeerErrMsg,
+			wantKind:  "request_tx",
+			wantCause: "make_key",
+		},
+		{
+			name: "request_tx_get_connection",
+			emit: func() {
+				txLog.Error(sipgoServerTxErrMsg,
+					"error", fmt.Errorf("server tx get connection failed: dial tcp 127.0.0.1:1: connect: connection refused (%s)", canary317),
+					"req", fmt.Sprintf("OPTIONS sip:%s@127.0.0.1 SIP/2.0", canary317))
+			},
+			wantMsg:   sipgoTxPeerErrMsg,
+			wantKind:  "request_tx",
+			wantCause: "get_connection",
+		},
+		{
+			name: "request_tx_other",
+			emit: func() {
+				txLog.Error(sipgoServerTxErrMsg,
+					"error", fmt.Errorf("unexpected message error %s", canary317),
+					"req", fmt.Sprintf("INVITE sip:%s@127.0.0.1 SIP/2.0", canary317))
+			},
+			wantMsg:   sipgoTxPeerErrMsg,
+			wantKind:  "request_tx",
+			wantCause: "other",
+		},
+		{
+			name: "stateless_400_mtu",
+			emit: func() {
+				txLog.Error(sipgoStateless400ErrMsg,
+					"error", errors.New("size of packet larger than MTU"),
+					"reason", fmt.Sprintf("'CSeq' header not found in message 'Recipient=sip:%s@127.0.0.1'", canary317),
+					"req", fmt.Sprintf("OPTIONS sip:%s@127.0.0.1 SIP/2.0", canary317))
+			},
+			wantMsg:   sipgoTxPeerErrMsg,
+			wantKind:  "stateless_400",
+			wantCause: "mtu",
+		},
+		{
+			name: "stateless_400_no_connection",
+			emit: func() {
+				txLog.Error(sipgoStateless400ErrMsg,
+					"error", errors.New("connection does not exists"),
+					"reason", fmt.Sprintf("'Via' header not found in message 'Recipient=sip:%s@127.0.0.1'", canary317),
+					"req", fmt.Sprintf("OPTIONS sip:%s@127.0.0.1 SIP/2.0", canary317))
+			},
+			wantMsg:   sipgoTxPeerErrMsg,
+			wantKind:  "stateless_400",
+			wantCause: "no_connection",
+		},
+		{
+			name: "stateless_400_other",
+			emit: func() {
+				txLog.Error(sipgoStateless400ErrMsg,
+					"error", fmt.Errorf("write failed %s", canary317),
+					"reason", fmt.Sprintf("malformed %s", canary317),
+					"req", fmt.Sprintf("OPTIONS sip:%s@127.0.0.1 SIP/2.0", canary317))
+			},
+			wantMsg:   sipgoTxPeerErrMsg,
+			wantKind:  "stateless_400",
+			wantCause: "other",
+		},
+		{
+			name: "response_tx_make_key",
+			emit: func() {
+				txLog.Error(sipgoClientTxErrMsg,
+					"error", fmt.Errorf("make key failed: 'CSeq' header not found in message 'response status=200 reason=%s'", canary317))
+			},
+			wantMsg:   sipgoTxPeerErrMsg,
+			wantKind:  "response_tx",
+			wantCause: "make_key",
+		},
+		{
+			name: "response_tx_other",
+			emit: func() {
+				txLog.Error(sipgoClientTxErrMsg,
+					"error", fmt.Errorf("other response failure %s", canary317))
+			},
+			wantMsg:   sipgoTxPeerErrMsg,
+			wantKind:  "response_tx",
+			wantCause: "other",
+		},
+	}
+
+	for _, tc := range cases {
+		before := len(rec.snapshot())
+		tc.emit()
+		got := rec.snapshot()[before:]
+		var foundDebug bool
+		for _, r := range got {
+			if r.level >= slog.LevelError {
+				t.Errorf("%s: emitted ERROR %q %v", tc.name, r.msg, r.attrs)
 			}
-			closedPort := freeTCPPort(t)
-			base := len(rec.snapshot())
-			const attempts = 5
-			for i := range attempts {
-				conn, tcpConn := dialTCPWithTLS(t, addr, tr == "tls" || tr == "wss")
-				if tr == "ws" || tr == "wss" {
-					_ = upgradeWS(t, conn, addr)
-				}
-				msg := []byte(fmt.Sprintf("OPTIONS sip:%s@%s SIP/2.0\r\n"+
-					"Via: SIP/2.0/%s 127.0.0.1:%d;branch=z9hG4bK-vrst%d\r\n"+
-					"Max-Forwards: 70\r\n"+
-					"From: <sip:probe@example.com>;tag=vr%d\r\n"+
-					"To: <sip:%s@%s>\r\n"+
-					"Call-ID: vrst-%d-%d\r\n"+
-					"CSeq: 1 OPTIONS\r\n"+
-					"Content-Length: 0\r\n\r\n",
-					canary317, addr, strings.ToUpper(tr), closedPort, i, i, canary317, addr, i, time.Now().UnixNano()))
-				if tr == "ws" || tr == "wss" {
-					msg = maskWSFrame(msg)
-				}
-				if _, err := conn.Write(msg); err != nil {
-					_ = tcpConn.Close()
-					continue
-				}
-				resetTCP(t, tcpConn)
+			if rawSipgoPeerErrorMsgs[r.msg] {
+				t.Errorf("%s: raw sipgo msg %q leaked", tc.name, r.msg)
 			}
-			waitForStreamsOpen(h, 0, 3*time.Second)
-			time.Sleep(100 * time.Millisecond)
-			snap := rec.snapshot()[base:]
-			var serverTxFails int
-			for _, r := range snap {
-				if r.msg == "Server tx failed to handle request" {
-					serverTxFails++
+			if strings.Contains(r.msg, canary317) {
+				t.Errorf("%s: msg leaks canary: %q", tc.name, r.msg)
+			}
+			for k, v := range r.attrs {
+				if strings.Contains(k, canary317) || strings.Contains(v, canary317) {
+					t.Errorf("%s: attr %s=%q leaks canary", tc.name, k, v)
 				}
 			}
-			t.Logf("RACE %s: attempts=%d serverTxFails=%d", name, attempts, serverTxFails)
-			logCapturedRecords(t, name, snap, canary317)
-		})
+			if r.level == slog.LevelDebug && r.msg == tc.wantMsg {
+				if r.attrs["kind"] != tc.wantKind {
+					t.Errorf("%s: kind=%q, want %q", tc.name, r.attrs["kind"], tc.wantKind)
+				}
+				if tc.wantCause != "" {
+					if r.attrs["cause"] != tc.wantCause {
+						t.Errorf("%s: cause=%q, want %q", tc.name, r.attrs["cause"], tc.wantCause)
+					}
+					for _, forbidden := range []string{"error", "req", "reason"} {
+						if _, ok := r.attrs[forbidden]; ok {
+							t.Errorf("%s: transaction Debug record carries forbidden attr %q", tc.name, forbidden)
+						}
+					}
+				} else {
+					if r.attrs["transport"] != tc.wantTransport || r.attrs["error"] == "" {
+						t.Errorf("%s: stream Debug attrs = %v, want transport=%q and error", tc.name, r.attrs, tc.wantTransport)
+					}
+				}
+				foundDebug = true
+			}
+		}
+		if !foundDebug {
+			t.Errorf("%s: missing Debug record %q", tc.name, tc.wantMsg)
+		}
+	}
+
+	// All cases above fell inside one parseFailWarnEvery window: exactly one
+	// Warn so far, and len(cases)-1 suppressed. Advance past the window and
+	// emit one more to verify the second Warn reports the suppressed count.
+	now = now.Add(parseFailWarnEvery + time.Second)
+	txLog.Error(sipgoClientTxErrMsg, "error", fmt.Errorf("make key failed: %s", canary317))
+
+	// Unrelated records still pass through untouched.
+	tlsLog.Warn("connection pool not clean cleanup", "error", errors.New("tls: failed to send closeNotify alert"))
+
+	var peerWarns []recordedLog
+	var sawPoolWarn bool
+	for _, r := range rec.snapshot() {
+		if r.level == slog.LevelWarn && strings.Contains(r.msg, "sip peer errors") {
+			peerWarns = append(peerWarns, r)
+		}
+		if r.level == slog.LevelWarn && r.msg == "connection pool not clean cleanup" {
+			sawPoolWarn = true
+		}
+	}
+	if len(peerWarns) != 2 {
+		t.Fatalf("peer-error WARN count = %d, want 2 (one per interval)", len(peerWarns))
+	}
+	if peerWarns[0].attrs["suppressed"] != "0" {
+		t.Errorf("first WARN suppressed = %q, want 0", peerWarns[0].attrs["suppressed"])
+	}
+	wantSuppressed := strconv.Itoa(len(cases) - 1)
+	if peerWarns[1].attrs["suppressed"] != wantSuppressed {
+		t.Errorf("second WARN suppressed = %q, want %s", peerWarns[1].attrs["suppressed"], wantSuppressed)
+	}
+	if !sawPoolWarn {
+		t.Error("unrelated WARN record did not pass through unchanged")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	wantCounts := map[string]int{
+		"stream_read":    4,
+		"keepalive_pong": 1,
+		"request_tx":     3,
+		"stateless_400":  3,
+		"response_tx":    3,
+	}
+	for k, want := range wantCounts {
+		if counts[k] != want {
+			t.Errorf("count[%q] = %d, want %d", k, counts[k], want)
+		}
 	}
 }

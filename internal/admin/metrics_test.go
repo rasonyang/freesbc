@@ -278,6 +278,33 @@ func TestMetricsUpgradeFailures(t *testing.T) {
 	}
 }
 
+// The peer-triggered sipgo error counter is exported per kind from ProxyStats,
+// including zero values.
+func TestMetricsPeerErrors(t *testing.T) {
+	deps := emptyDeps()
+	deps.Proxy = func() ProxyStats {
+		return ProxyStats{PeerErrors: map[string]uint64{
+			"stream_read":    0,
+			"keepalive_pong": 2,
+			"request_tx":     5,
+			"stateless_400":  1,
+			"response_tx":    0,
+		}}
+	}
+	body := string(authGET(t, newTestServer(t, deps), "/metrics"))
+	for _, want := range []string{
+		`freesbc_sip_peer_errors_total{kind="stream_read"} 0`,
+		`freesbc_sip_peer_errors_total{kind="keepalive_pong"} 2`,
+		`freesbc_sip_peer_errors_total{kind="request_tx"} 5`,
+		`freesbc_sip_peer_errors_total{kind="stateless_400"} 1`,
+		`freesbc_sip_peer_errors_total{kind="response_tx"} 0`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics missing %q", want)
+		}
+	}
+}
+
 // freesbc_rtp_packets_rejected_total exports both planes, including from zero.
 func TestMetricsRTPRejectedCounters(t *testing.T) {
 	for name, st := range map[string]ProxyStats{

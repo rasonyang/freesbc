@@ -338,6 +338,7 @@ func adminDeps(edgeSrv *edge.Server, version string, running *config.Config, sto
 				AckMissed:              s.AckMissed,
 				ParseFailures:          s.ParseFailures,
 				UpgradeFailures:        s.UpgradeFailures,
+				PeerErrors:             s.PeerErrors,
 				StreamConnections:      s.StreamConnections,
 				StreamRefused:          s.StreamRefused,
 				StreamClosed:           s.StreamClosed,

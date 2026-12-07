@@ -58,6 +58,10 @@ type Metrics struct {
 	// request was not a WebSocket upgrade, same label set (sipgolog.go).
 	upgradeFailures [len(metricTransports) + 1]atomic.Uint64
 
+	// peerErrors counts sipgo transport and transaction errors triggered by a
+	// remote peer, one counter per fixed kind (sipgolog.go).
+	peerErrors [numPeerErrorKinds]atomic.Uint64
+
 	// admissionDrops counts public requests dropped silently by the
 	// admission policy, one counter per (fixed) reason (admission.go).
 	admissionDrops [numDropReasons]atomic.Uint64
@@ -285,6 +289,14 @@ func (m *Metrics) UpgradeFailed(transport string) {
 	m.upgradeFailures[transportIndex(transport)].Add(1)
 }
 
+// PeerError counts one sipgo transport or transaction error triggered by a
+// remote peer, by fixed kind (sipgolog.go).
+func (m *Metrics) PeerError(kind string) {
+	if i := peerErrorKindIndex(kind); i >= 0 {
+		m.peerErrors[i].Add(1)
+	}
+}
+
 // SetSessions publishes the dialog table's session count.
 func (m *Metrics) SetSessions(n int) { m.sessions.Store(int64(n)) }
 
@@ -430,6 +442,11 @@ type Snapshot struct {
 	// ParseFailures.
 	UpgradeFailures map[string]uint64
 
+	// PeerErrors counts sipgo transport and transaction errors triggered by a
+	// remote peer, keyed by kind (peerErrorKindLabels); every kind is present,
+	// zero or not.
+	PeerErrors map[string]uint64
+
 	// AdmissionDrops is keyed by drop reason (dropReasonLabels); every
 	// reason is present, zero or not.
 	AdmissionDrops map[string]uint64
@@ -507,6 +524,7 @@ func (m *Metrics) Snapshot() Snapshot {
 		AckMissed:                   map[string]uint64{},
 		ParseFailures:               map[string]uint64{},
 		UpgradeFailures:             map[string]uint64{},
+		PeerErrors:                  map[string]uint64{},
 		CarrierRequests:             map[string]uint64{},
 		CarrierRegistrations:        map[string]int64{},
 		StreamConnections:           map[string]int64{},
@@ -538,6 +556,9 @@ func (m *Metrics) Snapshot() Snapshot {
 		}
 		s.ParseFailures[label] = m.parseFailures[i].Load()
 		s.UpgradeFailures[label] = m.upgradeFailures[i].Load()
+	}
+	for i, label := range peerErrorKindLabels {
+		s.PeerErrors[label] = m.peerErrors[i].Load()
 	}
 	for r := range m.admissionDrops {
 		s.AdmissionDrops[dropReasonLabels[r]] = m.admissionDrops[r].Load()

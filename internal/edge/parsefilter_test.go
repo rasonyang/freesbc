@@ -343,11 +343,13 @@ func TestSipgoParseFailureLogContract(t *testing.T) {
 	rec := newLogRecorder()
 	var mu sync.Mutex
 	counts := map[string]int{}
-	log := slog.New(newSipgoHandler(rec, func(tr string) {
-		mu.Lock()
-		counts[tr]++
-		mu.Unlock()
-	}, func(string) {})).With("caller", "sipgo")
+	log := slog.New(newSipgoHandler(rec, sipgoCounts{
+		parseFailed: func(tr string) {
+			mu.Lock()
+			counts[tr]++
+			mu.Unlock()
+		},
+	})).With("caller", "sipgo")
 	ua, err := sipgo.NewUA(sipgo.WithUserAgentTransportLayerOptions(sip.WithTransportLayerLogger(log)))
 	if err != nil {
 		t.Fatal(err)
@@ -509,10 +511,12 @@ func TestSipgoUpgradeCloseFailureLogContract(t *testing.T) {
 	rec := newLogRecorder()
 	var mu sync.Mutex
 	counts := map[string]int{}
-	log := slog.New(newSipgoHandler(rec, func(string) {}, func(tr string) {
-		mu.Lock()
-		counts[tr]++
-		mu.Unlock()
+	log := slog.New(newSipgoHandler(rec, sipgoCounts{
+		upgradeFailed: func(tr string) {
+			mu.Lock()
+			counts[tr]++
+			mu.Unlock()
+		},
 	})).With("caller", "sipgo")
 	ua, err := sipgo.NewUA(sipgo.WithUserAgentTransportLayerOptions(sip.WithTransportLayerLogger(log)))
 	if err != nil {
@@ -577,7 +581,7 @@ func TestSipgoUpgradeCloseFailureLogContract(t *testing.T) {
 // never forwarded by a derived logger.
 func TestSipgoHandlerWarnDedupeAndWith(t *testing.T) {
 	rec := newLogRecorder()
-	h := newSipgoHandler(rec, func(string) {}, func(string) {})
+	h := newSipgoHandler(rec, sipgoCounts{})
 	now := time.Unix(1000, 0)
 	h.st.now = func() time.Time { return now }
 	log := slog.New(h).With("caller", "sipgo").With("caller", "Transport<WS>").With("data", canary)

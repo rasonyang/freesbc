@@ -177,6 +177,11 @@ type ProxyStats struct {
 	// transport (same label set as ParseFailures).
 	UpgradeFailures map[string]uint64 `json:"sip_upgrade_failures_total"`
 
+	// PeerErrors counts sipgo transport and transaction errors triggered by a
+	// remote peer, by kind (stream_read, keepalive_pong, request_tx,
+	// stateless_400, response_tx).
+	PeerErrors map[string]uint64 `json:"sip_peer_errors_total"`
+
 	// StreamConnections is the open stream connections by transport (tcp,
 	// tls, ws, wss); StreamRefused counts connections refused at accept by
 	// reason (global_cap, ip_cap, banned, rate) and StreamClosed connections
