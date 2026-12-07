@@ -2,16 +2,16 @@
 
 Minimal, copy-pasteable Asterisk configuration for the FreeSBC reference topology. [`docs/edge.md`](../../../docs/edge.md) ("Switch-side requirements") stays the normative list; these files illustrate it.
 
-**Verified with** (2026-10-15): Asterisk 22.10.1 (`andrius/asterisk:latest`, aarch64, stock modules) behind two FreeSBC nodes at commit `694bff1` (linux/arm64 build), in Docker, by [`test/run.sh`](test/run.sh). Passed end to end:
+**Verified with** (2026-12-07): Asterisk 23.5.0 (`andrius/asterisk:latest`, aarch64, stock modules) behind two FreeSBC nodes at commit `6e106f2` (linux/arm64 build), in Docker, by [`test/run.sh`](test/run.sh). Passed end to end:
 
 - a client registers with digest through FreeSBC; its stored Contact keeps `;fsbc=<token>`; it calls `600` (Echo) and RTP flows both ways through the anchor; the switch calls the registered client;
 - a carrier `REGISTER` (digest, `outbound_proxy`) succeeds; an outbound call to a carrier that digest-challenges the INVITE; `Dial` failover from `carrier-a` to `mobile` after a 503;
 - inbound carrier calls identified by `X-FreeSBC-Carrier`, with the header visible in the dialplan (`PJSIP_HEADER(read,...)`), also by registration line (`line=yes`, a manual one-off run, not part of `test/run.sh`);
 - a request to port 5080 from a LAN address other than `private.ip` is rejected by the endpoint `acl` (the switch answers a generic 401); an INVITE without credentials on 5060 is challenged; a client that sends `X-FreeSBC-Carrier` on the public side never reaches the switch with it (FreeSBC strips it);
-- the per-user `GROUP_COUNT()` limit (third concurrent call gets `Busy()`);
+- the per-user `GROUP_COUNT()` limit on the authenticated endpoint: a user's three concurrent calls are up and a fourth gets `Busy()`; a call whose `From` user differs from its digest user is refused at authentication, never reaches the dialplan and is counted under nobody (`From` 1005, which is no account, and `From` 1002, which is another account, both with the digest of 1001); a user-to-user call counts against the caller, another user's call is unaffected;
 - two FreeSBC nodes (see "Two FreeSBC nodes"): carrier calls and registrations through both nodes, both `private.ip` accepted by the `acl` and the `identify`; a drained node (`POST /api/drain`) answers carrier INVITEs 503 and `Dial` moves to the other node, while an agent attached to it still gets and makes calls; after a crash (`SIGKILL`) of a node the next carrier call in each direction and the next agent call (re-registered through the other node) complete through the survivor; `max_contacts=1` + `remove_existing=yes` replaces a stale Contact; `rtp_timeout` tears down the channels whose node died; qualify on carrier contacts, and the effect of OPTIONS `503` and `404` on it (below).
 
-**Not verified:** TCP/TLS/WS/WSS clients and carriers, WebRTC clients, SDES-SRTP, a switch pool, SUBSCRIBE/MWI/BLF, REFER, MESSAGE, PRACK/UPDATE against a peer that needs them, `qualify_frequency` on client contacts other than the stale-Contact case, the `Dial` `L()` / `TIMEOUT(absolute)` timers actually firing (the options are accepted; the 1 h limit was not waited out), DNS-named carriers (the test substitutes IP addresses for the two `edge.carriers` entries), `opus` (accepted in `allow=`, not exercised on a call), other Asterisk versions (the option names below are for Asterisk 20+).
+**Not verified:** TCP/TLS/WS/WSS clients and carriers, WebRTC clients, SDES-SRTP, a switch pool, SUBSCRIBE/MWI/BLF, REFER, MESSAGE, PRACK/UPDATE against a peer that needs them, `qualify_frequency` on client contacts other than the stale-Contact case, the `Dial` `L()` / `TIMEOUT(absolute)` timers actually firing (the options are accepted; the 1 h limit was not waited out), DNS-named carriers (the test substitutes IP addresses for the two `edge.carriers` entries), `opus` (accepted in `allow=`, not exercised on a call), other Asterisk versions (the option names below are for Asterisk 20+; the run of 2026-10-15 used 22.10.1).
 
 The test uses other subnets (10.78.0.0/24 and 198.18.0.0/24) so it does not collide with a lab on the documented ones; it rewrites the addresses with `sed` and runs the files in this directory unchanged otherwise, except for three shortened timers (`rtp_timeout` 30 to 10 s, carrier `qualify_frequency` 30 to 5 s, and qualify turned on for client 1002 only).
 
@@ -78,6 +78,8 @@ iptables -A INPUT -p udp --dport 5080 ! -s 10.77.0.2 -j DROP
 
 `header` is first in `endpoint_identifier_order` so a carrier call whose caller ID user equals a client name (for example `1001`) is not matched by `username` and challenged. `ip` is absent on purpose: with it, `type=identify` entries of kind `match=` would identify private.ip and skip digest for every client call. `anonymous` is absent so there is no endpoint an unauthenticated request can fall back to (the equivalent of `allowguest=no`).
 
+`auth_username` in that list is what lets a call whose `From` user differs from the account still authenticate as that account: the first INVITE, sent before any challenge, cannot be identified by its digest, so it is challenged; the retry carries `Authorization: Digest username="1001"` and is identified by it. That needs a second setting: the client endpoints set `identify_by=username,auth_username`, because `endpoint_identifier_order` only orders the methods while `identify_by` decides which of them may identify the endpoint, and its default does not include `auth_username`. Confirmed on the rig: without `identify_by`, an INVITE with `From` user `1005` and the digest of `1001` was answered `401` again and never reached the dialplan (`Failed to authenticate`); with it, the channel was `PJSIP/1001-...` and `${CHANNEL(endpoint)}` was `1001`.
+
 `line=yes` identification (`request_uri` in the order) also works, but the line token is the only secret, and a request with that token in its Request-URI is identified wherever it arrives. Use the header; keep `line=yes` only if you cannot match the header. The token changes when Asterisk restarts, so a carrier that allows one contact per account must accept the new one (the example carrier simulator uses `remove_existing=yes`).
 
 An `unknown` value (a `carrier_sources` address matching no `edge.carriers` entry) matches no identify and is challenged like any unknown caller.
@@ -99,7 +101,7 @@ Two independent FreeSBC nodes (no shared state, each with its own `public.ip` an
 
 Unchanged from a single node: the `identify` blocks (the header names the carrier, not the node), the transports, the client endpoints.
 
-What `test/run.sh` showed (Asterisk 22.10.1):
+What `test/run.sh` showed (Asterisk 23.5.0):
 
 - **`Dial` failover.** A `503` ends `Dial` with `DIALSTATUS=CONGESTION` (`HANGUPCAUSE=34`) at once; a `404` ends it with `CHANUNAVAIL` (`HANGUPCAUSE=1`, at once). A node that does not answer at all (killed) ends with `CHANUNAVAIL` (`HANGUPCAUSE=18`) after 32 s, the pjsip INVITE timer, not the `Dial` timeout of 60. Both `[via-nodes]` conditions therefore cover a drained node, a missing contact and a dead node. `NOANSWER` and `BUSY` are not retried. Cost of a dead node nobody has qualified yet: up to 32 s on the call that finds it.
 - **Qualify and OPTIONS `503` from a draining node.** Asterisk counts any answer, including `503` with `Retry-After`, as reachable: the contact stays `Avail`. Only a timeout makes it `Unavail`. Qualify therefore detects a crashed or unreachable node, not a drain; a drained node is handled by the INVITE `503` and the `CONGESTION` branch above (checked: a call placed while node A drained was answered `503` by A and completed through B).
@@ -126,17 +128,22 @@ What `test/run.sh` showed (Asterisk 22.10.1):
 All of these are the switch's job (they pass neither of the two questions of the [scope rule](../../../docs/edge.md#scope-rule)). `extensions.conf` carries working examples.
 
 ```asterisk
-; per-user and per-carrier concurrency
-exten => s,1,Set(GROUP(user)=${CALLERID(num)})
- same => n,GotoIf($[${GROUP_COUNT(${CALLERID(num)}@user)} > 2]?busy)
- same => n,Set(GROUP(carrier)=carrier-a)
- same => n,GotoIf($[${GROUP_COUNT(carrier-a@carrier)} > 30]?trynext)
+; per-user concurrency, in [from-clients], before the call is routed anywhere: the key is
+; the endpoint Asterisk authenticated, and every call a client places passes here
+exten => _X.,1,Set(GROUP(user)=${CHANNEL(endpoint)})
+ same => n,GotoIf($[${GROUP_COUNT(${CHANNEL(endpoint)}@user)} > 3]?busy)
+ same => n,Goto(client-routes,${EXTEN},1)
+ same => n(busy),Busy()
 
-; maximum call duration: whole call, and per Dial leg
+; per-carrier concurrency and the maximum call duration, in [outbound]
+exten => s,1,Set(GROUP(carrier)=carrier-a)
  same => n,Set(TIMEOUT(absolute)=3600)
- same => n,Dial(PJSIP/${ARG1}@carrier-a,60,L(3600000:60000:30000))
+ same => n,GotoIf($[${GROUP_COUNT(carrier-a@carrier)} > 30]?trynext)
+ same => n,Dial(PJSIP/${ARG1}@${ARG2},60,L(3600000:60000:30000))
 ```
 
+- **The per-user key is `${CHANNEL(endpoint)}`**, the PJSIP endpoint Asterisk authenticated, and the count is taken once, at the top of `[from-clients]`, before the `Goto` into `[client-routes]`. In this example that name is also the `From` user the client sent, because identification and the digest bind the two together (see "Why the carrier is identified by header"); keying on the endpoint rather than on `CALLERID(num)` means the limit does not depend on that detail and still holds for a dialplan that sets `CALLERID(num)` from the account for presentation, or for an endpoint identified another way. `[outbound]` alone would miss user-to-user calls and calls to `600`.
+- **Over the limit** the call is refused `Busy()` (a `486`) in `[from-clients]`, before any `Dial`, so no leg and no FreeSBC media port is taken; the channel ends at once, so it holds no slot. The `NoOp` line logs the key and the count when you need to see why a call was refused (`Executing [600@from-clients:2] NoOp("PJSIP/1001-...", "user-limit endpoint=1001 callerid=1001 count=1")`).
 - **Toll fraud.** Every client endpoint needs a strong password (digest auth is the only gate; FreeSBC holds no credentials). There is no anonymous or IP-trusted endpoint. `[from-clients]` routes only local extensions and 10-digit national numbers; everything else, in particular international and premium prefixes, falls into a catch-all `Hangup(21)` with a log line. `[from-carrier]` can only ring local extensions, so a stolen or forged carrier identity cannot place outbound calls. Keep the dialplan patterns narrow; a single `_X.` that reaches a carrier is the usual hole.
 - **CDR/CEL.** Enable in `cdr.conf`/`cel.conf` as usual (`cdr_csv`, `cdr_adaptive_odbc`, `cdr_custom`). The caller's real address is not in the switch's view; the call's `Via ... received=` is. FreeSBC's own record of a call is the `call ended` log line and `freesbc_edge_calls_ended_total{reason}`.
 - **Caller ID toward carriers** is the switch's: set `CALLERID(num)` and, if the carrier wants it, `send_pai=yes` / `trust_id_outbound=yes` on the carrier endpoint (not set in the examples).
