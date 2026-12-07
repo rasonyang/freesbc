@@ -21,22 +21,17 @@ An open-source SIP/WebRTC edge proxy with the Caddy experience: **one binary, on
 curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install.sh | sh
 ```
 
-Linux or macOS, amd64 or arm64. The script installs the latest release in `/usr/local/bin` after checking it against the release's `SHA256SUMS` and, when [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) is installed, that file's Sigstore signature. Run as root on a systemd host, it also prepares the `freesbc` service without starting it.
-
-To read the script before it runs: `curl -fsSLo install.sh https://github.com/rasonyang/freesbc/releases/latest/download/install.sh; less install.sh; sh install.sh`.
-
-Then write a config and run it:
+Then initialize and start:
 
 ```sh
-freesbc init  -c freesbc.yaml    # asks for the switch, detects the addresses
-freesbc check -c freesbc.yaml    # validate; errors name the line and key
-freesbc check --deploy --local-addresses -c freesbc.yaml   # on the target host: TLS files and addresses
-freesbc run   -c freesbc.yaml    # SIGINT/SIGTERM to stop
+freesbc init  -c freesbc.yaml
+freesbc check -c freesbc.yaml --deploy --local-addresses
+freesbc run   -c freesbc.yaml
 ```
 
-See [`docs/install.md`](docs/install.md) for [signature verification](docs/install.md#integrity), manual download, building from source, the [systemd service](docs/install.md#run-as-a-systemd-service) layout and the full `freesbc init` reference.
+Supports Linux and macOS (amd64/arm64). See [`docs/install.md`](docs/install.md) for checksum and signature verification, systemd setup, manual download and building from source.
 
-> **Read before exposing to the public internet:** [`docs/design.md`](docs/design.md) (topology, security model) and [`docs/edge.md`](docs/edge.md) (switch-side requirements).
+> **Before going live:** read [`docs/design.md`](docs/design.md) (security model) and [`docs/edge.md`](docs/edge.md) (switch-side requirements).
 
 ## Setup prompt
 
