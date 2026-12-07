@@ -413,6 +413,21 @@ check "inbound DID call from mobile identified as endpoint mobile" has sw 'carri
 rx carB 'channel originate PJSIP/5551001@fsbc-b application Milliwatt' >/dev/null; sleep 4; rx carB 'channel request hangup all' >/dev/null; sleep 1
 check "inbound DID call from mobile through node B" bash -c "[ \$(docker logs $P-sw 2>&1 | grep -c 'carrier=mobile X-FreeSBC-Carrier=mobile DID=5551001') -ge 2 ]"
 
+# --- 2c. a client's Diversion, History-Info and P-Charge-Info stop at the switch ----------
+# [from-clients] clears the redirecting information a client's Diversion header set, so the
+# carrier endpoint's default send_diversion=yes has nothing to send; Asterisk never forwards
+# P-Charge-Info, and History-Info toward the carrier is off by default (send_history_info=no).
+# The client's three headers must be visible at the switch, or the last check would pass for
+# the wrong reason.
+rx carA 'pjsip set logger on' >/dev/null
+ndiv=$(cnt carA '^Diversion:'); nhi=$(cnt carA '^History-Info:'); npci=$(cnt carA '^P-Charge-Info:')
+rx cli 'channel originate Local/0212345678@outhdr application Wait 2' >/dev/null; sleep 7
+rx carA 'pjsip set logger off' >/dev/null
+check "a client's Diversion, History-Info and P-Charge-Info reach the switch" \
+  bash -c "docker logs $P-sw 2>&1 | grep -q '^Diversion: <sip:0201234567@example.com>' && docker logs $P-sw 2>&1 | grep -q '^History-Info: <sip:0208888888@example.com>' && docker logs $P-sw 2>&1 | grep -q '^P-Charge-Info: <sip:0209999999@example.com>'"
+check "  ... the call itself reached carrier-a" has carA 'CARRIER-A SIM got call to 0212345678'
+check "  ... and carrier-a received none of the three headers" bash -c "[ $(cnt carA '^Diversion:') -eq $ndiv ] && [ $(cnt carA '^History-Info:') -eq $nhi ] && [ $(cnt carA '^P-Charge-Info:') -eq $npci ]"
+
 # --- 3. / 4. boundaries ---------------------------------------------------
 invite() { # dst:port, extra header line (may be empty)
   local ip=${1%:*} port=${1#*:}

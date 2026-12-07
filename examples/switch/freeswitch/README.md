@@ -237,12 +237,25 @@ FreeSBC only does what the edge alone can do ([scope rule](../../../docs/edge.md
 
 (with `+6` the call ended at 6 s with `ALLOTTED_TIMEOUT`). `execute_on_answer=sched_hangup +3600 ALLOTTED_TIMEOUT` does the same on a leg that executes dialplan applications.
 
+**Caller identity and the account to charge come from the authenticated account, never from a header the client sent.** The switch verified a digest, so it knows the user: `${sip_auth_username}` (the key of the per-user limit above), that user's directory entry, and the `accountcode` the entry sets. Nothing in the INVITE is that account. The shipped `sip_profiles/internal.xml` sets no caller-ID policy, so `mod_sofia`'s defaults apply ([channel variables](https://developer.signalwire.com/freeswitch/reference/channel-variables/)); the table says where each value comes from and what it is good for:
+
+| Read in the dialplan | Where it comes from | Use it for |
+|---|---|---|
+| `${caller_id_number}`, `${caller_id_name}` | the INVITE's From user and display name; a `Remote-Party-ID`, `P-Asserted-Identity` or `P-Preferred-Identity` the client sent replaces them (the caller profile `mod_sofia` builds at call arrival) | display only, never as the account |
+| `${effective_caller_id_number}`, `${effective_caller_id_name}` | set by the dialplan; overrides what the next leg is presented with (before `bridge`) | the caller ID to present |
+| `${sip_h_P-Charge-Info}` (and any header as `${sip_h_<header-name>}`) | the header of that name in the client's INVITE | nothing, unless it came from a carrier |
+| `${accountcode}` | the channel's account code, from the directory entry or the dialplan | the account to bill |
+
+So, before routing an authenticated client call, overwrite the caller ID from the account and clear the headers it could have set: the `sip_h_` variables are what `mod_sofia` puts into the next leg's request, so an uncleared one travels with the call. In the dialplan that is `<action application="set" data="effective_caller_id_number=${sip_auth_username}"/>` (and the same for `effective_caller_id_name`), followed by `<action application="unset" data="sip_h_P-Charge-Info"/>` for each header above (`unset` is a dialplan application, `mod_dptools`); overwriting a `sip_h_` variable with the account's own value does the same job. Set `${accountcode}` from the directory entry, not from a header. Put this in a dialplan extension of its own at the top of the `default` context, beside the per-user limit above, so it runs before any `bridge`.
+
 **Toll-fraud protection.** Everything on the public side reaches the switch as an authenticated or unauthenticated request from `10.77.0.2`, so the switch's own controls are the only barrier:
 
 - Digest authentication on the client port (above), strong passwords: `default_password` is `1234` in the stock `vars.xml`, shared by users 1000-1019, and the stock dialplan sleeps 10 s while it is `1234`. `freesbc-vars.xml` sets it to a placeholder; set a real one, or delete the stock users and create your own with per-user random passwords.
 - Never route `public`, `carrier-in` or an unauthenticated context to a gateway. `carrier-in` here can only `bridge` to a local user.
 - Allowlist destinations in the outbound extension (the pattern in `00_freesbc_outbound.xml`), and gate it on the `toll_allow` directory variable (it requires `domestic`) for per-user permission. Remove the stock `01_example.com.xml` (7/10/11 digit and `011` international patterns).
 - Do not set `accept-blind-reg`/`accept-blind-auth`, and keep the `public` context free of gateway bridges.
+- The `fs_cli`/event socket password must differ from every SIP password (and from FreeSBC's admin password). It is the `password` param of `autoload_configs/event_socket.conf.xml` (`ClueCon` in the stock config), and whoever holds it can originate calls and read every channel's variables ([event socket](https://developer.signalwire.com/freeswitch/integration/event-socket/)).
+- A pcap holds credential material: a capture of the client port carries the `Authorization` digest response of every registration, which an attacker can work on offline, and the call contents. Keep captures out of world-readable paths, and prefer the HEP mirror, whose `hep.redact_auth` (default on) replaces the credential in the copy FreeSBC sends ([`docs/homer.md`](../../../docs/homer.md)).
 
 **CDR.** `mod_cdr_csv` is loaded in the stock config and writes `log/cdr-csv/Master.csv` (verified: both the answered call, `ALLOTTED_TIMEOUT`, and the refused one, `NORMAL_CIRCUIT_CONGESTION`, are in it). Use `mod_xml_cdr` or `mod_cdr_pg_csv` for a database. FreeSBC's own record is the `call ended` log line and `freesbc_edge_calls_ended_total{reason}`.
 
