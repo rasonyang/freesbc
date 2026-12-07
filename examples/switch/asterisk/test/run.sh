@@ -71,7 +71,7 @@ for n in sw cli cliB carA carB; do
 done
 for f in pjsip.conf extensions.conf acl.conf; do
   sed -e 's/10\.77\.0\./10.78.0./g' -e 's/sip\.carrier-a\.com/198.18.0.30/g' \
-      -e 's/223\.76\.90\.4:16060/198.18.0.31:16060/g' "$EX/$f" > sw/$f
+      -e 's/198\.51\.100\.10:16060/198.18.0.31:16060/g' "$EX/$f" > sw/$f
 done
 # Shorter timers for the test (see the header), and qualify on client 1002 only.
 sed -e 's/^rtp_timeout=30/rtp_timeout=10/' -e 's/^qualify_frequency=30/qualify_frequency=5/' \
@@ -171,6 +171,54 @@ exten => s,1,Set(PJSIP_HEADER(add,X-FreeSBC-Carrier)=carrier-a)
 Y
 }
 mkcli cli 198.18.0.20 198.18.0.7 1001 1002
+# More endpoints on the same simulator: the same contact authenticated as 1002 (check d), two
+# whose From user does not match their digest user (check b: From 1005, which is no account,
+# and From 1002, which is another account, both with the digest of 1001), and one that adds
+# identity headers to its INVITE (the carrier-header check).
+cat >> cli/pjsip.conf <<'Y'
+[sw2]
+type=endpoint
+context=out2
+disallow=all
+allow=ulaw,alaw
+direct_media=no
+outbound_auth=1002
+aors=sw
+from_user=1002
+[sw2s]
+type=endpoint
+context=out2s
+disallow=all
+allow=ulaw,alaw
+direct_media=no
+outbound_auth=1001
+aors=sw
+from_user=1002
+[sw5]
+type=endpoint
+context=out5
+disallow=all
+allow=ulaw,alaw
+direct_media=no
+outbound_auth=1001
+aors=sw
+from_user=1005
+Y
+cat >> cli/extensions.conf <<'Y'
+[out2]
+exten => _X.,1,Dial(PJSIP/${EXTEN}@sw2,30)
+[out2s]
+exten => _X.,1,Dial(PJSIP/${EXTEN}@sw2s,30)
+[out5]
+exten => _X.,1,Dial(PJSIP/${EXTEN}@sw5,30)
+[outhdr]
+exten => _X.,1,Dial(PJSIP/${EXTEN}@sw,30,b(addidhdr^s^1))
+[addidhdr]
+exten => s,1,Set(PJSIP_HEADER(add,Diversion)=<sip:0201234567@example.com>\;reason=unconditional)
+ same => n,Set(PJSIP_HEADER(add,History-Info)=<sip:0208888888@example.com>\;index=1)
+ same => n,Set(PJSIP_HEADER(add,P-Charge-Info)=<sip:0209999999@example.com>)
+ same => n,Return()
+Y
 mkcli cliB 198.18.0.21 198.18.0.8 1001
 
 # carrier-a simulator: digest-protected registrar with two accounts (acct through node A,
@@ -342,7 +390,7 @@ rx sw 'pjsip set logger on' >/dev/null
 check "client 1001 registered with digest; stored Contact keeps fsbc=" \
   bash -c "docker exec $P-sw asterisk -rx 'pjsip show contacts' | grep -q 'transport=udp;fsb'"
 rx cli 'channel originate Local/600@out extension s@tone' >/dev/null; sleep 7
-check "client -> 600 Echo reached the dialplan after a digest challenge" has sw 'Executing \[600@from-clients:2\] Echo'
+check "client -> 600 Echo reached the dialplan after a digest challenge" has sw 'Executing \[600@client-routes:[0-9]+\] Echo'
 check "client call carried RTP both ways through FreeSBC" has fsa 'carrier=false stats=.*RTPPacketsRx:[1-9]'
 rx sw 'channel originate PJSIP/1001 application Milliwatt' >/dev/null; sleep 4; rx sw 'channel request hangup all' >/dev/null; sleep 1
 check "switch -> registered client call rang the client" has cli 'CLIENT SIM got call to 1001'
@@ -365,6 +413,21 @@ check "inbound DID call from mobile identified as endpoint mobile" has sw 'carri
 rx carB 'channel originate PJSIP/5551001@fsbc-b application Milliwatt' >/dev/null; sleep 4; rx carB 'channel request hangup all' >/dev/null; sleep 1
 check "inbound DID call from mobile through node B" bash -c "[ \$(docker logs $P-sw 2>&1 | grep -c 'carrier=mobile X-FreeSBC-Carrier=mobile DID=5551001') -ge 2 ]"
 
+# --- 2c. a client's Diversion, History-Info and P-Charge-Info stop at the switch ----------
+# [from-clients] clears the redirecting information a client's Diversion header set, so the
+# carrier endpoint's default send_diversion=yes has nothing to send; Asterisk never forwards
+# P-Charge-Info, and History-Info toward the carrier is off by default (send_history_info=no).
+# The client's three headers must be visible at the switch, or the last check would pass for
+# the wrong reason.
+rx carA 'pjsip set logger on' >/dev/null
+ndiv=$(cnt carA '^Diversion:'); nhi=$(cnt carA '^History-Info:'); npci=$(cnt carA '^P-Charge-Info:')
+rx cli 'channel originate Local/0212345678@outhdr application Wait 2' >/dev/null; sleep 7
+rx carA 'pjsip set logger off' >/dev/null
+check "a client's Diversion, History-Info and P-Charge-Info reach the switch" \
+  bash -c "docker logs $P-sw 2>&1 | grep -q '^Diversion: <sip:0201234567@example.com>' && docker logs $P-sw 2>&1 | grep -q '^History-Info: <sip:0208888888@example.com>' && docker logs $P-sw 2>&1 | grep -q '^P-Charge-Info: <sip:0209999999@example.com>'"
+check "  ... the call itself reached carrier-a" has carA 'CARRIER-A SIM got call to 0212345678'
+check "  ... and carrier-a received none of the three headers" bash -c "[ $(cnt carA '^Diversion:') -eq $ndiv ] && [ $(cnt carA '^History-Info:') -eq $nhi ] && [ $(cnt carA '^P-Charge-Info:') -eq $npci ]"
+
 # --- 3. / 4. boundaries ---------------------------------------------------
 invite() { # dst:port, extra header line (may be empty)
   local ip=${1%:*} port=${1#*:}
@@ -381,8 +444,75 @@ check "client forged X-FreeSBC-Carrier (sent on the wire)" has cli 'X-FreeSBC-Ca
 check "  ... FreeSBC stripped it: the switch never ran from-carrier for it" bash -c "! docker logs $P-sw 2>&1 | grep -q 'Executing \[600@from-carrier'"
 
 # --- limits ---------------------------------------------------------------
-for i in 1 2 3; do rx cli 'channel originate Local/0112345678@out extension s@tone' >/dev/null; sleep 0.3; done; sleep 7
-check "third concurrent outbound call of one user got Busy (GROUP_COUNT)" has sw 'Executing \[s@outbound:[0-9]+\] Busy\('
+# Per-user concurrent-call limit (extensions.conf, [from-clients]): at most 3 calls per
+# authenticated endpoint, the 4th gets Busy(). The key is the endpoint Asterisk
+# authenticated (${CHANNEL(endpoint)}), never the From user. "grp" reads the dialplan's
+# GROUP(): the group name is that endpoint, the category is "user".
+grp() { rx sw 'group show channels' | awk -v k="$1" '$2==k{n++} END{print n+0}'; }
+grp_is() { [ "$(grp "$1")" = "$2" ]; }
+lcall() { rx cli "channel originate Local/$1@$2 application Wait 120" >/dev/null 2>&1; }  # exten, context: a call that stays up
+refused() { # exten, context: place a call that must be refused
+  rx cli "channel originate Local/$1@$2 application Wait 1" >/dev/null 2>&1
+}
+release() { rx cli 'channel request hangup all' >/dev/null 2>&1; rx sw 'channel request hangup all' >/dev/null 2>&1; sleep 3; }
+release
+wait_for grp_is 1001 0
+
+# a. one user at the limit: 3 up, the 4th refused
+for i in 1 2 3; do lcall 600 out; sleep 0.3; done
+wait_for grp_is 1001 3
+n=$(cnt sw 'from-clients:[0-9]+\] Busy\(')
+refused 600 out
+wait_cnt sw 'from-clients:[0-9]+\] Busy\(' "$n" 30
+check "a. one user: 3 concurrent calls are up, counted under the endpoint the switch authenticated (group 1001 = 3) [$(grp 1001)]" grp_is 1001 3
+check "  ... the 4th is refused Busy() in [from-clients]" bash -c "[ $(cnt sw 'from-clients:[0-9]+\] Busy\(') -eq $((n+1)) ]"
+check "  ... and takes no slot: the group is still 3 [$(grp 1001)]" grp_is 1001 3
+
+# b. identification binds the From user to the account: a call whose From user differs from
+# its digest user is refused at authentication, never reaches the dialplan and is counted
+# under nobody. Two sub-cases with the digest of 1001: From user 1005 (no such account) and
+# From user 1002 (another account), while 1001 is at its limit.
+swnotice() { log sw | grep 'Failed to authenticate' | tail -1 | sed 's/.*Request /Request /; s/ (callid.*//'; }
+spoof() { # exten, context: place a call the mismatched From user must lose
+  local nf nd nl n486
+  nf=$(cnt sw 'Failed to authenticate'); nd=$(cnt sw '@from-clients:'); nl=$(cnt sw 'user-limit endpoint'); n486=$(cnt cli 'SIP/2.0 486')
+  rx cli "channel originate Local/$1@$2 application Wait 1" >/dev/null 2>&1
+  wait_cnt sw 'Failed to authenticate' "$nf" 30
+  SP_FAIL=$(( $(cnt sw 'Failed to authenticate') - nf ))
+  SP_DP=$(( $(cnt sw '@from-clients:') - nd ))
+  SP_LIMIT=$(( $(cnt sw 'user-limit endpoint') - nl ))
+  SP_486=$(( $(cnt cli 'SIP/2.0 486') - n486 ))
+}
+refused_at_auth() { [ "$SP_FAIL" -ge 1 ] && [ "$SP_DP" -eq 0 ] && [ "$SP_LIMIT" -eq 0 ] && [ "$SP_486" -eq 0 ]; }
+spoof 600 out5
+check "b1. digest 1001 with From user 1005 (no such account): refused at authentication [$SP_FAIL auth failures, $SP_DP dialplan runs, $SP_LIMIT user-limit lines, $SP_486 486s at the client]" refused_at_auth
+check "  ... the switch rejected it [$(swnotice)]" bash -c "docker logs $P-sw 2>&1 | grep 'Failed to authenticate' | grep -q '<sip:1005@'"
+check "  ... nothing is counted under any of them (group 1001 = 3, 1002 = 0, 1005 = 0)" bash -c "[ '$(grp 1001)' = 3 ] && [ '$(grp 1002)' = 0 ] && [ '$(grp 1005)' = 0 ]"
+spoof 600 out2s
+check "b2. digest 1001 with From user 1002 (another account): refused at authentication [$SP_FAIL auth failures, $SP_DP dialplan runs, $SP_LIMIT user-limit lines, $SP_486 486s at the client]" refused_at_auth
+check "  ... the switch rejected it [$(swnotice)]" bash -c "docker logs $P-sw 2>&1 | grep 'Failed to authenticate' | grep -q '<sip:1002@'"
+check "  ... nothing is counted under any of them (group 1001 = 3, 1002 = 0, 1005 = 0)" bash -c "[ '$(grp 1001)' = 3 ] && [ '$(grp 1002)' = 0 ] && [ '$(grp 1005)' = 0 ]"
+release
+wait_for grp_is 1001 0
+
+# c. a user-to-user call counts, against the caller
+for i in 1 2 3; do lcall 1002 out; sleep 0.3; done
+wait_for grp_is 1001 3
+n=$(cnt sw 'from-clients:[0-9]+\] Busy\(')
+refused 1002 out
+wait_cnt sw 'from-clients:[0-9]+\] Busy\(' "$n" 30
+check "c. user-to-user: three calls 1001 -> 1002 are up and count against the caller (group 1001 = 3) [$(grp 1001)]" grp_is 1001 3
+check "  ... the callee is not counted (group 1002 = 0) [$(grp 1002)]" grp_is 1002 0
+check "  ... the 4th user-to-user call is refused Busy() before any Dial" bash -c "[ $(cnt sw 'from-clients:[0-9]+\] Busy\(') -eq $((n+1)) ]"
+
+# d. another user is still admitted while 1001 is at its limit
+lcall 600 out2
+wait_for grp_is 1002 1
+check "d. another user (1002) is still admitted, and counted under its own key (group 1002 = 1) [$(grp 1002)]" grp_is 1002 1
+check "  ... while 1001 stays at its limit (group 1001 = 3) [$(grp 1001)]" grp_is 1001 3
+release
+wait_for grp_is 1001 0
+check "the slots were released when the calls hung up (group 1001 = 0, 1002 = 0)" bash -c "[ '$(grp 1001)' = 0 ] && [ '$(grp 1002)' = 0 ]"
 
 # --- 5. two nodes: qualify and drain --------------------------------------
 contact_status() { rx sw 'pjsip show contacts' | grep -E "^ *Contact: +$1/" | awk '{print $NF" "$(NF-1)}'; }
@@ -421,9 +551,9 @@ n=$(cnt cli 'CLIENT SIM got call to 1001'); a_ended=$(cnt fsa 'call ended.*carri
 rx sw 'channel originate PJSIP/1001 application Milliwatt' >/dev/null; sleep 4; rx sw 'channel request hangup all' >/dev/null; sleep 2
 check "drain A: switch -> agent attached to A still rings (client calls are admitted)" bash -c "[ \$(docker logs $P-cli 2>&1 | grep -c 'CLIENT SIM got call to 1001') -gt $n ]"
 check "  ... through node A" bash -c "[ \$(docker logs $P-fsa 2>&1 | grep -c 'call ended.*carrier=false') -gt $a_ended ]"
-c=$(cnt sw 'Executing \[600@from-clients:2\] Echo')
+c=$(cnt sw 'Executing \[600@client-routes:[0-9]+\] Echo')
 rx cli 'channel originate Local/600@out extension s@tone' >/dev/null; sleep 7
-check "drain A: agent -> 600 still admitted through A" bash -c "[ \$(docker logs $P-sw 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -c 'Executing \[600@from-clients:2\] Echo') -gt $c ]"
+check "drain A: agent -> 600 still admitted through A" bash -c "[ $(cnt sw 'Executing \[600@client-routes:[0-9]+\] Echo') -gt $c ]"
 echo "INFO  undrain A: $(adm fsa DELETE /api/drain | tail -1)"
 sleep 12
 echo "INFO  contact status after undrain: carrier-a=$(cstat carrier-a) mobile=$(cstat mobile)"
@@ -507,9 +637,9 @@ check "max_contacts=1 + remove_existing: registering through B replaced the stal
 n=$(cnt cliB 'CLIENT SIM got call to 1001')
 rx sw 'channel originate PJSIP/1001 application Milliwatt' >/dev/null; sleep 4; rx sw 'channel request hangup all' >/dev/null; sleep 1
 check "A down: next switch -> agent call rang the agent through B" bash -c "[ $(cnt cliB 'CLIENT SIM got call to 1001') -gt $n ]"
-c=$(cnt sw 'Executing \[600@from-clients:2\] Echo')
+c=$(cnt sw 'Executing \[600@client-routes:[0-9]+\] Echo')
 rx cliB 'channel originate Local/600@out extension s@tone' >/dev/null; sleep 7
-check "A down: next agent -> 600 call completed through B" bash -c "[ $(cnt sw 'Executing \[600@from-clients:2\] Echo') -gt $c ]"
+check "A down: next agent -> 600 call completed through B" bash -c "[ $(cnt sw 'Executing \[600@client-routes:[0-9]+\] Echo') -gt $c ]"
 check "  ... with RTP both ways through node B" has fsb 'carrier=false stats=.*RTPPacketsRx:[1-9]'
 
 echo; [ $fail = 0 ] && echo "ALL PASS" || echo "SOME CHECKS FAILED"
