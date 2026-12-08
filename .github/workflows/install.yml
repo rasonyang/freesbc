@@ -1,7 +1,8 @@
 # Runs install.sh against the real GitHub releases: after each successful
-# Release run, weekly, and by hand. It uses the checked-out install.sh (not
-# the release asset), so it also covers releases published before install.sh
-# was one. ci.yml tests the script on every PR against a local release.
+# Release run, weekly (Linux only), and by hand. It uses the checked-out
+# install.sh (not the release asset), so it also covers releases published
+# before install.sh was one. ci.yml tests the script on every PR against a
+# local release.
 # The FREESBC_VERIFY=require runs check the latest release's signed
 # SHA256SUMS with a real cosign; pinned old releases keep the default
 # (auto), since releases up to v0.6.1 are unsigned.
@@ -130,7 +131,14 @@ jobs:
 
   macos:
     name: macOS (${{ matrix.name }})
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    # Not on the weekly schedule: macOS is a development platform, not a
+    # production one, and hosted macOS runners have been out of capacity,
+    # leaving scheduled jobs never acquired. Such a job ends cancelled, and a
+    # cancelled job fails the run even under continue-on-error, so the only
+    # way to keep it from failing a scheduled run is not to start it.
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: macos-latest
     timeout-minutes: 10
     strategy:
