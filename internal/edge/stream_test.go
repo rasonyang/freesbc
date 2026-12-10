@@ -165,19 +165,21 @@ func dialRawHandshake(t *testing.T, transport, addr string, handshake bool) *raw
 	return &rawConn{Conn: c, br: bufio.NewReader(c)}
 }
 
-// probeMsg is a complete PUBLISH request with a body of bodyLen bytes. PUBLISH
-// is answered 405 by onNoRoute whatever the source, so an unregistered raw
-// connection gets a response to prove the stream is served (a public OPTIONS
-// from such a source is dropped by admission, issue #188).
+// probeMsg is a complete out-of-dialog REFER request with a body of bodyLen
+// bytes. An out-of-dialog REFER is answered 481 locally by onInDialog
+// whatever the source, with no admission strike and no body limit, so an
+// unregistered raw connection gets a response to prove the stream is served
+// (public OPTIONS and unhandled methods such as PUBLISH from such a source
+// are dropped silently by admission, issues #188 and #406).
 func probeMsg(transport string, n, bodyLen int) string {
 	body := strings.Repeat("x", bodyLen)
-	return fmt.Sprintf("PUBLISH sip:127.0.0.1 SIP/2.0\r\n"+
+	return fmt.Sprintf("REFER sip:127.0.0.1 SIP/2.0\r\n"+
 		"Via: SIP/2.0/%s 127.0.0.1;branch=z9hG4bK-raw%d\r\n"+
 		"Max-Forwards: 70\r\n"+
 		"From: <sip:probe@example.com>;tag=t%d\r\n"+
 		"To: <sip:127.0.0.1>\r\n"+
 		"Call-ID: raw-%d-%d\r\n"+
-		"CSeq: 1 PUBLISH\r\n"+
+		"CSeq: 1 REFER\r\n"+
 		"Content-Length: %d\r\n\r\n%s",
 		strings.ToUpper(transport), n, n, n, time.Now().UnixNano(), bodyLen, body)
 }
@@ -223,15 +225,15 @@ func (c *rawConn) expectClosed(t *testing.T, d time.Duration, what string) {
 	}
 }
 
-// expectServing sends a probe and expects its 405.
+// expectServing sends a probe and expects its 481.
 func (c *rawConn) expectServing(t *testing.T, transport string, n int) {
 	t.Helper()
 	if _, err := io.WriteString(c, probeMsg(transport, n, 0)); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	st, err := c.readStatus(3 * time.Second)
-	if err != nil || !strings.Contains(st, "405") {
-		t.Fatalf("probe: status %q err %v, want 405", st, err)
+	if err != nil || !strings.Contains(st, "481") {
+		t.Fatalf("probe: status %q err %v, want 481", st, err)
 	}
 }
 
@@ -583,7 +585,7 @@ func TestStreamSplitAndCoalescedMessages(t *testing.T) {
 				prev = cut
 				time.Sleep(40 * time.Millisecond)
 			}
-			if st, err := c.readStatus(3 * time.Second); err != nil || !strings.Contains(st, "405") {
+			if st, err := c.readStatus(3 * time.Second); err != nil || !strings.Contains(st, "481") {
 				t.Fatalf("split request: status %q err %v", st, err)
 			}
 
@@ -603,7 +605,7 @@ func TestStreamSplitAndCoalescedMessages(t *testing.T) {
 					_, _ = c.br.Discard(2)
 					continue
 				}
-				if st, err := c.readStatus(3 * time.Second); err != nil || !strings.Contains(st, "405") {
+				if st, err := c.readStatus(3 * time.Second); err != nil || !strings.Contains(st, "481") {
 					t.Fatalf("coalesced request %d: status %q err %v", got, st, err)
 				}
 				got++
@@ -625,7 +627,7 @@ func TestStreamOversizedMessageRefused(t *testing.T) {
 			if _, err := io.WriteString(c, probeMsg(tr, 1, limit-1024)); err != nil {
 				t.Fatal(err)
 			}
-			if st, err := c.readStatus(3 * time.Second); err != nil || !strings.Contains(st, "405") {
+			if st, err := c.readStatus(3 * time.Second); err != nil || !strings.Contains(st, "481") {
 				t.Fatalf("message just under the bound: status %q err %v", st, err)
 			}
 
@@ -875,7 +877,7 @@ func TestStreamConnectionRate(t *testing.T) {
 func TestStreamBannedSource(t *testing.T) {
 	h := startStreamHarness(t, streamOpts{tcp: true})
 	c := dialRaw(t, "tcp", h.publicTCP)
-	msg := strings.Replace(probeMsg("tcp", 1, 0), "CSeq: 1 PUBLISH\r\n", "CSeq: 1 PUBLISH\r\nUser-Agent: friendly-scanner\r\n", 1)
+	msg := strings.Replace(probeMsg("tcp", 1, 0), "CSeq: 1 REFER\r\n", "CSeq: 1 REFER\r\nUser-Agent: friendly-scanner\r\n", 1)
 	if _, err := io.WriteString(c, msg); err != nil {
 		t.Fatal(err)
 	}
@@ -1112,7 +1114,7 @@ func TestStreamSlowLorisTimerRestartsPerMessage(t *testing.T) {
 				t.Fatalf("the stream took %v, too short to prove anything against %v", took, h.srv.streamLim.message)
 			}
 			for i := 0; i < n; i++ {
-				if st, err := c.readStatus(3 * time.Second); err != nil || !strings.Contains(st, "405") {
+				if st, err := c.readStatus(3 * time.Second); err != nil || !strings.Contains(st, "481") {
 					t.Fatalf("response %d of %d: status %q err %v (the connection was closed mid-stream?)", i+1, n, st, err)
 				}
 			}

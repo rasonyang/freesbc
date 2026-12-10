@@ -1516,7 +1516,7 @@ type handler func(*sip.Request, sip.ServerTransaction, inbound)
 func (s *Server) onOptions(req *sip.Request, tx sip.ServerTransaction, in inbound) {
 	outOfDialog := fsip.ToTag(req) == ""
 	draining := outOfDialog && s.drain.on()
-	if !in.private() && !s.admitPublicOptions(req, in.src) {
+	if !in.private() && !s.admitPublicLocal(req, in.src, dropOptions) {
 		return
 	}
 	if in.private() && outOfDialog {
@@ -1553,23 +1553,6 @@ func (s *Server) onOptions(req *sip.Request, tx sip.ServerTransaction, in inboun
 	s.respond(req, tx, res)
 }
 
-// admitPublicOptions reports whether a public OPTIONS may be answered. An
-// OPTIONS naming a live dialog (Call-ID plus both tags) always may; any
-// other needs a live registration or carrier source. A refusal is counted
-// and struck by dropSilently and the handler sends nothing.
-func (s *Server) admitPublicOptions(req *sip.Request, src netip.AddrPort) bool {
-	if fsip.ToTag(req) != "" {
-		if _, _, found := s.dialogs.lookup(fsip.CallID(req), fsip.FromTag(req), fsip.ToTag(req)); found {
-			return true
-		}
-	}
-	if kind, _ := s.admitPublicInvite(req, src); kind != srcDrop {
-		return true
-	}
-	s.dropSilently(dropOptions, req, src)
-	return false
-}
-
 // rejectOptionsDraining answers an OPTIONS 503 + Retry-After while draining.
 func (s *Server) rejectOptionsDraining(req *sip.Request, tx sip.ServerTransaction) {
 	res := sip.NewResponseFromRequest(req, 503, "Service Unavailable", nil)
@@ -1580,10 +1563,17 @@ func (s *Server) rejectOptionsDraining(req *sip.Request, tx sip.ServerTransactio
 // allowedMethods is what FreeSBC advertises it will proxy.
 var allowedMethods = []string{"INVITE", "ACK", "CANCEL", "BYE", "PRACK", "UPDATE", "OPTIONS", "INFO", "NOTIFY", "SUBSCRIBE", "REFER", "MESSAGE", "REGISTER"}
 
-// onNoRoute answers any method the proxy does not handle. A 405 naming the
-// methods it does handle is the honest answer; silence would leave a
-// client retransmitting.
-func (s *Server) onNoRoute(req *sip.Request, tx sip.ServerTransaction, _ inbound) {
+// onNoRoute answers any method the proxy does not handle. A public request
+// is answered 405 + Allow only when admitted (issue #406): its source is a
+// live registration or a carrier source, or it carries a To tag naming a
+// live dialog (admitPublicLocal). Any other public source is dropped
+// silently (method_not_admitted, a strike like any non-enumeration drop),
+// so a scanner learns neither liveness nor the method list. Requests on the
+// private socket keep the 405.
+func (s *Server) onNoRoute(req *sip.Request, tx sip.ServerTransaction, in inbound) {
+	if !in.private() && !s.admitPublicLocal(req, in.src, dropMethodNotAdmitted) {
+		return
+	}
 	s.respond(req, tx, methodNotAllowed(req))
 }
 
