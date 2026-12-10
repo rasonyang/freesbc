@@ -35,7 +35,7 @@ type CarrierRegistration struct {
 type Ban struct {
 	Source string // IP, or IP:port for a UDP socket ban
 	Kind   string // "ip", "udp_ip" or "udp_socket"
-	Reason string // "scanner", "register", "admission" or "malformed"
+	Reason string // "scanner", "register", "admission", "malformed" or "connection"
 	Since  time.Time
 	Until  time.Time
 }
@@ -44,7 +44,7 @@ type Ban struct {
 type Offender struct {
 	Source string // IPv4 address, or IPv6 /64 prefix
 	// Reason is "register", "register_aor", "admission", "admission_udp",
-	// "malformed" or "malformed_udp".
+	// "malformed", "malformed_udp" or "connection".
 	Reason  string
 	Strikes int       // the short stage's count
 	Since   time.Time // the short window opened (zero when closed)

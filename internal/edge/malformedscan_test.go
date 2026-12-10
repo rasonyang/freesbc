@@ -302,7 +302,7 @@ func TestMalformedInDropSummary(t *testing.T) {
 	}
 	waitOffenderStrikes(t, h, shield.StrikeMalformedUDP, 3)
 	msg, ok := h.srv.dropSummary.take(time.Minute)
-	want := "admission drops: 3 in 1m0s (0 admission, 3 malformed) from 1 sources, top=127.0.0.1 (0 admission, 3 malformed)"
+	want := "admission drops: 3 in 1m0s (0 admission, 3 malformed, 0 connection) from 1 sources, top=127.0.0.1 (0 admission, 3 malformed, 0 connection)"
 	if !ok || msg != want {
 		t.Fatalf("summary = %q, %v; want %q", msg, ok, want)
 	}

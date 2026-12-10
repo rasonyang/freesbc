@@ -959,8 +959,9 @@ sipgo's Debug `non-websocket header:` records, which carry request header
 names and values (enabled by `sip.SIPDebug`, which the HEP mirror sets), are
 dropped. `TestSipgoUpgradeFailureLogContract` and
 `TestSipgoUpgradeCloseFailureLogContract` fail if a message, level or
-attribute name changes. The failure is not a strike: the record carries no
-source address.
+attribute name changes. The record is never a strike, because it carries no
+source address; the edge strikes such a request itself before sipgo reads
+it (`upgradeRefused`, §7.1a).
 
 Six other sipgo Error records are reachable by an unauthenticated remote peer
 on public listeners, and three of them embed request or response text
@@ -1078,7 +1079,23 @@ own listener (`streamListener`) and bounds every stream transport the same way.
   meets the same budget as a flood of requests). It then completes the TLS
   handshake (tls, wss) and, for ws/wss, receives the whole HTTP upgrade
   request, each within `streamHandshakeTimeout` (10 s); a failure is
-  `closed{handshake}`.
+  `closed{handshake}` (an upgrade request with no end within
+  `streamUpgradeMax`, 8 KiB, is `closed{malformed}`).
+- **Connection strikes (`connstrike.go`, issue #404).** A connection that fails
+  before it can carry SIP is a strike against its source in
+  `shield.admission_ban` (`Server.connectionStrike`, §14.1): a TLS handshake
+  that fails after the peer sent a byte (`sawBytesConn` tells it from a
+  connection that sent nothing), a ws/wss upgrade request that ends early,
+  stalls or outgrows `streamUpgradeMax` (`readUpgrade`), and a complete one
+  that sipgo will refuse. That last verdict is sipgo's own: `upgradeRefused`
+  runs the upgrader sipgo's `TransportWS.Serve` runs (gobwas/ws, whose options
+  there never refuse) on the buffered request with its answer discarded, and
+  the connection is then handed to sipgo unchanged, so sipgo still answers
+  the HTTP error, closes, and counts `freesbc_sip_upgrade_failures_total` as
+  before. A connection on which the peer sent nothing (a TCP health check, a
+  port scan, a TLS client that closes after its handshake) never strikes, nor
+  do `slow` and `oversize` closes of an established connection. sipgo's
+  `Fail to upgrade` record carries no source, so it never strikes.
 - **Same-host proxy (`forwarded.go`).** A ws/wss connection whose source is a
   local address (loopback or an interface address, `localAddrSet`, snapshotted
   in `New`) is a reverse proxy on the same host, and `prepare` defers its
@@ -1100,7 +1117,12 @@ own listener (`streamListener`) and bounds every stream transport the same way.
   dialog routes, `requireFlow`, the subscription cap, the HEP mirror) stays on
   the real socket, and so does the shield's per-socket floor
   (`Shield.AllowRateFor`) and every carrier test. A non-local source's header is
-  ignored. `withLocalAddrs` is the test seam for what counts as local.
+  ignored. `withLocalAddrs` is the test seam for what counts as local. A
+  connection strike (above) on such a connection runs after `bindClient` for
+  a refused upgrade, so it strikes the forwarded client
+  (`streamConn.clientAddr`); a local connection that named no client (no
+  usable header, a failed TLS handshake, an incomplete upgrade request, whose
+  header is not trusted) strikes no one.
 - **Carrier connections.** A connection FreeSBC dials to a tcp/tls carrier and
   one accepted from a carrier source (a resolved carrier address or
   `edge.carrier_sources`) is counted against `streamMaxCarrierConns` (1024),
@@ -4152,8 +4174,8 @@ Host and Origin checks (§14, Admin) before any auth work, on every route but
 | `/api/tls` | GET (else 405 + `Allow: GET`) | Basic | `{"loaded": false}` when no listener loaded the top-level `tls` pair; else `{"loaded": true, "subject" (CN), "sans", "issuer", "not_before", "not_after" (RFC 3339 UTC), "key_type", "key_size", "key_curve", "fingerprint_sha256", "cert_file", "key_file", "loaded_at", "listeners" (`tls`/`wss` from the edge, `admin`), "days_to_expiry" (whole days, truncated toward zero, negative once expired, 0 within a day), "expired", "expiring_soon" (under 30 days, not expired), "disk_differs", "disk_error"}` (`handleTLS`, `tlscert.go`). The leaf is `Certificate[0]`, kept at load by `edge.noteTLSLeaf` (`Server.TLSCert`, wired as `Deps.TLSCert`) and by `Run` for remote admin HTTPS; the edge's wins, as both read the same pair. `disk_differs` re-reads the first certificate of the cert file on each request, so it is always current; the health conditions and the gauge use a separate cache refreshed every 10 minutes (`tlsDiskInterval`). Never the key or PEM |
 | `/api/registrations` | GET (else 405 + `Allow: GET`) | Basic | `?user=&limit=&offset=` (`Server.handleRegistrations`, `state.go`): `{"items":[{"aor","user","transport","source" (IP:port),"expires_in" (seconds)}],"total","limit","offset"}`. `user` is a case-insensitive substring of the user part (at most 256 bytes); `limit` defaults to 100 and is clamped to 1000; a `limit` below 1 or non-numeric, a negative or non-numeric `offset` or an over-long `user` is 400. `total` counts the matches. Sorted by AoR, source, transport. Read from `Location.Registrations` (`location.go`) under its read lock. No Contact, token or Call-ID |
 | `/api/carrier-registrations` | GET (else 405) | Basic | array of `{"carrier","user","token","node","expires_in"}`; always an array. The switch's live registrations at carriers (`carrierRegTable.snapshot`, `carrierreg.go`); `token` is the opaque `fsbc` value in the carrier Contact, `node` the registering switch node |
-| `/api/shield/bans` | GET (else 405) | Basic | `?limit=&offset=` (`Server.handleBans`, `state.go`): `{"items":[{"source" (IPv4 address, IPv6 /64 prefix, or IP:port for `udp_socket`),"kind" ("ip", "udp_ip" or "udp_socket"),"reason","since" (RFC 3339),"remaining" (seconds)}],"total","limit","offset","ban_adds_rejected"}`. All three ban tables merged, newest first (`Shield.Bans`, `shield.go`); limit and offset as for registrations. `reason` is `scanner`, `register`, `admission` or `malformed`; `udp_ip` is an IPv4 address or IPv6 /64 banned on UDP only (rate limiting and enumeration only drop). `ban_adds_rejected` is the cumulative additions refused at the 65536 cap |
-| `/api/shield/offenders` | GET (else 405) | Basic | `?limit=` (`handleOffenders`, `state.go`): `{"items":[{"source" (IPv4 address or IPv6 /64),"reason" ("register", "admission", "admission_udp", "malformed", "malformed_udp" or "register_aor", whose "source" is then the AoR),"strikes","remaining" (seconds of the short stage's window, or of the lock for a locked AoR),"long_strikes","long_remaining" (the long stage), and "since" and "long_since" (RFC 3339, when that window opened; omitted while it is closed)}],"total","limit"}`, most short strikes first, then long (`Shield.Offenders`, `offenders.go`); a row stays listed while either window is open (an AoR: or locked); limit default 100, at most 1000 |
+| `/api/shield/bans` | GET (else 405) | Basic | `?limit=&offset=` (`Server.handleBans`, `state.go`): `{"items":[{"source" (IPv4 address, IPv6 /64 prefix, or IP:port for `udp_socket`),"kind" ("ip", "udp_ip" or "udp_socket"),"reason","since" (RFC 3339),"remaining" (seconds)}],"total","limit","offset","ban_adds_rejected"}`. All three ban tables merged, newest first (`Shield.Bans`, `shield.go`); limit and offset as for registrations. `reason` is `scanner`, `register`, `admission`, `malformed` or `connection`; `udp_ip` is an IPv4 address or IPv6 /64 banned on UDP only (rate limiting and enumeration only drop). `ban_adds_rejected` is the cumulative additions refused at the 65536 cap |
+| `/api/shield/offenders` | GET (else 405) | Basic | `?limit=` (`handleOffenders`, `state.go`): `{"items":[{"source" (IPv4 address or IPv6 /64),"reason" ("register", "admission", "admission_udp", "malformed", "malformed_udp", "connection" or "register_aor", whose "source" is then the AoR),"strikes","remaining" (seconds of the short stage's window, or of the lock for a locked AoR),"long_strikes","long_remaining" (the long stage), and "since" and "long_since" (RFC 3339, when that window opened; omitted while it is closed)}],"total","limit"}`, most short strikes first, then long (`Shield.Offenders`, `offenders.go`); a row stays listed while either window is open (an AoR: or locked); limit default 100, at most 1000 |
 | `/api/switch-nodes` | GET (else 405) | Basic | array of `{"address","state" ("healthy" or "cooling_down"),"cooldown_remaining" (seconds),"last_failure" (RFC 3339 or null)}`; always an array, one per `edge.switch` entry, sorted by address (`cooldownTable.snapshot`, `cooldown.go`) |
 | `/api/carriers` | GET (else 405) | Basic | array of `{"name","host","transport","mode" ("literal", "srv", "a" or "" until resolved),"addresses":[{"address","in_use"}],"resolved_at","expires_at" (RFC 3339 or null),"cache_age_seconds" (or null),"failing","last_error"}`; always an array, sorted by name (`carrierDirectory.snapshotInfo`, `carrierdns.go`). `in_use` marks the first address, the one the edge sends to. While `failing`, `expires_at` is the next retry and the addresses are the last good set |
 | `/api/drain` | GET, POST, DELETE (else 405 + `Allow: GET, POST, DELETE`) | Basic | `{"draining": bool, "since": RFC 3339 or null, "active_calls": int}` (`Server.handleDrain`, `api.go`). POST enters drain mode, DELETE leaves it; both are idempotent (a repeated POST keeps the original `since`) and answer with the same body as GET. POST and DELETE need the Origin check below. 404 when `Deps.DrainState` or `Deps.SetDraining` is nil. Each actual change is logged at Info with the remote address and `active_calls`; each actual change is also recorded as `drain_on` / `drain_off` (§13.5) |
@@ -4518,11 +4540,13 @@ source and any IP holding a registration binding on any port (`Location.HasIP`, 
 a per-IP binding count) are never struck, and a 2xx
 REGISTER carrying a matching credential clears the source's admission strikes. A WARN once a minute
 (`dropSummary`, `admission.go`, `admissionSummaryEvery`) summarises the
-drops of that minute: admission drops and the malformed public reads that
-`malformedStrike` struck, kept apart by kind (total with its two parts,
-number of sources, the top source by combined count with its two parts). A
-read the read filter dropped before the scan (banned, rate-limited) and an
-exempt source (carrier, registered IP) are in neither count. The tally holds
+drops of that minute: admission drops, the malformed public reads that
+`malformedStrike` struck and the failed connection setups that
+`connectionStrike` struck, kept apart by kind (total with its three parts,
+number of sources, the top source by combined count with its three parts). A
+read the read filter dropped before the scan (banned, rate-limited), a
+connection refused at accept, and an exempt source (carrier, registered IP,
+a local source that named no client) are in no count. The tally holds
 at most `maxSummarySources` (1024) sources, the rest only count in the totals
 (a `+` after the source count marks that), and an interval with nothing to
 report logs nothing. A public NOTIFY, REFER or MESSAGE that names no dialog or
@@ -4530,6 +4554,31 @@ subscription is answered 481 and never reaches the switch, so a made-up
 To-tag cannot carry it past admission (in `Server.onInDialog`, `indialog.go`). Subscription
 records are bounded per registration and in all (§15.1) and a SUBSCRIBE over
 either bound gets 503, which is not a drop.
+
+**Connection strikes** (`Server.connectionStrike`, `connstrike.go`, issue
+#404). A public tls, ws or wss connection that fails before it can carry SIP
+never reaches admission, so it is struck where the edge holds its source
+(§7.1a): a TLS handshake that fails after the peer sent a byte
+(`streamListener.prepare`), a ws/wss upgrade request that ends early, stalls
+or outgrows `streamUpgradeMax` (`readUpgrade`), and a complete one that sipgo
+will refuse (`upgradeRefused`, sipgo's own verdict on the buffered request).
+The strike shares `shield.admission_ban` and its long stage with admission
+drops and malformed reads (`shield.StrikeConnection`, offender reason
+`connection`, ban reason `connection` when it makes the last strike); a stream
+source completed a TCP handshake, so the ban covers every transport (kind
+`ip`). Exempt: a connection on which the peer sent nothing (a TCP health check,
+a port scan, a TLS client that closes after its handshake), a carrier source,
+an IP holding a registration binding, and a local source (`localAddrSet`) that
+named no client, so a same-host proxy is never struck. A ws/wss connection
+whose upgrade request named a client in `X-Forwarded-For` strikes that client
+(`streamListener.bindClient` runs first); the header of an incomplete request
+is not trusted, so a local connection whose request never completed, or whose
+TLS handshake failed, strikes no one. A client that fails the handshake
+because it does not trust the certificate strikes like any other (an expired
+or wrong certificate makes every retrying TLS client strike its IP until the
+restart that loads a new one, which also clears the in-memory bans;
+`docs/edge.md`, Known limitations). `slow` and `oversize` closes of an
+established connection do not strike.
 
 **Call-path credential check** (`credentialMismatch`, `credentialcheck.go`).
 A binding exists only after a 2xx to a REGISTER proved by a digest username
@@ -4668,7 +4717,7 @@ are `register` (`shield.register_ban`, default `10/10m`, hot, long stage
 REGISTER credential attempt (§7.4), also counted per AoR
 (`shield.register_ban_aor` and `shield.register_ban_aor_long`, `Shield.StrikeAOR`; a lock, not a ban, §7.4);
 and `admission` (`shield.admission_ban`,
-default `50/5m`, hot, long stage `shield.admission_ban_long`, default `30/1h`; malformed reads share its budget): a public request dropped by edge admission (§7.5), a dialog-less BYE or INFO included.
+default `50/5m`, hot, long stage `shield.admission_ban_long`, default `30/1h`; malformed reads and failed connection setups share its budget): a public request dropped by edge admission (§7.5), a dialog-less BYE or INFO included.
 `Shield.StrikeOn(src, reason, transport)` scopes the ban by transport: a
 strike from UDP is counted under the offender reason `admission_udp` and
 bans the IP in a separate table (`udpBans`, kind `udp_ip`) that only
@@ -4957,7 +5006,7 @@ code constant.
 | `ack2xxDrainWait` (`edge.go`) | 8 s | how long `drainAcks` reads an INVITE server transaction's ACKs after a 2xx final (§7.8); a non-2xx keeps it to the transaction's end |
 | `udpSIPReadBuffer` (`sockbuf.go`) / `udpSIPWriteBuffer` (`sockbuf.go`) | 8 MiB / 1 MiB | requested kernel receive and send buffer of each UDP SIP socket (§4.3); capped by the host's sysctl |
 | `udpServingTimeout` (`edge.go`) | 5 s | startup: every UDP listener pooled by sipgo before `ready` closes (§4) |
-| `streamHandshakeTimeout` | 10 s (`stream.go`) | a new tls/wss connection's TLS handshake, a ws/wss connection's HTTP upgrade request (§7.1a), and the dial plus handshake of a connection FreeSBC opens to a tcp/tls carrier (§6.10) |
+| `streamHandshakeTimeout` | 10 s (`stream.go`) | a new tls/wss connection's TLS handshake, a ws/wss connection's HTTP upgrade request (§7.1a; on a public listener a timeout after the peer's first byte is a connection strike, §14.1), and the dial plus handshake of a connection FreeSBC opens to a tcp/tls carrier (§6.10) |
 | `streamIdleTimeout` | 60 s | a stream connection silent this long and in no use (no binding, dialog or carrier source) is closed; an in-use one is re-armed |
 | `streamMessageTimeout` | 15 s from the message's first byte | one SIP message or WebSocket frame must arrive complete (slow-loris guard) |
 | `streamWriteTimeout` | 10 s | one write to a stream client |

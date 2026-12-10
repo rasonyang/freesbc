@@ -22,7 +22,7 @@ func TestDropSummary(t *testing.T) {
 	d.addAdmission(b)
 	d.addAdmission(netip.MustParseAddr("::ffff:198.51.100.4")) // mapped form is the same source
 	msg, ok := d.take(time.Minute)
-	want := "admission drops: 7 in 1m0s (7 admission, 0 malformed) from 2 sources, top=51.15.26.108 (5 admission, 0 malformed)"
+	want := "admission drops: 7 in 1m0s (7 admission, 0 malformed, 0 connection) from 2 sources, top=51.15.26.108 (5 admission, 0 malformed, 0 connection)"
 	if !ok || msg != want {
 		t.Fatalf("summary = %q, %v; want %q", msg, ok, want)
 	}
@@ -44,13 +44,25 @@ func TestDropSummaryKinds(t *testing.T) {
 	}
 	d.addMalformed(b)
 	msg, ok := d.take(time.Minute)
-	want := "admission drops: 8 in 1m0s (3 admission, 5 malformed) from 2 sources, top=51.15.26.108 (3 admission, 4 malformed)"
+	want := "admission drops: 8 in 1m0s (3 admission, 5 malformed, 0 connection) from 2 sources, top=51.15.26.108 (3 admission, 4 malformed, 0 connection)"
 	if !ok || msg != want {
 		t.Fatalf("summary = %q, %v; want %q", msg, ok, want)
 	}
 	d.addMalformed(b)
 	msg, ok = d.take(time.Minute)
-	want = "admission drops: 1 in 1m0s (0 admission, 1 malformed) from 1 sources, top=198.51.100.4 (0 admission, 1 malformed)"
+	want = "admission drops: 1 in 1m0s (0 admission, 1 malformed, 0 connection) from 1 sources, top=198.51.100.4 (0 admission, 1 malformed, 0 connection)"
+	if !ok || msg != want {
+		t.Fatalf("summary = %q, %v; want %q", msg, ok, want)
+	}
+	// Struck connections (issue #404) are a third kind, and the top source is
+	// chosen by the combined count.
+	d.addAdmission(a)
+	d.addConnection(a)
+	for i := 0; i < 3; i++ {
+		d.addConnection(b)
+	}
+	msg, ok = d.take(time.Minute)
+	want = "admission drops: 5 in 1m0s (1 admission, 0 malformed, 4 connection) from 2 sources, top=198.51.100.4 (0 admission, 0 malformed, 3 connection)"
 	if !ok || msg != want {
 		t.Fatalf("summary = %q, %v; want %q", msg, ok, want)
 	}

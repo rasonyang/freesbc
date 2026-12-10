@@ -91,7 +91,7 @@ func TestUnhandledMethodUnregisteredSourceDropped(t *testing.T) {
 		t.Errorf("offenders = %+v (total %d), want 1 admission_udp strike for 127.0.0.1", top, total)
 	}
 	msg, ok := h.srv.dropSummary.take(time.Minute)
-	want := "admission drops: 1 in 1m0s (1 admission, 0 malformed) from 1 sources, top=127.0.0.1 (1 admission, 0 malformed)"
+	want := "admission drops: 1 in 1m0s (1 admission, 0 malformed, 0 connection) from 1 sources, top=127.0.0.1 (1 admission, 0 malformed, 0 connection)"
 	if !ok || msg != want {
 		t.Errorf("dropSummary = %q, %v; want %q", msg, ok, want)
 	}

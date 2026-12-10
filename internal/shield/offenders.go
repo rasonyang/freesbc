@@ -32,6 +32,13 @@ const (
 	// StrikeMalformedUDP is the offender-table reason of malformed strikes
 	// from UDP.
 	StrikeMalformedUDP = StrikeMalformed + "_udp"
+	// StrikeConnection is a public tls, ws or wss connection that failed
+	// before it could carry SIP: a failed TLS handshake, or a WebSocket
+	// upgrade request that was incomplete or that sipgo refuses (issue
+	// #404). It shares shield.admission_ban with StrikeAdmission like
+	// StrikeMalformed, and has no UDP scope: it is only ever reported from a
+	// stream transport.
+	StrikeConnection = BanReasonConnection
 )
 
 // offenderCap bounds the offender table. A flood of distinct sources only
@@ -300,7 +307,7 @@ func (s *Shield) strike(src netip.Addr, reason string, udp bool) bool {
 	// entry is keyed by the budget's reason and the strike is also tallied
 	// under its own reason, which is what the offender view lists.
 	budget := reason
-	if reason == StrikeMalformed {
+	if reason == StrikeMalformed || reason == StrikeConnection {
 		budget = StrikeAdmission
 	}
 	table, key, part := s.bans, offenderKey{bucketKey(src), budget}, ""
@@ -333,7 +340,7 @@ func (s *Shield) strike(src netip.Addr, reason string, udp bool) bool {
 // ClearStrikes forgets src's strikes of reason: the plane saw src succeed
 // (a 2xx registration), so its earlier failures were not an attack.
 // Clearing StrikeAdmission clears the whole admission_ban budget, malformed
-// strikes included, in both scopes.
+// and connection strikes included, in both scopes.
 func (s *Shield) ClearStrikes(src netip.Addr, reason string) {
 	s.offenders.clear(offenderKey{bucketKey(src), reason})
 	if reason == StrikeAdmission {
@@ -357,7 +364,7 @@ func (s *Shield) strikeLimits(cfg *config.Config, reason string) (short, long co
 	switch reason {
 	case StrikeRegister:
 		shortStr, longStr = cfg.Shield.RegisterBan, cfg.Shield.RegisterBanLong
-	case StrikeAdmission, StrikeMalformed:
+	case StrikeAdmission, StrikeMalformed, StrikeConnection:
 		shortStr, longStr = cfg.Shield.AdmissionBan, cfg.Shield.AdmissionBanLong
 		reason = StrikeAdmission
 	case StrikeRegisterAOR:
@@ -395,8 +402,9 @@ type OffenderInfo struct {
 	Source string
 	// Reason is the strike reason (StrikeRegister, StrikeAdmission,
 	// StrikeAdmissionUDP, StrikeMalformed, StrikeMalformedUDP,
-	// StrikeRegisterAOR). Strikes is that reason's own count, though reasons
-	// sharing a budget (admission and malformed) are banned on their sum.
+	// StrikeConnection, StrikeRegisterAOR). Strikes is that reason's own
+	// count, though reasons sharing a budget (admission, malformed and
+	// connection) are banned on their sum.
 	Reason string
 	// Strikes is the count in the short stage's current window, which
 	// opened at Since and closes at Until (for an AoR, Until is the lock
