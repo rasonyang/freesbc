@@ -60,6 +60,7 @@ type collector struct {
 	proxySessions    *prometheus.Desc
 	proxyDraining    *prometheus.Desc
 	proxyAdmission   *prometheus.Desc
+	proxyStructDrop  *prometheus.Desc
 	proxyCallsEnded  *prometheus.Desc
 	proxyAckMissed   *prometheus.Desc
 	proxyRejects     *prometheus.Desc
@@ -142,6 +143,7 @@ func newCollector(deps Deps, audit *auditLog, health *healthTracker, tlsRec func
 		proxyUpgradeFail: prometheus.NewDesc("freesbc_sip_upgrade_failures_total", "WebSocket connections closed because the request was not a valid upgrade, by transport (WS, WSS); the request is never logged.", []string{"transport"}, nil),
 		proxyPeerErr:     prometheus.NewDesc("freesbc_sip_peer_errors_total", "SIP transport and transaction errors triggered by a remote peer and rewritten by sipgoHandler, by kind (stream_read, keepalive_pong, request_tx, stateless_400, response_tx); request text is never logged.", []string{"kind"}, nil),
 		proxyAdmission:   prometheus.NewDesc("freesbc_edge_admission_drops_total", "Public requests the edge proxy dropped silently by admission, by reason.", []string{"reason"}, nil),
+		proxyStructDrop:  prometheus.NewDesc("freesbc_edge_structure_drops_total", "Public requests and responses the edge proxy dropped silently for exceeding a structural cap, by limit (via, route, record_route, header_line, headers).", []string{"limit"}, nil),
 		proxyCallsEnded:  prometheus.NewDesc("freesbc_edge_calls_ended_total", "Confirmed calls that ended, by reason.", []string{"reason"}, nil),
 		proxyAckMissed:   prometheus.NewDesc("freesbc_edge_ack_missed_total", "2xx ACKs that never arrived, by the plane that owed them.", []string{"plane"}, nil),
 		proxyStreams:     prometheus.NewDesc("freesbc_edge_stream_connections", "Open public stream connections (tcp, tls, ws, wss), by transport.", []string{"transport"}, nil),
@@ -184,7 +186,7 @@ func (c *collector) Describe(ch chan<- *prometheus.Desc) {
 		c.proxyRegTotal, c.proxyRegFailure, c.proxyRegAuth, c.proxyRegUnans, c.proxyRegBrk, c.proxyReqIn, c.proxyResOut,
 		c.proxyRTPPktRx, c.proxyRTPPktTx, c.proxyRTPRejected, c.proxyRTPByteRx, c.proxyRTPByteTx,
 		c.proxyPortFail, c.proxyICEFail, c.proxyDTLSFail, c.proxyPanics,
-		c.proxyAdmission, c.proxyCallsEnded, c.proxyAckMissed, c.proxyRejects, c.proxyInviteFail, c.proxyBindRej, c.proxyCredMism, c.proxyParseFail, c.proxyUpgradeFail, c.proxyPeerErr, c.proxyStreams, c.proxyStreamRef, c.proxyStreamCls, c.proxyCarrierReq, c.proxyCarrierReg,
+		c.proxyAdmission, c.proxyStructDrop, c.proxyCallsEnded, c.proxyAckMissed, c.proxyRejects, c.proxyInviteFail, c.proxyBindRej, c.proxyCredMism, c.proxyParseFail, c.proxyUpgradeFail, c.proxyPeerErr, c.proxyStreams, c.proxyStreamRef, c.proxyStreamCls, c.proxyCarrierReq, c.proxyCarrierReg,
 	} {
 		ch <- d
 	}
@@ -309,6 +311,9 @@ func (c *collector) Collect(ch chan<- prometheus.Metric) {
 	}
 	for reason, v := range p.AdmissionDrops {
 		counter(c.proxyAdmission, float64(v), reason)
+	}
+	for limit, v := range p.StructureDrops {
+		counter(c.proxyStructDrop, float64(v), limit)
 	}
 	for reason, v := range p.CallsEnded {
 		counter(c.proxyCallsEnded, float64(v), reason)

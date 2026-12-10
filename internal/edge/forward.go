@@ -266,7 +266,8 @@ func (s *Server) logUnroutable(res *sip.Response, branch string) {
 }
 
 // errResponseDropped reports a response that cannot be routed back: its
-// top Via is not ours, or popping ours left none. Every relay loop treats
+// top Via is not ours, or popping ours left none, or it is a public party's
+// response over a structural cap (structcap.go). Every relay loop treats
 // it the same way — keep pumping — which is why it is a sentinel rather
 // than each loop's own bool.
 var errResponseDropped = errors.New("proxy: response cannot be routed back")
@@ -297,6 +298,9 @@ var errResponseDropped = errors.New("proxy: response cannot be routed back")
 func (s *Server) relayResponseHide(orig, fwd *sip.Request, tx sip.ServerTransaction, res *sip.Response,
 	mode respHide, adapt func(out *sip.Response) error) error {
 
+	if mode == respToSwitch && s.responseOverCap(res) {
+		return errResponseDropped
+	}
 	out := res.Clone()
 	branch := topBranch(fwd)
 	if !s.popOwnVia(out, mode == respToSwitch, branch) {

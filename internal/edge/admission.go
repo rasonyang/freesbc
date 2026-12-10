@@ -272,7 +272,8 @@ func (s *Server) admissionStrike(src netip.AddrPort, transport string) {
 // a chunk of a byte stream is not a message. Each read it strikes is also
 // counted, by kind, in the once-a-minute drop summary (dropSummary). The
 // read is already past the ban check and the rate token, so the cost is one
-// shield call.
+// shield call. A parsed public message over a structural cap, on any
+// transport, takes the same strike (structDropped, structcap.go).
 func (s *Server) malformedStrike(info sip.TransportReadProps) {
 	sh := s.currentShield()
 	if sh == nil {

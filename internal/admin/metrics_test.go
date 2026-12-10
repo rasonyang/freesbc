@@ -114,6 +114,28 @@ func TestMetricsCallEndAndRejectCounters(t *testing.T) {
 	}
 }
 
+// freesbc_edge_structure_drops_total renders one series per limit, zeros
+// included.
+func TestMetricsStructureDrops(t *testing.T) {
+	deps := emptyDeps()
+	deps.Proxy = func() ProxyStats {
+		return ProxyStats{StructureDrops: map[string]uint64{"via": 2, "route": 0, "record_route": 0,
+			"header_line": 3, "headers": 5}}
+	}
+	body := string(authGET(t, newTestServer(t, deps), "/metrics"))
+	for _, want := range []string{
+		`freesbc_edge_structure_drops_total{limit="via"} 2`,
+		`freesbc_edge_structure_drops_total{limit="route"} 0`,
+		`freesbc_edge_structure_drops_total{limit="record_route"} 0`,
+		`freesbc_edge_structure_drops_total{limit="header_line"} 3`,
+		`freesbc_edge_structure_drops_total{limit="headers"} 5`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics missing %q\n---\n%s", want, body)
+		}
+	}
+}
+
 // freesbc_edge_ack_missed_total exports both planes, including from zero.
 func TestMetricsAckMissedCounters(t *testing.T) {
 	deps := emptyDeps()

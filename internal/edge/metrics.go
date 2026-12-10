@@ -9,6 +9,7 @@ import (
 	"github.com/emiago/sipgo/sip"
 
 	"github.com/freesbc/freesbc/internal/media"
+	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
 // Metrics are the edge proxy's counters and gauges.
@@ -65,6 +66,10 @@ type Metrics struct {
 	// admissionDrops counts public requests dropped silently by the
 	// admission policy, one counter per (fixed) reason (admission.go).
 	admissionDrops [numDropReasons]atomic.Uint64
+
+	// structureDrops counts public messages dropped over a structural cap,
+	// indexed by fsip.Limit (structcap.go); LimitNone is never counted.
+	structureDrops [fsip.NumLimits]atomic.Uint64
 
 	// callsEnded counts confirmed calls by the reason they ended
 	// (dialog.go), one counter per (fixed) reason.
@@ -297,6 +302,13 @@ func (m *Metrics) PeerError(kind string) {
 	}
 }
 
+// StructureDropped counts one public message dropped over a structural cap.
+func (m *Metrics) StructureDropped(l fsip.Limit) {
+	if l > fsip.LimitNone && l < fsip.NumLimits {
+		m.structureDrops[l].Add(1)
+	}
+}
+
 // SetSessions publishes the dialog table's session count.
 func (m *Metrics) SetSessions(n int) { m.sessions.Store(int64(n)) }
 
@@ -451,6 +463,11 @@ type Snapshot struct {
 	// reason is present, zero or not.
 	AdmissionDrops map[string]uint64
 
+	// StructureDrops is keyed by structural cap (fsip.Limit's String: via,
+	// route, record_route, header_line, headers); every cap is present, zero
+	// or not.
+	StructureDrops map[string]uint64
+
 	// CallsEnded is keyed by end reason (endReasonLabels), InviteRejects by
 	// reject reason (inviteRejectLabels); every reason is present, zero or
 	// not.
@@ -516,6 +533,7 @@ func (m *Metrics) Snapshot() Snapshot {
 		WebRTCICEFailures:           m.iceFailures.Load(),
 		WebRTCDTLSFailures:          m.dtlsFailures.Load(),
 		AdmissionDrops:              map[string]uint64{},
+		StructureDrops:              map[string]uint64{},
 		CallsEnded:                  map[string]uint64{},
 		InviteRejects:               map[string]uint64{},
 		InviteFailures:              map[string]uint64{},
@@ -562,6 +580,9 @@ func (m *Metrics) Snapshot() Snapshot {
 	}
 	for r := range m.admissionDrops {
 		s.AdmissionDrops[dropReasonLabels[r]] = m.admissionDrops[r].Load()
+	}
+	for l := fsip.LimitNone + 1; l < fsip.NumLimits; l++ {
+		s.StructureDrops[l.String()] = m.structureDrops[l].Load()
 	}
 	for r := range m.callsEnded {
 		s.CallsEnded[endReasonLabels[r]] = m.callsEnded[r].Load()

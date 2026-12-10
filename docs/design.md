@@ -891,7 +891,9 @@ transaction has not already had a final response** (the handler is given a
 before shield, metrics and handler); then, only for requests that did *not*
 arrive on the private socket (`arr == arrPublic`),
 `shield.CheckScanner(...)` (the ban re-check and the scanner verdict; the rate token was already charged by the read filter) with a silent return on `Drop` (when the source is banned, its TCP/TLS/WS/WSS connection is also
-closed, `closeStream`); then `metrics.RequestIn(method, transport)`, so a request the shield
+closed, `closeStream`); then the structural caps (`Server.requestOverCap`,
+`structcap.go`; §14.1), a silent return when the request is over one; then
+`metrics.RequestIn(method, transport)`, so a request the shield or a cap
 dropped is not counted. `RequestIn` folds the method into the methods sipgo
 names (INVITE … PUBLISH) and the transport into UDP/TCP/TLS/WS/WSS, each with
 one `OTHER` bucket, into a fixed counter table (`edge/metrics.go`): a client
@@ -4107,6 +4109,7 @@ permanent series per call."
 | `freesbc_edge_credential_mismatch_total` | Counter | `method` ∈ {`INVITE`, `MESSAGE`, `SUBSCRIBE`} | edge `Server.credentialMismatch` (`credentialcheck.go`): one per public out-of-dialog request from a registration source refused 403 for a credential no binding at its source proved (§14.1); every method is always exported |
 | `freesbc_edge_register_auth_failures_total` | Counter | — | edge `registerStrike` (`regguard.go`): one per failed REGISTER credential attempt struck against its source (§7.4), replays counted in the read filter included. No `source` label: the sources are in `GET /api/shield/offenders` |
 | `freesbc_edge_admission_drops_total` | Counter | `reason` ∈ {`invite_not_admitted`, `register_enumeration`, `subscribe_not_admitted`, `message_not_admitted`, `dialogless_not_admitted`, `options_not_admitted`, `method_not_admitted`, `register_aor_locked`} | edge `Server.dropSilently` (`admission.go`): a public out-of-dialog INVITE refused by admission (§7.5), a REGISTER from a source over the enumeration limit (§7.4) or for a locked AoR (`register_aor_locked`), an out-of-dialog SUBSCRIBE or MESSAGE from a source without a live registration (§7.8a), a BYE or INFO naming no dialog from a source that is neither a live registration nor a carrier (answered 481, §7.8a), or a public OPTIONS or unhandled method from an unadmitted source (§7.8a); every reason is always exported |
+| `freesbc_edge_structure_drops_total` | Counter | `limit` ∈ {`via`, `route`, `record_route`, `header_line`, `headers`} | edge `Server.structDropped` (`structcap.go`): one per public request or public party's response to the switch dropped over a structural cap (§14.1), carrier sources included; every limit is always exported |
 | `freesbc_edge_calls_ended_total` | Counter | `reason` ∈ {`bye_caller`, `bye_callee`, `bye_unanswered`, `rtp_silence`, `dtls_failure`, `reinvite_refused`, `answer_timeout`, `answer_unusable`, `media_fault`, `shutdown`, `ack_timeout`} | edge `dialog.end` (`dialog.go`), one per confirmed call that ended, by the reason of the `end` that won (§7.7); every reason is always exported |
 | `freesbc_edge_ack_missed_total` | Counter | `plane` ∈ {`public`, `private`}: the side that failed to ACK a 2xx | edge `noteAckMiss` (`ack.go`), once per missed ACK (§7.7); both planes are always exported |
 | `freesbc_edge_invite_rejects_total` | Counter | `reason` ∈ {`early_cap`, `shutting_down`, `loop_detected`, `no_public_side`, `webrtc_disabled`, `no_target`, `too_many_hops`, `media_failed`, `port_exhausted`, `upstream_failed`, `timeout`, `session_cap`, `invite_rate`, `draining`, `credential_mismatch`} | edge `Server.rejectInvite` (`invite.go`) / `Server.rejectBusy` (`invite.go`), one per final response the edge itself sends to an out-of-dialog INVITE (§7.7); every reason is always exported |
@@ -4580,6 +4583,73 @@ restart that loads a new one, which also clears the in-memory bans;
 `docs/edge.md`, Known limitations). `slow` and `oversize` closes of an
 established connection do not strike.
 
+**Structural caps** (`OverLimit`, `internal/sip/structure.go`; issue #405).
+The read filter bounds a message's bytes, not its shape: 24 KiB still holds
+thousands of two-byte headers, hundreds of Via entries or one header of
+24 KiB, each parsed again by the switch. After parsing, a public message is
+held to fixed caps (constants, no config key): 100 header fields
+(`maxHeaders`), 20 Via entries (`maxVia`), 20 Route entries (`maxRoute`), 20
+Record-Route entries (`maxRecordRoute`) and 8 KiB per header
+(`maxHeaderLine`). They count what sipgo parsed, which is what FreeSBC
+forwards: sipgo writes one header line per parsed header, so each entry of a
+comma-separated Via, Route, Record-Route or Contact list counts once, toward
+its own cap and the total. sipgo v1.6.0 splits a Via list only after a
+parameter, so a list of parameterless entries is one parsed Via, and each
+comma left in it counts as one more entry (`viaEntries`,
+`internal/sip/structure.go`). A folded header is one header. sipgo keeps no
+raw header line, so a header's length is measured as sipgo writes it back
+(name, `: ` and value, without the CRLF), through the header's own
+`StringWrite` into a counter (`lineLen`, `internal/sip/structure.go`; no line
+is built, though a Via's `StringWrite` builds its value string). That is the
+line the switch parses, not the line read: whitespace sipgo trims (around
+the colon, at either end of the value, and the break and indent of each
+fold, joined as one space) is not counted, so a line read can be longer than
+its measure by that whitespace, which is never forwarded and which the
+message size caps bound; a list sipgo splits (Via after a parameter, Route,
+Record-Route, Contact) is measured one entry at a time; a typed header is
+measured as re-serialised, a compact name in full (`m:` as `Contact:`). Any
+other header, a comma list included, is measured as read. A message over
+several caps reports the first of Via, Route, Record-Route, header line and
+headers, the count being the longest header's length for the header line.
+The numbers: a browser INVITE (JsSIP, SIP.js, with Chrome's full audio offer)
+carries about 15 headers and a carrier INVITE with its identity headers fewer
+than 50; AudioCodes' default message policy allows 64 header lines, and 100
+leaves room for the per-entry count. Max-Forwards (70) only bounds the hops;
+a real carrier path is a handful of proxies. A dialog's route set mirrors its
+Record-Route list, and the same AudioCodes policy allows 20 Record-Route
+entries, so Via, Route and Record-Route take 20 each. The longest legitimate
+headers are a digest `Authorization` or `Proxy-Authorization` (up to about
+1 KiB), a STIR/SHAKEN `Identity` (a PASSporT of 500 to 900 bytes with its
+parameters, more with rich call data) and a `Contact` with `+sip.instance`,
+`reg-id` and GRUU parameters; AudioCodes' default policy allows 4096 bytes per
+header, and 8 KiB is twice that. A message carrying a header near 8 KiB
+cannot cross the private UDP socket anyway (sipgo's send ceiling, raised to
+8 KiB per message, `raiseUDPSendLimit`, `edge.go`), so what the header-line
+cap adds is the drop and the strike at the edge, before any handler reads
+the message.
+
+The check reads the parsed message, so it covers udp, tcp, tls, ws and wss
+alike, at two places: a request on a public socket in `guard`, after
+`CheckScanner` (`Server.requestOverCap`, `structcap.go`), and a public
+party's response to a request forwarded for the switch (`respToSwitch`) in
+`relayResponseHide` (`forward.go`), before anything is relayed
+(`Server.responseOverCap`, `structcap.go`). The private socket is never
+checked, and nothing FreeSBC adds counts: the `X-FreeSBC-Arrival` stamp is
+put only on the private socket's requests, and `guard` strips every
+`X-FreeSBC-*` header before the check. A request over a cap is dropped with no response. A response is not
+relayed: the relay loop treats it as one that cannot be routed back
+(`errResponseDropped`, `forward.go`) and keeps waiting, so the switch's
+transaction ends on its timer. Each drop is a `malformedStrike`
+(`admission.go`): the `shield.admission_ban` budget, offender reasons
+`malformed_udp` and `malformed`, the same exemptions (a carrier source or an
+IP holding a binding is dropped but not struck), the same ban scope, and the
+malformed count of the once-a-minute drop summary. Drops are counted in
+`freesbc_edge_structure_drops_total{limit}` and logged at Debug, with one WARN
+a minute (`Server.structWarn`, `edge.go`). One message is not checked: a
+CANCEL that sipgo matches to an INVITE server transaction is answered by sipgo
+before any handler, but never forwarded: FreeSBC builds its own CANCEL from
+the INVITE it sent (`sendCancel`, `invite_leg.go`).
+
 **Call-path credential check** (`credentialMismatch`, `credentialcheck.go`).
 A binding exists only after a 2xx to a REGISTER proved by a digest username
 (`bindingProof`, §7.4), so a source admitted as a registration is an account
@@ -4757,7 +4827,9 @@ socket ban stays per IP:port.
 **Every denial is a silent drop.** A scanner never gets confirmation that the
 SBC exists.
 
-**Message and body limits.** Reads are capped at 24 KiB; SDP is capped at
+**Message and body limits.** Reads are capped at 24 KiB, and a public
+message at 100 header fields, 20 Via, Route and Record-Route entries each
+and 8 KiB per header (structural caps, above); SDP is capped at
 16 KiB with at most 16 media sections, 256 attributes per level and 128
 payload types; REGISTER AoR user parts are capped at 128 characters and hosts
 at 255, with a character allowlist that excludes CR/LF; `fsbc` tokens are

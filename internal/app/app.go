@@ -330,6 +330,7 @@ func adminDeps(edgeSrv *edge.Server, version string, running *config.Config, sto
 				DTLSFailures:           s.WebRTCDTLSFailures,
 				HandlerPanics:          s.HandlerPanics,
 				AdmissionDrops:         s.AdmissionDrops,
+				StructureDrops:         s.StructureDrops,
 				CallsEnded:             s.CallsEnded,
 				InviteRejects:          s.InviteRejects,
 				InviteFailures:         s.InviteFailures,

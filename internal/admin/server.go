@@ -198,6 +198,11 @@ type ProxyStats struct {
 	// register_aor_locked).
 	AdmissionDrops map[string]uint64 `json:"admission_drops_total"`
 
+	// StructureDrops counts public requests and responses the edge dropped
+	// silently over a structural cap, by limit (a fixed set: via, route,
+	// record_route, header_line, headers).
+	StructureDrops map[string]uint64 `json:"structure_drops_total"`
+
 	// CallsEnded counts confirmed calls that ended, by reason (a fixed set,
 	// edge endReasonLabels).
 	CallsEnded map[string]uint64 `json:"calls_ended_total"`
