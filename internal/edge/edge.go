@@ -168,6 +168,9 @@ type Server struct {
 	// credWarn limits the WARN for refused call-path credentials
 	// (credentialcheck.go).
 	credWarn credWarner
+	// structWarn limits the WARN for public messages dropped over a
+	// structural cap (structcap.go) the same way.
+	structWarn credWarner
 	// unroutable rate-limits the WARN for a response dropped because its
 	// top Via is not FreeSBC's (logUnroutable).
 	unroutable unroutableLog
@@ -1346,6 +1349,11 @@ func (s *Server) guard(next handler) func(*sip.Request, sip.ServerTransaction) {
 					s.closeStream(network, req.Source())
 				}
 				return // silent
+			}
+			// Over a structural cap: dropped silently and struck, like a
+			// malformed read (structcap.go).
+			if s.requestOverCap(req, network, src) {
+				return
 			}
 		}
 		// Counted after the shield: a dropped flood is the shield's to
