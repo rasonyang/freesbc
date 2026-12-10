@@ -328,3 +328,26 @@ func TestMetricsRTPRejectedCounters(t *testing.T) {
 		}
 	}
 }
+
+// freesbc_edge_admission_drops_total exports every reason from ProxyStats,
+// including zero values.
+func TestMetricsAdmissionDrops(t *testing.T) {
+	deps := emptyDeps()
+	deps.Proxy = func() ProxyStats {
+		return ProxyStats{AdmissionDrops: map[string]uint64{
+			"invite_not_admitted":  2,
+			"options_not_admitted": 0,
+			"method_not_admitted":  0,
+		}}
+	}
+	body := string(authGET(t, newTestServer(t, deps), "/metrics"))
+	for _, want := range []string{
+		`freesbc_edge_admission_drops_total{reason="invite_not_admitted"} 2`,
+		`freesbc_edge_admission_drops_total{reason="options_not_admitted"} 0`,
+		`freesbc_edge_admission_drops_total{reason="method_not_admitted"} 0`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics missing %q\n---\n%s", want, body)
+		}
+	}
+}

@@ -28,7 +28,12 @@ import (
 //     admitted only from a live registration (admitPublicOutOfDialog);
 //   - a public BYE or INFO that names no dialog on record is forwarded to
 //     the switch only from a live registration or a carrier source
-//     (admitDialogless); anyone else is answered 481 and counted.
+//     (admitDialogless); anyone else is answered 481 and counted;
+//   - a public OPTIONS (onOptions) or unhandled method (onNoRoute, e.g.
+//     PUBLISH) is answered locally only from a live registration, a carrier
+//     source, or a To tag naming a live dialog (admitPublicLocal); anyone
+//     else is dropped silently and counted as options_not_admitted or
+//     method_not_admitted.
 //
 // Drops are silent: no response is sent, so a scanner learns nothing and
 // sipgo's Timer G never retransmits a final to a spoofed source. The one
@@ -62,6 +67,7 @@ const (
 	dropDialogless
 	dropRegisterAORLocked
 	dropOptions
+	dropMethodNotAdmitted
 	numDropReasons
 )
 
@@ -74,6 +80,7 @@ var dropReasonLabels = [numDropReasons]string{
 	dropDialogless:           "dialogless_not_admitted",
 	dropRegisterAORLocked:    "register_aor_locked",
 	dropOptions:              "options_not_admitted",
+	dropMethodNotAdmitted:    "method_not_admitted",
 }
 
 func (r dropReason) String() string { return dropReasonLabels[r] }
@@ -178,6 +185,25 @@ func (s *Server) admitDialogless(req *sip.Request, src netip.AddrPort) bool {
 	// dropSilently counts, logs and strikes the source (admission_ban,
 	// as for any drop but register_aor_locked); the caller sends the 481.
 	s.dropSilently(dropDialogless, req, src)
+	return false
+}
+
+// admitPublicLocal reports whether a public request the edge answers locally
+// (OPTIONS in onOptions, or an unhandled method in onNoRoute) may be
+// answered. A request naming a live confirmed dialog (Call-ID plus both
+// tags) always may; any other needs a live registration or carrier source
+// (admitPublicInvite). A refusal is counted under reason and struck by
+// dropSilently, and the handler sends nothing.
+func (s *Server) admitPublicLocal(req *sip.Request, src netip.AddrPort, reason dropReason) bool {
+	if fsip.ToTag(req) != "" {
+		if _, _, found := s.dialogs.lookup(fsip.CallID(req), fsip.FromTag(req), fsip.ToTag(req)); found {
+			return true
+		}
+	}
+	if kind, _ := s.admitPublicInvite(req, src); kind != srcDrop {
+		return true
+	}
+	s.dropSilently(reason, req, src)
 	return false
 }
 

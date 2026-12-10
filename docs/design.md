@@ -1298,7 +1298,7 @@ the transport is reliable), so a finished transaction parks no goroutine
 | SUBSCRIBE | `onSubscribe` (`subscribe.go`, §7.8a) |
 | REFER | `onInDialog`: **481** with no To-tag or no dialog, **603** on a carrier dialog (never forwarded), else forwarded unchanged (§7.8a) |
 | MESSAGE | `onMessage` (`edge/message.go`, §7.8a) |
-| PUBLISH, anything else | `onNoRoute` → **405** + `Allow: INVITE, ACK, CANCEL, BYE, PRACK, UPDATE, OPTIONS, INFO, NOTIFY, SUBSCRIBE, REFER, MESSAGE, REGISTER` |
+| PUBLISH, anything else | `onNoRoute` (`edge.go`): public requests are admitted by `admitPublicLocal` (`admission.go`; live registration, carrier source or a To tag naming a live dialog), anything else dropped silently as `method_not_admitted`; an admitted public request or any request from the private socket → **405** + `Allow: INVITE, ACK, CANCEL, BYE, PRACK, UPDATE, OPTIONS, INFO, NOTIFY, SUBSCRIBE, REFER, MESSAGE, REGISTER` |
 
 Every locally generated response and every relayed response is sent to
 `req.Source()` — symmetric response routing (RFC 3581), so a response reaches
@@ -2383,7 +2383,7 @@ transport address of a live registration or a carrier source
 (`admitPublicInvite`). Any other public source is answered **481** and counted
 as `dialogless_not_admitted`; nothing is sent upstream (`onInDialog`, `indialog.go`).
 
-A public **OPTIONS** is answered only for an admitted source (`admitPublicOptions`, `edge.go`, called first in `onOptions`): a live registration or carrier source (`admitPublicInvite`), or a To tag that matches a live dialog (`dialogs.lookup`, confirmed dialogs only). Anyone else is dropped silently as `options_not_admitted` (`dropSilently`, a strike like any non-enumeration drop), before the drain check, so a stranger gets no answer while draining either. Trade-off: a phone with an expired binding, or one probing before its first REGISTER, gets silence. The private socket is unchanged.
+A public **OPTIONS** (`onOptions`, `edge.go`) or unhandled method such as **PUBLISH** (`onNoRoute`, `edge.go`) is answered locally only for an admitted source (`admitPublicLocal`, `admission.go`): a live registration or carrier source (`admitPublicInvite`), or a To tag that matches a live dialog (`dialogs.lookup`, confirmed dialogs only). Anyone else is dropped silently (`options_not_admitted` or `method_not_admitted`, via `dropSilently`, a strike like any non-enumeration drop); for OPTIONS this runs before the drain check, so a stranger gets no answer while draining either. Trade-off for OPTIONS: a phone with an expired binding, or one probing before its first REGISTER, gets silence. The private socket is unchanged (switch OPTIONS keeps its classification, and switch unhandled methods keep the 405).
 
 **MESSAGE** (RFC 3428, `onMessage`, `edge/message.go`) is proxied with its body
 untouched. In-dialog MESSAGE and any MESSAGE from the switch take
@@ -4084,7 +4084,7 @@ permanent series per call."
 | `freesbc_edge_register_binding_rejected_total` | Counter | `reason` ∈ {`no_contact`, `no_auth`, `auth_aor_mismatch`} | edge `Server.rejectBinding` (`registerproof.go`): one per 2xx REGISTER that recorded no binding because the request did not prove its Contact, credential or AoR (§7.4); every reason is always exported |
 | `freesbc_edge_credential_mismatch_total` | Counter | `method` ∈ {`INVITE`, `MESSAGE`, `SUBSCRIBE`} | edge `Server.credentialMismatch` (`credentialcheck.go`): one per public out-of-dialog request from a registration source refused 403 for a credential no binding at its source proved (§14.1); every method is always exported |
 | `freesbc_edge_register_auth_failures_total` | Counter | — | edge `registerStrike` (`regguard.go`): one per failed REGISTER credential attempt struck against its source (§7.4), replays counted in the read filter included. No `source` label: the sources are in `GET /api/shield/offenders` |
-| `freesbc_edge_admission_drops_total` | Counter | `reason` ∈ {`invite_not_admitted`, `register_enumeration`, `subscribe_not_admitted`, `message_not_admitted`, `dialogless_not_admitted`, `options_not_admitted`, `register_aor_locked`} | edge `Server.dropSilently` (`admission.go`): a public out-of-dialog INVITE refused by admission (§7.5), a REGISTER from a source over the enumeration limit (§7.4), an out-of-dialog SUBSCRIBE or MESSAGE from a source without a live registration (§7.8a), a BYE or INFO naming no dialog from a source that is neither a live registration nor a carrier (answered 481, §7.8a); every reason is always exported |
+| `freesbc_edge_admission_drops_total` | Counter | `reason` ∈ {`invite_not_admitted`, `register_enumeration`, `subscribe_not_admitted`, `message_not_admitted`, `dialogless_not_admitted`, `options_not_admitted`, `method_not_admitted`, `register_aor_locked`} | edge `Server.dropSilently` (`admission.go`): a public out-of-dialog INVITE refused by admission (§7.5), a REGISTER from a source over the enumeration limit (§7.4) or for a locked AoR (`register_aor_locked`), an out-of-dialog SUBSCRIBE or MESSAGE from a source without a live registration (§7.8a), a BYE or INFO naming no dialog from a source that is neither a live registration nor a carrier (answered 481, §7.8a), or a public OPTIONS or unhandled method from an unadmitted source (§7.8a); every reason is always exported |
 | `freesbc_edge_calls_ended_total` | Counter | `reason` ∈ {`bye_caller`, `bye_callee`, `bye_unanswered`, `rtp_silence`, `dtls_failure`, `reinvite_refused`, `answer_timeout`, `answer_unusable`, `media_fault`, `shutdown`, `ack_timeout`} | edge `dialog.end` (`dialog.go`), one per confirmed call that ended, by the reason of the `end` that won (§7.7); every reason is always exported |
 | `freesbc_edge_ack_missed_total` | Counter | `plane` ∈ {`public`, `private`}: the side that failed to ACK a 2xx | edge `noteAckMiss` (`ack.go`), once per missed ACK (§7.7); both planes are always exported |
 | `freesbc_edge_invite_rejects_total` | Counter | `reason` ∈ {`early_cap`, `shutting_down`, `loop_detected`, `no_public_side`, `webrtc_disabled`, `no_target`, `too_many_hops`, `media_failed`, `port_exhausted`, `upstream_failed`, `timeout`, `session_cap`, `invite_rate`, `draining`, `credential_mismatch`} | edge `Server.rejectInvite` (`invite.go`) / `Server.rejectBusy` (`invite.go`), one per final response the edge itself sends to an out-of-dialog INVITE (§7.7); every reason is always exported |
@@ -5139,7 +5139,9 @@ Stated because the code establishes them, not as future work.
   without SDP, §7.9a).
 - **No registrar of its own.** The edge proxies registrations; the
   authoritative registrar is the switch.
-- **No PUBLISH.** It gets 405 with an `Allow` naming the methods handled.
+- **No PUBLISH.** Admitted public sources and the switch get 405 with an
+  `Allow` naming the methods handled; any other public source is dropped
+  silently (`method_not_admitted`).
   SUBSCRIBE/NOTIFY, REFER and MESSAGE are proxied (§7.8a), so MWI and BLF
   work end to end when the switch accepts the subscription. The edge does not
   interpret `Refer-To` and declines REFER on carrier dialogs (603).

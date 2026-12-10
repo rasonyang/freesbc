@@ -11,7 +11,8 @@ import (
 //
 // FreeSBC proxies INVITE, ACK, CANCEL, BYE, PRACK, UPDATE, INFO, NOTIFY,
 // SUBSCRIBE, REFER, MESSAGE and REGISTER and answers OPTIONS itself;
-// anything else (PUBLISH) gets 405 (onNoRoute).
+// anything else (PUBLISH) gets 405 for admitted sources and the switch, or
+// is dropped silently from other public sources (onNoRoute).
 // So on every request FreeSBC forwards and every response it relays, Allow
 // lists only the methods in allowedMethods.
 //
