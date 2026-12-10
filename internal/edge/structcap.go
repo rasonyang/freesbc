@@ -13,7 +13,8 @@ import (
 // message's bytes (fsip.MaxReadSize), not its shape: one read can still
 // carry thousands of headers or hundreds of Via entries, which the switch
 // would parse again. fsip.OverLimit counts the parsed message against fixed
-// caps on its header fields and its Via, Route and Record-Route entries.
+// caps on its header fields, its Via, Route and Record-Route entries and the
+// length of each header as it would be written back.
 //
 // The check runs after parsing, so one check covers udp, tcp, tls, ws and
 // wss alike, and only on what a public party sent:

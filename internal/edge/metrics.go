@@ -464,7 +464,8 @@ type Snapshot struct {
 	AdmissionDrops map[string]uint64
 
 	// StructureDrops is keyed by structural cap (fsip.Limit's String: via,
-	// route, record_route, headers); every cap is present, zero or not.
+	// route, record_route, header_line, headers); every cap is present, zero
+	// or not.
 	StructureDrops map[string]uint64
 
 	// CallsEnded is keyed by end reason (endReasonLabels), InviteRejects by

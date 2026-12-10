@@ -8,8 +8,8 @@ import (
 
 // Structural caps of one SIP message (issue #405). MaxReadSize bounds a
 // message's bytes, not its shape: 24 KiB holds thousands of two-byte
-// headers or hundreds of Via entries, each of which the next hop parses
-// again. These cap the shape.
+// headers, hundreds of Via entries or one header of 24 KiB, each of which
+// the next hop parses again. These cap the shape.
 //
 // They count what sipgo parsed, which is what a proxy forwards: sipgo
 // writes one header line per parsed header, so a comma-separated Via,
@@ -37,6 +37,19 @@ const (
 	// stays on a dialog's path. AudioCodes' default message policy allows
 	// 20.
 	maxRecordRoute = 20
+	// maxHeaderLine caps one header as sipgo writes it back, in bytes: its
+	// name, ": " and its value (OverLimit says what is and is not measured).
+	// The longest legitimate headers are a digest Authorization or
+	// Proxy-Authorization (a few hundred bytes, about 1 KiB with long
+	// nonce, opaque and cnonce values), a STIR/SHAKEN Identity (RFC 8224,
+	// RFC 8588: a signed PASSporT of about 500 to 900 bytes plus its info,
+	// alg and ppt parameters, more for one carrying rich call data), a
+	// Contact with +sip.instance, reg-id and GRUU parameters (RFC 5626,
+	// RFC 5627), and the User-Agent and Contact lines of browser stacks.
+	// AudioCodes' default message policy allows 4096 bytes per header;
+	// twice that leaves room for all of these, and a message with two
+	// headers at the cap still fits MaxReadSize.
+	maxHeaderLine = 8 << 10
 )
 
 // Limit names one structural cap. Only LimitNone and NumLimits are
@@ -49,6 +62,7 @@ const (
 	limitVia
 	limitRoute
 	limitRecordRoute
+	limitHeaderLine
 	limitHeaders
 	// NumLimits is the number of Limit values, LimitNone included.
 	NumLimits
@@ -59,6 +73,7 @@ var limitNames = [NumLimits]string{
 	limitVia:         "via",
 	limitRoute:       "route",
 	limitRecordRoute: "record_route",
+	limitHeaderLine:  "header_line",
 	limitHeaders:     "headers",
 }
 
@@ -66,10 +81,12 @@ var limitMax = [NumLimits]int{
 	limitVia:         maxVia,
 	limitRoute:       maxRoute,
 	limitRecordRoute: maxRecordRoute,
+	limitHeaderLine:  maxHeaderLine,
 	limitHeaders:     maxHeaders,
 }
 
-// String is the limit's name: none, via, route, record_route or headers.
+// String is the limit's name: none, via, route, record_route, header_line or
+// headers.
 func (l Limit) String() string {
 	if l < 0 || l >= NumLimits {
 		return "unknown"
@@ -87,22 +104,35 @@ func (l Limit) Max() int {
 
 // OverLimit reports the structural cap msg (a *sip.Request or *sip.Response)
 // is over and the count it found for it, or LimitNone and 0. A message
-// over several caps reports the first of Via, Route, Record-Route and
-// headers: the specific cap says more than the total.
+// over several caps reports the first of Via, Route, Record-Route, header
+// line and headers: an entry cap says more than a line's length, and a
+// line more than the total.
 //
-// Header-line length is not checked: sipgo keeps no raw line, and the
-// length of a header as it is written back differs from the line read
-// (whitespace around the colon and in folds is trimmed, a comma list is
-// split, typed headers are re-serialised).
+// For the header-line cap the count is the longest header's length as
+// sipgo writes it back (name, ": " and value, without the CRLF), the line
+// the next hop parses. sipgo keeps no raw line, so this is not the line
+// read, and the two differ: whitespace sipgo trims (around the colon, at
+// either end of the value, and the line break and indent of each fold,
+// which it joins with one space) is not counted; a list sipgo splits (a
+// Via list after a parameter, Route, Record-Route, Contact) is measured
+// one entry at a time, as it is written one line per entry; a typed
+// header (Via, From, To, Contact, CSeq, Route and the like) is measured as
+// re-serialised, so a compact name counts in full (m: as Contact:). Any
+// other header, a comma list included, keeps its name and value as read.
+// Trimmed whitespace is the only way a line read can be much longer than
+// its measure; it is never forwarded, and the message size caps bound it.
+//
+// Each header is measured through its own StringWrite into a counter, so
+// no line is built for it: a generic header costs no allocation, a typed
+// one what its StringWrite costs (a Via's builds its value string).
 func OverLimit(msg interface{ Headers() []sip.Header }) (Limit, int) {
-	var total, via, route, rr int
+	var total, via, route, rr, longest int
+	var line lineLen
 	for _, h := range msg.Headers() {
 		n := 1
 		switch h := h.(type) {
 		case *sip.ViaHeader:
-			if h != nil {
-				n = viaEntries(h)
-			}
+			n = viaEntries(h)
 			via += n
 		case *sip.RouteHeader:
 			route++
@@ -110,6 +140,9 @@ func OverLimit(msg interface{ Headers() []sip.Header }) (Limit, int) {
 			rr++
 		}
 		total += n
+		line = 0
+		h.StringWrite(&line)
+		longest = max(longest, int(line))
 	}
 	switch {
 	case via > maxVia:
@@ -118,10 +151,20 @@ func OverLimit(msg interface{ Headers() []sip.Header }) (Limit, int) {
 		return limitRoute, route
 	case rr > maxRecordRoute:
 		return limitRecordRoute, rr
+	case longest > maxHeaderLine:
+		return limitHeaderLine, longest
 	case total > maxHeaders:
 		return limitHeaders, total
 	}
 	return LimitNone, 0
+}
+
+// lineLen is an io.StringWriter that only counts the bytes written to it.
+type lineLen int
+
+func (n *lineLen) WriteString(s string) (int, error) {
+	*n += lineLen(len(s))
+	return len(s), nil
 }
 
 // viaEntries is the number of Via entries one parsed Via stands for. sipgo

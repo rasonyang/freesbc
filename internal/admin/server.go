@@ -200,7 +200,7 @@ type ProxyStats struct {
 
 	// StructureDrops counts public requests and responses the edge dropped
 	// silently over a structural cap, by limit (a fixed set: via, route,
-	// record_route, headers).
+	// record_route, header_line, headers).
 	StructureDrops map[string]uint64 `json:"structure_drops_total"`
 
 	// CallsEnded counts confirmed calls that ended, by reason (a fixed set,

@@ -119,13 +119,15 @@ func TestMetricsCallEndAndRejectCounters(t *testing.T) {
 func TestMetricsStructureDrops(t *testing.T) {
 	deps := emptyDeps()
 	deps.Proxy = func() ProxyStats {
-		return ProxyStats{StructureDrops: map[string]uint64{"via": 2, "route": 0, "record_route": 0, "headers": 5}}
+		return ProxyStats{StructureDrops: map[string]uint64{"via": 2, "route": 0, "record_route": 0,
+			"header_line": 3, "headers": 5}}
 	}
 	body := string(authGET(t, newTestServer(t, deps), "/metrics"))
 	for _, want := range []string{
 		`freesbc_edge_structure_drops_total{limit="via"} 2`,
 		`freesbc_edge_structure_drops_total{limit="route"} 0`,
 		`freesbc_edge_structure_drops_total{limit="record_route"} 0`,
+		`freesbc_edge_structure_drops_total{limit="header_line"} 3`,
 		`freesbc_edge_structure_drops_total{limit="headers"} 5`,
 	} {
 		if !strings.Contains(body, want) {

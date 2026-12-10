@@ -2,6 +2,7 @@ package edge
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net"
 	"strings"
@@ -64,12 +65,21 @@ func capLines(limit fsip.Limit, over bool) []string {
 		for i := 0; i < n; i++ {
 			out = append(out, fmt.Sprintf("Record-Route: <sip:p%d.example.com;lr>", i))
 		}
+	case capHeaderLine:
+		out = append(out, capLongLine(n))
 	case capHeaders:
 		for i := capBaseHeaders; i < n; i++ {
 			out = append(out, fmt.Sprintf("X-Pad-%d: v", i))
 		}
 	}
 	return out
+}
+
+// capLongLine is a generic header line of n bytes, measured as n: sipgo
+// writes it back as read.
+func capLongLine(n int) string {
+	const prefix = "X-Long: "
+	return prefix + strings.Repeat("a", n-len(prefix))
 }
 
 // capNamed is the structural cap whose label is name; the limit values
@@ -87,9 +97,24 @@ var (
 	capVia         = capNamed("via")
 	capRoute       = capNamed("route")
 	capRecordRoute = capNamed("record_route")
+	capHeaderLine  = capNamed("header_line")
 	capHeaders     = capNamed("headers")
-	capLimits      = []fsip.Limit{capVia, capRoute, capRecordRoute, capHeaders}
+	capLimits      = []fsip.Limit{capVia, capRoute, capRecordRoute, capHeaderLine, capHeaders}
 )
+
+// Every structural cap is in the snapshot from zero, so its series exists
+// before the first drop.
+func TestStructCapMetricsFromZero(t *testing.T) {
+	drops := NewMetrics().Snapshot().StructureDrops
+	if len(drops) != len(capLimits) {
+		t.Errorf("StructureDrops has %d labels, want %d: %v", len(drops), len(capLimits), drops)
+	}
+	for _, l := range capLimits {
+		if v, ok := drops[l.String()]; !ok || v != 0 {
+			t.Errorf("StructureDrops[%s] = (%d, %v), want (0, true)", l, v, ok)
+		}
+	}
+}
 
 // capConn is one public source: a UDP socket or a TCP connection.
 type capConn struct {
@@ -415,9 +440,22 @@ func TestStructCapBrowserInvitePasses(t *testing.T) {
 	waitForRelease(t, h)
 }
 
+// shakenIdentity is an Identity header value (RFC 8224, RFC 8588) the size
+// carriers send: a PASSporT for ES256 with its info, alg and ppt
+// parameters. The signature is zero bytes: nothing here verifies it.
+func shakenIdentity(orig, dest string) string {
+	const cert = "https://cert.carrier.example/shaken/2026/sti-cert.pem"
+	enc := base64.RawURLEncoding
+	header := `{"alg":"ES256","ppt":"shaken","typ":"passport","x5u":"` + cert + `"}`
+	payload := fmt.Sprintf(`{"attest":"A","dest":{"tn":["%s"]},"iat":1765324800,`+
+		`"orig":{"tn":"%s"},"origid":"4437c7eb-8f7a-4f0e-a863-f53a0e60251a"}`, dest, orig)
+	return enc.EncodeToString([]byte(header)) + "." + enc.EncodeToString([]byte(payload)) + "." +
+		enc.EncodeToString(make([]byte, 64)) + ";info=<" + cert + ">;alg=ES256;ppt=shaken"
+}
+
 // A carrier INVITE that has crossed MaxVia hops, with the Record-Route
-// entries and identity headers carriers add, passes and is answered; the
-// switch sees every Via.
+// entries and identity headers carriers add (a STIR/SHAKEN Identity
+// among them), passes and is answered; the switch sees every Via.
 func TestStructCapCarrierInviteLongViaChainPasses(t *testing.T) {
 	h := startHarness(t, false)
 	carrier := newUDPClient(t)
@@ -434,6 +472,7 @@ func TestStructCapCarrierInviteLongViaChainPasses(t *testing.T) {
 		invite.AppendHeader(&sip.RecordRouteHeader{Address: u})
 	}
 	for _, hdr := range []sip.Header{
+		sip.NewHeader("Identity", shakenIdentity("15551230000", "15559870000")),
 		sip.NewHeader("P-Asserted-Identity", "<sip:+15551230000@carrier.example;user=phone>"),
 		sip.NewHeader("Remote-Party-ID", `"Caller" <sip:+15551230000@carrier.example>;party=calling;screen=yes;privacy=off`),
 		sip.NewHeader("Diversion", "<sip:+15550001111@carrier.example>;reason=unconditional;counter=1"),
@@ -481,20 +520,34 @@ func TestStructCapCarrierInviteLongViaChainPasses(t *testing.T) {
 
 // A public party's response over a cap is not relayed to the switch (the
 // relay treats it as unroutable) and is counted; the registered client that
-// sent it is not struck. Its answer at the cap is relayed.
+// sent it is not struck. Its answer at the cap passes.
 func TestStructCapPublicResponseNotRelayed(t *testing.T) {
 	h := startHarnessStrict(t, false, false)
 	setAdmissionBan(h, "1/5m")
 	phone := newUDPClient(t)
 	ruri := auditRegisterPhone(t, h, phone, "1001")
 	drain(phone.inbound)
-	var rrs atomic.Int64
+	// A response with a header near maxHeaderLine is past sipgo's UDP send
+	// ceiling (raiseUDPSendLimit), so the phone writes it itself, from
+	// another port of its IP.
+	raw := auditUDP(t)
+	pub, err := net.ResolveUDPAddr("udp", h.publicUDP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rrs, long atomic.Int64
 	phone.setAnswer(func(req *sip.Request, tx sip.ServerTransaction) {
 		res := sip.NewResponseFromRequest(req, 200, "OK", nil)
 		for i := 0; i < int(rrs.Load()); i++ {
 			u := sip.Uri{Host: fmt.Sprintf("p%d.example.com", i), UriParams: sip.NewParams()}
 			u.UriParams.Add("lr", "")
 			res.AppendHeader(&sip.RecordRouteHeader{Address: u})
+		}
+		if n := int(long.Load()); n > 0 {
+			name, value, _ := strings.Cut(capLongLine(n), ": ")
+			res.AppendHeader(sip.NewHeader(name, value))
+			_, _ = raw.WriteToUDP([]byte(res.String()), pub)
+			return
 		}
 		_ = tx.Respond(res)
 	})
@@ -526,21 +579,53 @@ func TestStructCapPublicResponseNotRelayed(t *testing.T) {
 		}
 	}
 
-	rrs.Store(int64(capRecordRoute.Max() + 1))
-	if res := message(1500 * time.Millisecond); res != nil {
-		t.Fatalf("over the record_route cap: the switch got %d, want nothing", res.StatusCode)
+	// The header-line case is past the send ceiling as well, so only its
+	// drop count tells the cap's drop from a failed send.
+	for _, c := range []struct {
+		limit     fsip.Limit
+		rrs, long int
+	}{
+		{capRecordRoute, capRecordRoute.Max() + 1, 0},
+		{capHeaderLine, 0, capHeaderLine.Max() + 1},
+	} {
+		rrs.Store(int64(c.rrs))
+		long.Store(int64(c.long))
+		drops := structDrops(h, c.limit)
+		if res := message(1500 * time.Millisecond); res != nil {
+			t.Fatalf("over the %s cap: the switch got %d, want nothing", c.limit, res.StatusCode)
+		}
+		if waitInbound(phone, sip.MESSAGE, time.Second) == nil {
+			t.Fatal("the phone never received the MESSAGE")
+		}
+		waitStructDrops(t, h, c.limit, drops+1)
 	}
-	if waitInbound(phone, sip.MESSAGE, time.Second) == nil {
-		t.Fatal("the phone never received the MESSAGE")
-	}
-	waitStructDrops(t, h, capRecordRoute, 1)
 	if _, total := h.srv.currentShield().Offenders(10); total != 0 {
 		t.Errorf("offenders = %d, want none for a registered client", total)
 	}
 
 	rrs.Store(int64(capRecordRoute.Max()))
+	long.Store(0)
 	if res := message(5 * time.Second); res == nil || res.StatusCode != 200 {
 		t.Fatalf("at the record_route cap: the switch got %v, want 200", res)
+	}
+
+	// At the header-line cap the response passes the cap and is relayed
+	// (counted out); the private socket's send ceiling, not the cap, stops
+	// it reaching the switch.
+	rrs.Store(0)
+	long.Store(int64(capHeaderLine.Max()))
+	out := h.srv.metrics.Snapshot().ResponsesOut["2xx"]
+	drops := structDrops(h, capHeaderLine)
+	_ = message(1500 * time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for h.srv.metrics.Snapshot().ResponsesOut["2xx"] <= out {
+		if time.Now().After(deadline) {
+			t.Fatal("at the header_line cap: the response was never relayed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := structDrops(h, capHeaderLine); got != drops {
+		t.Errorf("structure drops header_line = %d at the cap, want %d", got, drops)
 	}
 }
 

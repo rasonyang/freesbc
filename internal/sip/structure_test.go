@@ -46,6 +46,16 @@ func xLines(n int) []string {
 	return repeat(n, func(i int) string { return fmt.Sprintf("X-Pad-%d: v", i) })
 }
 
+// sized pads prefix with a's to exactly n bytes.
+func sized(prefix string, n int) string {
+	return prefix + strings.Repeat("a", n-len(prefix))
+}
+
+// contactLine is a Contact as sipgo writes it back, n bytes long.
+func contactLine(n int) string {
+	return sized("Contact: <sip:a@192.0.2.1>;+sip.instance=\"<urn:uuid:00000000-0000-1000-8000-000000000001>\";p=", n)
+}
+
 func joinLists(lists ...[]string) []string {
 	var out []string
 	for _, l := range lists {
@@ -123,6 +133,42 @@ func TestOverLimit(t *testing.T) {
 		{"via and headers over", joinLists(repeat(maxVia+1, viaLine), xLines(maxHeaders)), limitVia, maxVia + 1},
 		{"route before record-route", joinLists(routes("Record-Route", maxRecordRoute+1), routes("Route", maxRoute+1)),
 			limitRoute, maxRoute + 1},
+
+		{"header line at cap", []string{sized("X-Long: ", maxHeaderLine)}, LimitNone, 0},
+		{"header line over cap", []string{sized("X-Long: ", maxHeaderLine+1)}, limitHeaderLine, maxHeaderLine + 1},
+		// A typed header is measured as sipgo writes it back; these lines
+		// are written in that form.
+		{"typed header at cap", []string{contactLine(maxHeaderLine)}, LimitNone, 0},
+		{"typed header over cap", []string{contactLine(maxHeaderLine + 1)}, limitHeaderLine, maxHeaderLine + 1},
+		{"typed via over cap", []string{sized(viaLine(0)+";x=", maxHeaderLine+1)}, limitHeaderLine, maxHeaderLine + 1},
+		// A compact name counts in full: m: is written back as Contact:, so
+		// this line of 6 bytes under the cap is measured one over it.
+		{"compact name at cap", []string{"m:" + strings.TrimPrefix(contactLine(maxHeaderLine), "Contact:")},
+			LimitNone, 0},
+		{"compact name over cap", []string{"m:" + strings.TrimPrefix(contactLine(maxHeaderLine+1), "Contact:")},
+			limitHeaderLine, maxHeaderLine + 1},
+		// Whitespace sipgo trims is not counted: around the colon, at the
+		// ends of the value, and each fold's line break and indent, which
+		// becomes one space.
+		{"trimmed whitespace", []string{"X-Long:" + strings.Repeat(" ", 100) + sized("", maxHeaderLine-len("X-Long: ")) + "\t  "},
+			LimitNone, 0},
+		{"folded at cap", []string{sized("Subject: ", maxHeaderLine/2) + "\r\n\t\t  " + sized("", maxHeaderLine/2-1)},
+			LimitNone, 0},
+		{"folded over cap", []string{sized("Subject: ", maxHeaderLine/2) + "\r\n\t\t  " + sized("", maxHeaderLine/2)},
+			limitHeaderLine, maxHeaderLine + 1},
+		// A list sipgo splits is measured per entry, as it writes one line
+		// per entry; any other comma list is one header.
+		{"contact list per entry", []string{contactLine(maxHeaderLine) + ", " +
+			strings.TrimPrefix(contactLine(maxHeaderLine), "Contact: ")}, LimitNone, 0},
+		{"contact list entry over cap", []string{contactLine(100) + ", " +
+			strings.TrimPrefix(contactLine(maxHeaderLine+1), "Contact: ")}, limitHeaderLine, maxHeaderLine + 1},
+		{"generic list is one header", []string{"Allow: " + strings.Join(repeat(maxHeaderLine/7, func(int) string { return "INVITE" }), ",")},
+			limitHeaderLine, len("Allow: ") + maxHeaderLine/7*7 - 1},
+		// Entry caps report before the line, the line before the total.
+		{"via and header line over", joinLists(repeat(maxVia+1, viaLine), []string{sized("X-Long: ", maxHeaderLine+1)}),
+			limitVia, maxVia + 1},
+		{"header line and headers over", joinLists(xLines(maxHeaders), []string{sized("X-Long: ", maxHeaderLine+1)}),
+			limitHeaderLine, maxHeaderLine + 1},
 	}
 	for _, c := range cases {
 		got, n := OverLimit(parseCap(t, capMsg(c.lines...)).(*sip.Request))
@@ -179,21 +225,44 @@ func TestOverLimitBuiltMessage(t *testing.T) {
 
 func TestLimitNames(t *testing.T) {
 	want := map[Limit]string{LimitNone: "none", limitVia: "via", limitRoute: "route",
-		limitRecordRoute: "record_route", limitHeaders: "headers", NumLimits: "unknown", -1: "unknown"}
+		limitRecordRoute: "record_route", limitHeaderLine: "header_line", limitHeaders: "headers",
+		NumLimits: "unknown", -1: "unknown"}
 	for l, s := range want {
 		if l.String() != s {
 			t.Errorf("Limit(%d).String() = %q, want %q", int(l), l.String(), s)
 		}
 	}
 	if LimitNone.Max() != 0 || limitVia.Max() != maxVia || limitRoute.Max() != maxRoute ||
-		limitRecordRoute.Max() != maxRecordRoute || limitHeaders.Max() != maxHeaders || NumLimits.Max() != 0 {
+		limitRecordRoute.Max() != maxRecordRoute || limitHeaderLine.Max() != maxHeaderLine ||
+		limitHeaders.Max() != maxHeaders || NumLimits.Max() != 0 {
 		t.Error("Limit.Max does not match the constants")
 	}
 }
 
-func TestOverLimitDoesNotAllocate(t *testing.T) {
-	req := parseCap(t, capMsg(joinLists(repeat(maxVia, viaLine), xLines(20))...)).(*sip.Request)
-	if n := testing.AllocsPerRun(100, func() { OverLimit(req) }); n != 0 {
-		t.Errorf("allocs = %v, want 0", n)
+// OverLimit measures each header through its own StringWrite into a
+// counter. It is not allocation-free: the counter is one allocation per
+// call, and a typed header costs what its StringWrite costs (most for a
+// Via, whose StringWrite builds its value string). A generic header, the
+// kind a flood of headers is made of, costs nothing.
+func TestOverLimitGenericHeadersDoNotAllocate(t *testing.T) {
+	base := parseCap(t, capMsg()).(*sip.Request)
+	many := parseCap(t, capMsg(append(xLines(maxHeaders-capBase-1), sized("X-Long: ", maxHeaderLine))...)).(*sip.Request)
+	a := testing.AllocsPerRun(100, func() { OverLimit(base) })
+	b := testing.AllocsPerRun(100, func() { OverLimit(many) })
+	if b != a {
+		t.Errorf("allocs = %v with %d generic headers, %v without: want the same", b, maxHeaders-capBase, a)
+	}
+}
+
+// The header-line measure is the line sipgo writes back for the header.
+func TestOverLimitMeasuresWrittenLine(t *testing.T) {
+	req := parseCap(t, capMsg(viaLine(3), "m: <sip:a@192.0.2.1>;expires=60, <sip:b@192.0.2.2>",
+		"Route: <sip:p1.example.com;lr>", "X-Long:   b  ", "Subject: a\r\n  b")).(*sip.Request)
+	for _, h := range req.Headers() {
+		var n lineLen
+		h.StringWrite(&n)
+		if int(n) != len(h.String()) {
+			t.Errorf("%s: measured %d, written %d", h.Name(), n, len(h.String()))
+		}
 	}
 }
