@@ -28,7 +28,7 @@ import (
 //   - the TLS handshake and the WebSocket upgrade request, done here, before
 //     sipgo sees the connection, each within streamHandshakeTimeout, so a
 //     stalled client can neither hold sipgo's accept loop nor reach its read
-//     loop;
+//     loop, and a failure of either strikes the source (connstrike.go);
 //   - an idle timeout, and a bound on how long one started message may take
 //     to arrive (the slow-loris guard), enforced with read deadlines driven
 //     by a small framer that follows message boundaries in the byte stream;
@@ -425,11 +425,15 @@ func (l *streamListener) prepare(raw net.Conn) {
 	}
 	switch l.transport {
 	case "tls", "wss":
-		tc := tls.Server(raw, l.tlsConf)
+		saw := &sawBytesConn{Conn: raw}
+		tc := tls.Server(saw, l.tlsConf)
 		c.Conn = tc
 		_ = raw.SetDeadline(time.Now().Add(lim.handshake))
 		if err := tc.Handshake(); err != nil {
 			s.metrics.StreamClosed(closeHandshake)
+			if saw.got {
+				s.connectionStrike(c)
+			}
 			_ = c.Close()
 			return
 		}
@@ -445,6 +449,12 @@ func (l *streamListener) prepare(raw net.Conn) {
 		}
 		if deferred && !l.bindClient(c) {
 			return
+		}
+		// After bindClient, so a same-host proxy's request strikes the
+		// client it names. sipgo answers a refused upgrade and closes the
+		// connection itself, as before; the edge only adds the strike.
+		if upgradeRefused(c.pending) {
+			s.connectionStrike(c)
 		}
 	}
 	select {
@@ -538,7 +548,9 @@ type streamConn struct {
 }
 
 // readUpgrade receives the WebSocket upgrade request into pending, within the
-// handshake timeout, so sipgo's inline Upgrade finds all of it buffered.
+// handshake timeout, so sipgo's inline Upgrade finds all of it buffered. A
+// request that ends early, stalls or outgrows streamUpgradeMax closes the
+// connection and is a connection strike, unless nothing at all was sent.
 func (c *streamConn) readUpgrade() bool {
 	_ = c.Conn.SetReadDeadline(time.Now().Add(c.lim.handshake))
 	var buf []byte
@@ -546,6 +558,7 @@ func (c *streamConn) readUpgrade() bool {
 	for !bytes.Contains(buf, []byte("\r\n\r\n")) {
 		if len(buf) >= streamUpgradeMax {
 			c.l.s.metrics.StreamClosed(closeMalformed)
+			c.l.s.connectionStrike(c)
 			_ = c.Close()
 			return false
 		}
@@ -553,6 +566,9 @@ func (c *streamConn) readUpgrade() bool {
 		buf = append(buf, tmp[:n]...)
 		if err != nil {
 			c.l.s.metrics.StreamClosed(closeHandshake)
+			if len(buf) > 0 {
+				c.l.s.connectionStrike(c)
+			}
 			_ = c.Close()
 			return false
 		}

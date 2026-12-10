@@ -291,9 +291,10 @@ func (s *Server) malformedStrike(info sip.TransportReadProps) {
 }
 
 // admissionSummaryEvery is the period of the admission-drop summary WARN,
-// which covers admission drops and the malformed public reads that strike
-// (malformedStrike), kept apart by kind. An interval with neither logs
-// nothing.
+// which covers admission drops, the malformed public reads that strike
+// (malformedStrike) and the failed connection setups that strike
+// (connectionStrike, connstrike.go), kept apart by kind. An interval with
+// none of them logs nothing.
 const admissionSummaryEvery = time.Minute
 
 // maxSummarySources bounds the per-source counts kept for one summary
@@ -302,31 +303,35 @@ const admissionSummaryEvery = time.Minute
 const maxSummarySources = 1024
 
 // summaryCount is one source's tally for an interval, by kind.
-type summaryCount struct{ admission, malformed int }
+type summaryCount struct{ admission, malformed, connection int }
 
-// dropSummary counts the admission drops and struck malformed reads of one
-// interval: a total per kind and a bounded per-source tally, from which the
-// WARN names the top source by its combined count.
-type dropSummary struct {
-	mu        sync.Mutex
-	admission int
-	malformed int
-	bySrc     map[netip.Addr]summaryCount
-	overflow  bool // some source was not tracked (cap reached)
+func (c *summaryCount) addTo(n summaryCount) {
+	c.admission += n.admission
+	c.malformed += n.malformed
+	c.connection += n.connection
 }
 
-func (d *dropSummary) addAdmission(ip netip.Addr) { d.add(ip, false) }
-func (d *dropSummary) addMalformed(ip netip.Addr) { d.add(ip, true) }
+func (c summaryCount) sum() int { return c.admission + c.malformed + c.connection }
 
-func (d *dropSummary) add(ip netip.Addr, malformed bool) {
+// dropSummary counts the admission drops, struck malformed reads and struck
+// connections of one interval: a total per kind and a bounded per-source
+// tally, from which the WARN names the top source by its combined count.
+type dropSummary struct {
+	mu       sync.Mutex
+	total    summaryCount
+	bySrc    map[netip.Addr]summaryCount
+	overflow bool // some source was not tracked (cap reached)
+}
+
+func (d *dropSummary) addAdmission(ip netip.Addr)  { d.add(ip, summaryCount{admission: 1}) }
+func (d *dropSummary) addMalformed(ip netip.Addr)  { d.add(ip, summaryCount{malformed: 1}) }
+func (d *dropSummary) addConnection(ip netip.Addr) { d.add(ip, summaryCount{connection: 1}) }
+
+func (d *dropSummary) add(ip netip.Addr, n summaryCount) {
 	ip = ip.Unmap().WithZone("")
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if malformed {
-		d.malformed++
-	} else {
-		d.admission++
-	}
+	d.total.addTo(n)
 	if d.bySrc == nil {
 		d.bySrc = map[netip.Addr]summaryCount{}
 	}
@@ -335,11 +340,7 @@ func (d *dropSummary) add(ip netip.Addr, malformed bool) {
 		d.overflow = true
 		return
 	}
-	if malformed {
-		c.malformed++
-	} else {
-		c.admission++
-	}
+	c.addTo(n)
 	d.bySrc[ip] = c
 }
 
@@ -347,17 +348,17 @@ func (d *dropSummary) add(ip netip.Addr, malformed bool) {
 // new one; ok is false when there was nothing to report.
 func (d *dropSummary) take(interval time.Duration) (msg string, ok bool) {
 	d.mu.Lock()
-	adm, mal, by, overflow := d.admission, d.malformed, d.bySrc, d.overflow
-	d.admission, d.malformed, d.bySrc, d.overflow = 0, 0, nil, false
+	total, by, overflow := d.total, d.bySrc, d.overflow
+	d.total, d.bySrc, d.overflow = summaryCount{}, nil, false
 	d.mu.Unlock()
-	if adm+mal == 0 {
+	if total.sum() == 0 {
 		return "", false
 	}
 	var top netip.Addr
 	var topC summaryCount
 	topN := 0
 	for ip, c := range by {
-		if n := c.admission + c.malformed; n > topN || (n == topN && ip.Less(top)) {
+		if n := c.sum(); n > topN || (n == topN && ip.Less(top)) {
 			top, topC, topN = ip, c, n
 		}
 	}
@@ -365,8 +366,9 @@ func (d *dropSummary) take(interval time.Duration) (msg string, ok bool) {
 	if overflow {
 		more = "+"
 	}
-	return fmt.Sprintf("admission drops: %d in %s (%d admission, %d malformed) from %d%s sources, top=%s (%d admission, %d malformed)",
-		adm+mal, interval, adm, mal, len(by), more, top, topC.admission, topC.malformed), true
+	return fmt.Sprintf("admission drops: %d in %s (%d admission, %d malformed, %d connection) from %d%s sources, top=%s (%d admission, %d malformed, %d connection)",
+		total.sum(), interval, total.admission, total.malformed, total.connection, len(by), more,
+		top, topC.admission, topC.malformed, topC.connection), true
 }
 
 // maxWarnedSources bounds the set of sources already warned about. When

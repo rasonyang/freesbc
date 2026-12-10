@@ -346,7 +346,8 @@ type BanInfo struct {
 	// or BanKindUDPSocket.
 	Kind string
 	// Reason is why the ban was recorded (BanReasonScanner,
-	// BanReasonRegister, BanReasonAdmission, BanReasonMalformed).
+	// BanReasonRegister, BanReasonAdmission, BanReasonMalformed,
+	// BanReasonConnection).
 	Reason string
 	// Since is when the ban was first recorded; Until when it lapses.
 	Since, Until time.Time

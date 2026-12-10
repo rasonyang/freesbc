@@ -33,6 +33,10 @@ const (
 	// BanReasonMalformed is a source whose malformed datagrams crossed
 	// shield.admission_ban (a budget shared with BanReasonAdmission).
 	BanReasonMalformed = "malformed"
+	// BanReasonConnection is a source whose failed tls, ws or wss connection
+	// setups crossed shield.admission_ban (a budget shared with
+	// BanReasonAdmission).
+	BanReasonConnection = "connection"
 )
 
 // Ban kinds: which of the three tables an entry lives in.
