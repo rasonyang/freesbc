@@ -186,7 +186,7 @@ type ProxyStats struct {
 	// tls, ws, wss); StreamRefused counts connections refused at accept by
 	// reason (global_cap, ip_cap, banned, rate) and StreamClosed connections
 	// closed by policy by reason (idle, slow, oversize, malformed,
-	// handshake, rate).
+	// handshake, rate, no_pong).
 	StreamConnections map[string]int64  `json:"stream_connections"`
 	StreamRefused     map[string]uint64 `json:"stream_refused_total"`
 	StreamClosed      map[string]uint64 `json:"stream_closed_total"`
