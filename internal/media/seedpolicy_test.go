@@ -35,12 +35,12 @@ func TestPinnedSeedPrivateSDPNeedsNoAlias(t *testing.T) {
 	if got, want := s.rtcp[SideA].dest(), netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(port+1)); got != want {
 		t.Fatalf("rtcp dest = %v, want %v", got, want)
 	}
-	if _, err := fs.WriteToUDP([]byte("early-media"), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: s.RTPPort(SideB)}); err != nil {
+	if _, err := fs.WriteToUDP(rtpWith("early-media"), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: s.RTPPort(SideB)}); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 1500)
 	_ = client.SetReadDeadline(time.Now().Add(time.Second))
-	if n, _, err := client.ReadFromUDP(buf); err != nil || string(buf[:n]) != "early-media" {
+	if n, _, err := client.ReadFromUDP(buf); err != nil || rtpPayload(buf[:n]) != "early-media" {
 		t.Fatalf("client heard %q, %v", buf[:n], err)
 	}
 }
@@ -75,13 +75,13 @@ func TestPinnedSeedSendsOnlyToSignallingSource(t *testing.T) {
 			s.Start()
 
 			priv := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: s.RTPPort(SideB)}
-			if _, err := fs.WriteToUDP([]byte("early-media"), priv); err != nil {
+			if _, err := fs.WriteToUDP(rtpWith("early-media"), priv); err != nil {
 				t.Fatal(err)
 			}
 			buf := make([]byte, 1500)
 			_ = client.SetReadDeadline(time.Now().Add(time.Second))
 			n, _, err := client.ReadFromUDP(buf)
-			if err != nil || string(buf[:n]) != "early-media" {
+			if err != nil || rtpPayload(buf[:n]) != "early-media" {
 				t.Fatalf("signalling source heard %q, %v; want the early media", buf[:n], err)
 			}
 			_ = decoy.SetReadDeadline(time.Now().Add(100 * time.Millisecond))

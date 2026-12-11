@@ -99,7 +99,7 @@ func echoPeerCall(t *testing.T, pubIP, privIP string, lo, hi int, delayed bool, 
 			case <-stop:
 				return
 			case <-tk.C:
-				_, _ = src.WriteToUDP([]byte("S"), pubDst)
+				_, _ = src.WriteToUDP(rtpWith("S"), pubDst)
 			}
 		}
 	})
@@ -112,7 +112,7 @@ func echoPeerCall(t *testing.T, pubIP, privIP string, lo, hi int, delayed bool, 
 			case <-stop:
 				return
 			case <-tk.C:
-				_, _ = sw.WriteToUDP([]byte("W"), privDst)
+				_, _ = sw.WriteToUDP(rtpWith("W"), privDst)
 				sent.Add(1)
 			}
 		}
@@ -125,7 +125,7 @@ func echoPeerCall(t *testing.T, pubIP, privIP string, lo, hi int, delayed bool, 
 				return
 			}
 			peerGot.add()
-			_, _ = adv.WriteToUDP([]byte("E"), pubDst)
+			_, _ = adv.WriteToUDP(rtpWith("E"), pubDst)
 		}
 	})
 	run(func() {
@@ -145,7 +145,7 @@ func echoPeerCall(t *testing.T, pubIP, privIP string, lo, hi int, delayed bool, 
 			if err != nil {
 				return
 			}
-			if n == 1 && buf[0] == 'S' {
+			if rtpPayload(buf[:n]) == "S" {
 				swGot.add()
 			}
 		}

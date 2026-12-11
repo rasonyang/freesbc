@@ -29,9 +29,12 @@ func g711Packet(seq uint16) []byte {
 }
 
 // latchProbe latches dst's side, then sends probes from src until dst
-// receives one, which proves both sides are latched.
+// receives one, which proves both sides are latched. Both endpoints are
+// unvouched, so each needs LatchProbation packets.
 func latchProbe(src, dst *net.UDPConn) bool {
-	_, _ = dst.Write(g711Packet(0)) // latch dst's own side first
+	for range LatchProbation {
+		_, _ = dst.Write(g711Packet(0)) // latch dst's own side first
+	}
 	buf := make([]byte, 2048)
 	for try := 0; try < 60; try++ {
 		_, _ = src.Write(g711Packet(0))

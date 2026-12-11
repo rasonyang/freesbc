@@ -653,13 +653,13 @@ func TestRejectedMediaCountedInStatsAndMetrics(t *testing.T) {
 	d := waitForDialog(t, h, fsip.CallID(invite))
 	pub := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: d.session().rtp.RTPPort(media.SideA)}
 
-	if _, err := phoneRTP.WriteToUDP([]byte("latch"), pub); err != nil {
+	if _, err := phoneRTP.WriteToUDP(rtpPacket(0, 1, 160), pub); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 3*time.Second, "phone latched", func() bool { return d.session().rtp.Stats().A.RTPPacketsRx == 1 })
 	intruder := auditUDP(t)
 	for i := 0; i < 5; i++ {
-		_, _ = intruder.WriteToUDP([]byte("intruder"), pub)
+		_, _ = intruder.WriteToUDP(rtpPacket(0, uint16(i+1), 160), pub)
 	}
 	waitFor(t, 3*time.Second, "rejections counted", func() bool { return d.session().rtp.Stats().A.RTPRejected == 5 })
 	var warned bool

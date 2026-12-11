@@ -151,7 +151,7 @@ func TestPoolBindsRTPBindIP(t *testing.T) {
 // allocated pair lands inside it (RTP even, RTCP = RTP+1, never past
 // MaxPort), the pool exhausts exactly at the range's pair capacity with an
 // error naming the range, and a released port is reused by the next
-// allocation.
+// allocation when it is the only free one.
 func TestPoolRangeBounds(t *testing.T) {
 	p := testPool(20000, 20100)
 
@@ -189,7 +189,9 @@ func TestPoolRangeBounds(t *testing.T) {
 		t.Errorf("exhaustion error %q does not name the configured range", err)
 	}
 
-	// Release one pair → its port is the one reused by the next allocation.
+	// Release one pair → its port is the one reused by the next allocation:
+	// it is in PortQuarantine, but it is the only free pair, and the
+	// quarantine never refuses an allocation.
 	released := pairs[0].RTPPort()
 	pairs[0].Close()
 	p.release(released)
@@ -292,5 +294,141 @@ func TestPoolExcludesSIPPortPair(t *testing.T) {
 				t.Errorf("ExcludedPairs outside the range = %v", got)
 			}
 		})
+	}
+}
+
+// bindNothing is a sweep bind that opens no socket: it hands back the port,
+// so a test can walk a large range without touching the network.
+func bindNothing(port int) (int, error) { return port, nil }
+
+// #402: each allocation starts at a random pair, so consecutive allocations
+// are not the last plus 2, and the pool still hands out every pair it holds
+// (the excluded SIP pair never) before it is exhausted.
+func TestPoolRandomStartHandsOutEveryPair(t *testing.T) {
+	const lo, hi, pairs = 20000, 21999, 1000
+	const sip = 20500
+	p := NewPlanePool("test", func() PlaneParams { return PlaneParams{MinPort: lo, MaxPort: hi} }, sip)
+	par := p.params()
+	seen := map[int]bool{}
+	prev, sequential := -1, 0
+	for i := 0; ; i++ {
+		port, err := sweep(p, par, bindNothing)
+		if errors.Is(err, errSweepExhausted) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if seen[port] || port%2 != 0 || port < lo || port+1 > hi || port == sip {
+			t.Fatalf("allocation %d: port %d (dup %v)", i, port, seen[port])
+		}
+		seen[port] = true
+		// A cursor made every allocation the last plus 2. With a random
+		// start, on a nearly empty pool, each is that with chance 1/1000.
+		if i < 50 && port == prev+2 {
+			sequential++
+		}
+		prev = port
+	}
+	if len(seen) != pairs-1 {
+		t.Fatalf("handed out %d pairs, want %d (all but the SIP pair)", len(seen), pairs-1)
+	}
+	if sequential > 3 {
+		t.Errorf("%d of the first 50 allocations were the last plus 2", sequential)
+	}
+
+	// The sweep starts where pick says and wraps over the whole range.
+	q := NewPlanePool("test", func() PlaneParams { return PlaneParams{MinPort: 20001, MaxPort: 20010} }) // pairs 20002..20008
+	slot := 0
+	q.pick = func(n int) int {
+		if n != 4 {
+			t.Fatalf("pick(%d), want the 4 pairs of the range", n)
+		}
+		return slot
+	}
+	for _, tc := range []struct{ slot, want int }{{3, 20008}, {1, 20004}, {3, 20002}, {3, 20006}} {
+		slot = tc.slot
+		if got, err := sweep(q, q.params(), bindNothing); err != nil || got != tc.want {
+			t.Fatalf("start slot %d: got %d, %v; want %d", tc.slot, got, err, tc.want)
+		}
+	}
+}
+
+// #402: a pair released by a session is passed over for PortQuarantine,
+// softly: when no other pair is free it is handed out rather than fail. A
+// reservation dropped because its bind failed is not quarantined.
+func TestPoolQuarantine(t *testing.T) {
+	now := time.Unix(1000, 0)
+	p := NewPlanePool("test", func() PlaneParams { return PlaneParams{MinPort: 20000, MaxPort: 20009} }) // 5 pairs
+	p.now = func() time.Time { return now }
+	p.pick = func(int) int { return 0 } // every sweep starts at 20000
+	par := p.params()
+	alloc := func() int {
+		t.Helper()
+		port, err := sweep(p, par, bindNothing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return port
+	}
+	if got := alloc(); got != 20000 {
+		t.Fatalf("first allocation %d", got)
+	}
+	p.release(20000)
+	for _, want := range []int{20002, 20004, 20006, 20008} {
+		if got := alloc(); got != want {
+			t.Fatalf("got %d, want %d: the quarantined 20000 must be passed over while others are free", got, want)
+		}
+	}
+	// Every other pair is in use: the quarantined pair is used, not refused.
+	if got := alloc(); got != 20000 {
+		t.Fatalf("full pool: got %d, want the quarantined 20000", got)
+	}
+	if _, err := sweep(p, par, bindNothing); !errors.Is(err, errSweepExhausted) {
+		t.Fatalf("exhausted pool: %v", err)
+	}
+	if in, total := p.Stats(); in != 5 || total != 5 {
+		t.Fatalf("Stats = %d/%d", in, total)
+	}
+
+	// Every free pair still in quarantine (1 ms before it ends): the sweep
+	// takes the first it passed over rather than fail.
+	p.release(20000)
+	p.release(20004)
+	p.release(20006)
+	now = now.Add(PortQuarantine - time.Millisecond)
+	if got := alloc(); got != 20000 {
+		t.Fatalf("all free pairs quarantined: got %d, want 20000", got)
+	}
+	// Once its quarantine is over, a released pair is an ordinary free one:
+	// 20004 is the first free pair from the start, ahead of 20000, which was
+	// released again just now.
+	p.release(20000)
+	now = now.Add(time.Millisecond)
+	if got := alloc(); got != 20004 {
+		t.Fatalf("after PortQuarantine: got %d, want 20004", got)
+	}
+	now = now.Add(PortQuarantine)
+	if got := alloc(); got != 20000 {
+		t.Fatalf("after its own PortQuarantine: got %d, want 20000", got)
+	}
+
+	// A failed bind drops its reservation without quarantine.
+	p.release(20000)
+	now = now.Add(PortQuarantine)
+	failOnce := true
+	got, err := sweep(p, par, func(port int) (int, error) {
+		if failOnce {
+			failOnce = false
+			return 0, errors.New("in use by another process")
+		}
+		return port, nil
+	})
+	if err != nil || got == 20000 {
+		t.Fatalf("failed-bind sweep: got %d, %v", got, err)
+	}
+	p.release(got)
+	now = now.Add(PortQuarantine)
+	if got := alloc(); got != 20000 {
+		t.Fatalf("a port whose bind failed was quarantined: got %d", got)
 	}
 }

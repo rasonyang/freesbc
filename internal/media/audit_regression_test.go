@@ -327,7 +327,7 @@ func TestAuditMED005RelatchKeepsSendingToNewAddress(t *testing.T) {
 	s.Start()
 	// The original B latches by sending, as a live peer does.
 	pubB := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: s.RTPPort(SideB)}
-	if _, err := oldB.WriteToUDP([]byte("b-audio"), pubB); err != nil {
+	if _, err := oldB.WriteToUDP(rtpWith("b-audio"), pubB); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(50 * time.Millisecond)
@@ -339,11 +339,11 @@ func TestAuditMED005RelatchKeepsSendingToNewAddress(t *testing.T) {
 	buf := make([]byte, 1500)
 	got := false
 	for i := 0; i < 10 && !got; i++ {
-		if _, err := a.WriteToUDP([]byte("a-audio"), pubA); err != nil {
+		if _, err := a.WriteToUDP(rtpWith("a-audio"), pubA); err != nil {
 			t.Fatal(err)
 		}
 		_ = newB.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-		if n, _, err := newB.ReadFromUDP(buf); err == nil && string(buf[:n]) == "a-audio" {
+		if n, _, err := newB.ReadFromUDP(buf); err == nil && rtpPayload(buf[:n]) == "a-audio" {
 			got = true
 		}
 	}
@@ -397,6 +397,7 @@ func TestAuditP1012RelayBufferMatchesMaxPacketSize(t *testing.T) {
 	defer s.Close()
 	a := auditUDP(t, "127.0.0.1")
 	b := auditUDP(t, "127.0.0.1")
+	s.SetRemote(SideA, auditAddrPort(a)) // vouched: a's first packet latches
 	s.SetRemote(SideB, auditAddrPort(b))
 	s.Start()
 	pubA := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: s.RTPPort(SideA)}
@@ -406,6 +407,7 @@ func TestAuditP1012RelayBufferMatchesMaxPacketSize(t *testing.T) {
 		for i := range pkt {
 			pkt[i] = byte(i)
 		}
+		copy(pkt, rtpWith("")) // a valid RTP header: the gate passes it
 		if _, err := a.WriteToUDP(pkt, pubA); err != nil {
 			t.Fatal(err)
 		}

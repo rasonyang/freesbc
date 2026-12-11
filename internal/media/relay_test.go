@@ -32,20 +32,20 @@ func dialSide(t *testing.T, s *Session, side Side) *net.UDPConn {
 	return conn
 }
 
-// pump sends payload from src until dst receives exactly it, tolerating
-// earlier packets still in flight. Both endpoints must already have sent
-// one packet so their side is latched.
+// pump sends an RTP packet carrying payload from src until dst receives
+// it, tolerating earlier packets still in flight. dst's side must already
+// be latched (sendProbation); src's latches on the way if it is not.
 func pump(t *testing.T, src, dst *net.UDPConn, payload string) {
 	t.Helper()
 	buf := make([]byte, 1500)
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		if _, err := src.Write([]byte(payload)); err != nil {
+		if _, err := src.Write(rtpWith(payload)); err != nil {
 			t.Fatal(err)
 		}
 		_ = dst.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 		n, err := dst.Read(buf)
-		if err == nil && string(buf[:n]) == payload {
+		if err == nil && rtpPayload(buf[:n]) == payload {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -59,13 +59,10 @@ func TestRelayForwardsBothDirections(t *testing.T) {
 	s.Start()
 	ea := dialSide(t, s, SideA)
 	eb := dialSide(t, s, SideB)
-	// First packet from each endpoint latches its side.
-	if _, err := ea.Write([]byte("latch-a")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := eb.Write([]byte("latch-b")); err != nil {
-		t.Fatal(err)
-	}
+	// Neither side is seeded, so each endpoint is unvouched: its probation
+	// run latches its side.
+	sendProbation(t, ea, "latch-a")
+	sendProbation(t, eb, "latch-b")
 	pump(t, ea, eb, "ping-from-a")
 	pump(t, eb, ea, "pong-from-b")
 }
@@ -75,18 +72,17 @@ func TestRelayDropsHijackPackets(t *testing.T) {
 	s.Start()
 	ea := dialSide(t, s, SideA)
 	eb := dialSide(t, s, SideB)
-	if _, err := ea.Write([]byte("latch-a")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := eb.Write([]byte("latch-b")); err != nil {
-		t.Fatal(err)
-	}
+	sendProbation(t, ea, "latch-a")
+	sendProbation(t, eb, "latch-b")
 	pump(t, ea, eb, "establish")
 
-	// Same IP, different source port: must be dropped, latch must not move.
+	// Same IP, different source port: must be dropped, latch must not move,
+	// however long the run (probation only fills an empty latch).
 	hijacker := dialSide(t, s, SideA)
-	if _, err := hijacker.Write([]byte("evil")); err != nil {
-		t.Fatal(err)
+	for i := 0; i < 2*LatchProbation; i++ {
+		if _, err := hijacker.Write(rtpWith("evil")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	buf := make([]byte, 1500)
 	_ = eb.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
@@ -95,7 +91,7 @@ func TestRelayDropsHijackPackets(t *testing.T) {
 		if err != nil {
 			break // drained: nothing (more) arrived
 		}
-		if string(buf[:n]) == "evil" {
+		if rtpPayload(buf[:n]) == "evil" {
 			t.Fatal("hijack packet was forwarded")
 		}
 	}
@@ -134,10 +130,10 @@ func TestRelayActivityDefersTimeout(t *testing.T) {
 	// from both sides (the watchdog watches each direction, P2-MED-004).
 	stop := time.Now().Add(1500 * time.Millisecond)
 	for time.Now().Before(stop) {
-		if _, err := ea.Write([]byte("keepalive")); err != nil {
+		if _, err := ea.Write(rtpWith("keepalive")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := eb.Write([]byte("keepalive")); err != nil {
+		if _, err := eb.Write(rtpWith("keepalive")); err != nil {
 			t.Fatal(err)
 		}
 		select {

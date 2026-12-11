@@ -95,12 +95,11 @@ func NewWebRTCSession(leg *WebRTCLeg, privPool *PlanePool, cfg WebRTCSessionConf
 		leg:      leg,
 		priv:     priv,
 		privPool: privPool,
-		privRTP:  &latch{mode: cfg.PrivateLatch, allowLoopback: par.AllowLoopback},
-		privRTCP: &latch{mode: cfg.PrivateLatch, allowLoopback: par.AllowLoopback},
 		timeout:  timeout,
 		log:      cfg.Log,
 		done:     make(chan struct{}),
 	}
+	s.privRTP, s.privRTCP = newLatchPair(cfg.PrivateLatch, par.AllowLoopback, DestPolicy{})
 	s.rep = newLatchReporter(cfg.Log, &s.counters, [2]string{cfg.PublicPlane, privPool.name}, [2]*planeBudget{nil, &privPool.rejectBudget})
 	return s, nil
 }
@@ -266,8 +265,8 @@ func (s *WebRTCSession) privateToPublic(conn net.Conn, out *SRTPContext, rtpKind
 			continue // oversize: forwarding it would forward a truncation
 		}
 		now := time.Now()
-		if !s.rep.observe(SideB, rtpKind, src, lat.decide(src, now)) {
-			continue // pre-latch source mismatch, or post-latch hijack
+		if !s.rep.observe(SideB, rtpKind, src, lat.decide(src, buf[:n], now, false)) {
+			continue // not RTP/RTCP, pre-latch source mismatch, or post-latch hijack
 		}
 		if !s.leg.mediaVerified() {
 			// Never send media to an unverified DTLS peer. Latching the

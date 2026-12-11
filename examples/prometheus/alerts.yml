@@ -106,8 +106,10 @@ groups:
         annotations:
           summary: The media latch is refusing packets
           description: >-
-            RTP packets arrive from a source the latch refuses; a SIP ALG, a
-            wrong SDP port or a stray sender. Grouped by job, instance and
+            RTP packets arrive from a source the latch refuses, or datagrams
+            that are not RTP reach an RTP port; a SIP ALG, a wrong SDP port,
+            a stray sender, or an endpoint's STUN or empty keep-alives.
+            Grouped by job, instance and
             plane so the alert names the node and the side
             (docs/design.md#84-latching,
             docs/troubleshooting.md#rtp-silence-reasonrtp_silence).

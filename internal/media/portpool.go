@@ -6,6 +6,8 @@
 package media
 
 import (
+	crand "crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -18,6 +20,14 @@ import (
 // ErrPortsExhausted is returned when no free port pair is left in the
 // configured range; the signaling plane maps it to 503.
 var ErrPortsExhausted = errors.New("media: RTP port range exhausted")
+
+// PortQuarantine is how long a pair released at the end of a session is
+// passed over by later allocations, so a stray packet still in flight to the
+// old call (or a sender that kept spraying it) does not meet a new call on
+// the same port. The quarantine is soft: a sweep that finds no other free
+// pair takes a quarantined one rather than fail, so it never lowers the
+// pool's capacity.
+const PortQuarantine = 2 * time.Second
 
 // portPair is one bound socket pair: RTP on an even port, RTCP on RTP+1.
 type portPair struct {
@@ -119,9 +129,17 @@ type PlanePool struct {
 	// holds on this pool's bind address. Fixed at construction.
 	excluded map[int]struct{}
 
-	mu     sync.Mutex
-	inUse  map[int]struct{} // RTP (even) ports currently allocated
-	cursor int              // next candidate RTP port
+	mu    sync.Mutex
+	inUse map[int]struct{} // RTP (even) ports currently allocated
+	// released is when each RTP port was last released by a finished
+	// session (release), for PortQuarantine. An entry goes when its port is
+	// reserved again, so the map holds at most one entry per free pair.
+	released map[int]time.Time
+
+	// now and pick are test seams: the clock (nil = time.Now) and the
+	// random first pair of a sweep (nil = randomSlot).
+	now  func() time.Time
+	pick func(n int) int
 }
 
 // NewPlanePool builds a pool whose range and bind address come from params
@@ -138,7 +156,14 @@ func NewPlanePool(name string, params func() PlaneParams, reserved ...int) *Plan
 			ex[port&^1] = struct{}{}
 		}
 	}
-	return &PlanePool{name: name, params: params, excluded: ex, inUse: make(map[int]struct{})}
+	return &PlanePool{name: name, params: params, excluded: ex, inUse: make(map[int]struct{}), released: make(map[int]time.Time)}
+}
+
+func (p *PlanePool) clock() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
 }
 
 // ExcludedPairs returns the even RTP port of every pair inside [lo, hi]
@@ -163,12 +188,12 @@ func (p *PlanePool) isExcluded(port int) bool {
 	return ok
 }
 
-// allocatePair binds the next free RTP/RTCP pair. Ports occupied by other
-// processes are skipped; a full sweep with no free pair returns an
-// ErrPortsExhausted error naming the configured range. The cursor walks
-// only even ports inside [lo, hi] and wraps before hi, so a pair (port,
-// port+1) can never be bound outside the configured range — even when hi
-// is odd or lo is odd.
+// allocatePair binds a free RTP/RTCP pair, starting the search at a random
+// pair (see sweep). Ports occupied by other processes are skipped; a full
+// sweep with no free pair returns an ErrPortsExhausted error naming the
+// configured range. The sweep walks only even ports inside [lo, hi] and
+// wraps before hi, so a pair (port, port+1) can never be bound outside the
+// configured range — even when hi is odd or lo is odd.
 func (p *PlanePool) allocatePair() (*portPair, error) {
 	return p.allocatePairWith(p.params())
 }
@@ -202,56 +227,96 @@ func (p *PlanePool) allocateSingle() (*net.UDPConn, error) {
 // errSweepExhausted ends a sweep that tried every pair in the range.
 var errSweepExhausted = errors.New("media: sweep exhausted")
 
-// sweep walks the range from the cursor, one even port per candidate.
+// sweep walks the range one even port per candidate, from a random pair
+// and wrapping, so the ports a call gets do not tell anyone the next call's.
 // Each candidate is reserved in inUse under mu, then bound with mu
 // released; a bind that fails (another process holds the port) drops the
-// reservation and moves on. At most one full lap is tried.
+// reservation and moves on. The first lap passes over pairs still in
+// PortQuarantine; only when it found no other pair and skipped one does a
+// second lap take quarantined pairs too, so every pair the range holds can
+// still be handed out.
 func sweep[T any](p *PlanePool, par PlaneParams, bind func(port int) (T, error)) (T, error) {
 	lo, hi := int(par.MinPort), int(par.MaxPort)
 	if lo%2 != 0 {
 		lo++ // RTP ports are even by convention
 	}
-	pairs := (hi-lo+1)/2 - len(p.ExcludedPairs(lo, hi))
 	var zero T
-	for tried := 0; tried < pairs; tried++ {
-		port, ok := p.reserveNext(lo, hi)
-		if !ok {
-			continue // this candidate is already in use
+	slots := (hi - lo + 1) / 2 // pairs in the range, excluded ones included
+	if slots <= 0 {
+		return zero, errSweepExhausted
+	}
+	start := p.startSlot(slots)
+	now := p.clock()
+	for _, takeQuarantined := range [2]bool{false, true} {
+		skipped := false
+		for i := 0; i < slots; i++ {
+			port := lo + 2*((start+i)%slots)
+			switch p.reserve(port, now, takeQuarantined) {
+			case reserveTaken:
+				continue
+			case reserveQuarantined:
+				skipped = true
+				continue
+			}
+			v, err := bind(port)
+			if err != nil {
+				p.unreserve(port) // occupied by another process
+				continue
+			}
+			return v, nil
 		}
-		v, err := bind(port)
-		if err != nil {
-			p.release(port) // occupied by another process
-			continue
+		if !skipped {
+			break
 		}
-		return v, nil
 	}
 	return zero, errSweepExhausted
 }
 
-// reserveNext takes the next candidate port from the cursor and, when it
-// is free in this pool, reserves it. ok=false means the candidate was
-// already reserved; the cursor has still moved on.
-func (p *PlanePool) reserveNext(lo, hi int) (port int, ok bool) {
+// startSlot is the random pair index, in [0, n), a sweep starts from.
+func (p *PlanePool) startSlot(n int) int {
+	if p.pick != nil {
+		return p.pick(n)
+	}
+	return randomSlot(n)
+}
+
+// randomSlot is a uniform-enough index in [0, n) from crypto/rand: the
+// modulo bias of a 64-bit draw over at most 32768 pairs is negligible.
+func randomSlot(n int) int {
+	var b [8]byte
+	_, _ = crand.Read(b[:]) // never fails: crypto/rand.Read aborts the process instead
+	return int(binary.LittleEndian.Uint64(b[:]) % uint64(n))
+}
+
+// reserveResult is what reserve did with one candidate.
+type reserveResult uint8
+
+const (
+	reserved           reserveResult = iota // now in inUse: bind it
+	reserveTaken                            // excluded, or already in use
+	reserveQuarantined                      // free but released less than PortQuarantine ago
+)
+
+// reserve enters the RTP port of one candidate pair in inUse when it is
+// free in this pool and, unless takeQuarantined, not in PortQuarantine at
+// now.
+func (p *PlanePool) reserve(port int, now time.Time, takeQuarantined bool) reserveResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.cursor < lo || p.cursor+1 > hi {
-		p.cursor = lo
-	}
-	for {
-		port = p.cursor
-		p.cursor += 2
-		if p.cursor+1 > hi {
-			p.cursor = lo
-		}
-		if !p.isExcluded(port) {
-			break
-		}
+	if p.isExcluded(port) {
+		return reserveTaken
 	}
 	if _, used := p.inUse[port]; used {
-		return port, false
+		return reserveTaken
+	}
+	if at, ok := p.released[port]; ok {
+		if !takeQuarantined && now.Sub(at) < PortQuarantine {
+			return reserveQuarantined
+		}
+		delete(p.released, port)
 	}
 	p.inUse[port] = struct{}{}
-	return port, true
+	return reserved
 }
 
 // Stats returns the number of RTP port pairs currently allocated and the
@@ -282,8 +347,20 @@ func (p *PlanePool) Stats() (inUse, total int) {
 	return inUse, total
 }
 
-// release returns an RTP port to the pool. The caller closes the sockets.
+// release returns the RTP port of a pair a session used to the pool, in
+// PortQuarantine from now. The caller closes the sockets.
 func (p *PlanePool) release(rtpPort int) {
+	now := p.clock()
+	p.mu.Lock()
+	delete(p.inUse, rtpPort)
+	p.released[rtpPort] = now
+	p.mu.Unlock()
+}
+
+// unreserve drops a reservation that was never used (its bind failed, or
+// the allocation it belonged to failed before anyone learned the port), so
+// no quarantine applies.
+func (p *PlanePool) unreserve(rtpPort int) {
 	p.mu.Lock()
 	delete(p.inUse, rtpPort)
 	p.mu.Unlock()
