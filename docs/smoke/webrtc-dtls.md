@@ -21,9 +21,10 @@ the teardown test (T6).
 | Module | Version |
 |---|---|
 | `github.com/pion/ice/v4` | v4.4.1 |
-| `github.com/pion/dtls/v3` | v3.1.8 |
+| `github.com/pion/dtls/v3` | v3.1.14 |
 | `github.com/pion/srtp/v3` | v3.0.12 |
 | `github.com/pion/transport/v4` | v4.1.0 |
+| `github.com/pion/transport/v5` | v5.0.0 (indirect, through dtls) |
 
 Confirm them with `go list -m github.com/pion/ice/v4 github.com/pion/dtls/v3
 github.com/pion/srtp/v3` in the checkout you build. Record the FreeSBC
@@ -105,10 +106,10 @@ Check the file, then run it:
 | `freesbc_active_webrtc_sessions` | browser media sessions alive now (gauge) |
 | `freesbc_active_media_sessions` | all anchored media sessions, WebRTC included (gauge) |
 | `freesbc_active_sip_dialogs` | confirmed edge dialogs (gauge) |
-| `freesbc_webrtc_ice_failure_total` | browser legs that never completed ICE, including legs closed before they were established (CANCEL, tab closed) |
+| `freesbc_webrtc_ice_failure_total` | browser legs that never completed ICE, including legs closed before they were established (CANCEL, tab closed). A call the switch places and cancels before the browser answers starts no leg and counts nothing |
 | `freesbc_webrtc_dtls_failure_total` | browser legs whose DTLS handshake failed, **including a fingerprint mismatch** |
-| `freesbc_rtp_packets_rx_total` / `_tx_total` | packets relayed, folded in when a session ends |
-| `freesbc_rtp_packets_rejected_total{plane}` | RTP packets the media latch refused (`private`: FreeSWITCH's side); stays 0 in a clean run |
+| `freesbc_rtp_packets_rx_total` / `_tx_total` | packets relayed, finished and live sessions: they rise during a call |
+| `freesbc_rtp_packets_rejected_total{plane}` | packets the media latch refused, and datagrams on a media port that are not RTP or RTCP (`private`: FreeSWITCH's side); stays 0 in a clean run |
 | `freesbc_udp_receive_buffer_errors_total` / `freesbc_udp_in_errors_total` | Linux only: kernel UDP receive drops for the whole network namespace; rx/tx 1.0 does not exclude them |
 | `freesbc_media_ports_in_use` | RTP port pairs held across all pools: +2 per browser call |
 
@@ -137,7 +138,8 @@ of closed network connection` after a leg closes is expected noise.
 
 **Sockets.** The public and private sides share one RTP range but bind
 different local addresses, so filter by local address. Every browser leg
-holds one UDP socket on the public IP and a pair on the private IP:
+holds one UDP socket on the public IP and a pair on the private IP (`ss` is
+Linux; on macOS count the same sockets with `lsof -nP -a -p <pid> -iUDP`):
 
 ```sh
 ss -uanp 'src 203.0.113.7 and sport >= :30000 and sport <= :39999' | grep -c freesbc   # public WebRTC legs
@@ -213,9 +215,10 @@ of the call ending.
    both sides in `stats` (`A` is the browser, `B` FreeSWITCH). The gauges
    and sockets return to baseline, and neither failure counter moved.
 
-Repeat step 3 with `9664` (music on hold): music must play continuously,
-with no gap after the first second (a gap would mean the relay started
-late).
+Repeat step 3 with `9664` (music on hold): music must play continuously
+once it starts (a gap would mean the relay started late). The stock `9664`
+plays 2 s of silence first on a leg without SRTP, which FreeSBC's plain-RTP
+switch leg is; packets still arrive at a steady rate during it.
 
 ### T2: FreeSWITCH calls the browser
 
@@ -224,7 +227,7 @@ late).
    `originate user/1000 9196 XML default` for echo.
 2. **Expected:** the browser rings. FreeSWITCH's INVITE reaches it
    through the SBC (the `proxying INVITE to client` log line shows
-   `webrtc=true`), and the offer the browser sees is the SBC's own
+   `transport=wss`), and the offer the browser sees is the SBC's own
    DTLS-SRTP offer: `m=audio … UDP/TLS/RTP/SAVPF`, `a=ice-lite`, exactly
    one host candidate at `203.0.113.7`, the SBC's fingerprint,
    `a=rtcp-mux` and `a=setup:actpass`. No `10.77.0.x` address appears in
@@ -360,7 +363,9 @@ Make FreeSWITCH ring without answering. A test extension works:
 </extension>
 ```
 
-Dialling an unregistered directory user also rings until the timeout.
+The stock `9180` (`ring_ready`, then an answer after 20 s) gives a shorter
+window without a dialplan change. An unregistered directory user does not
+ring: the stock dialplan answers it into voicemail at once.
 
 1. Record the baseline: the two `ss` counts,
    `freesbc_active_webrtc_sessions`, `freesbc_active_media_sessions` and
