@@ -469,7 +469,9 @@ func waitRejects(t *testing.T, h *harness, r inviteReject, n uint64) {
 	t.Fatalf("invite_rejects{%q} never reached %d", r, n)
 }
 
-// shutting_down: an INVITE arriving once shutdown has begun.
+// shutting_down: an INVITE arriving once shutdown has begun (during the
+// shutdown BYE wait, with the listeners still open) is refused 503 +
+// Retry-After.
 func TestInviteRejectShuttingDown(t *testing.T) {
 	h := startHarness(t, false)
 	h.srv.dialogs.close()
@@ -477,6 +479,9 @@ func TestInviteRejectShuttingDown(t *testing.T) {
 	res := phone.do(t, phone.buildInvite("1001", "2002", "example.com", phoneOfferSDP(30302)), h.publicUDP)
 	if res.StatusCode != 503 {
 		t.Fatalf("got %d, want 503", res.StatusCode)
+	}
+	if ra := res.GetHeader("Retry-After"); ra == nil || ra.Value() != fmt.Sprint(drainRetryAfter) {
+		t.Errorf("Retry-After = %v, want %d", ra, drainRetryAfter)
 	}
 	assertRejects(t, h, map[inviteReject]uint64{rejectShuttingDown: 1})
 }

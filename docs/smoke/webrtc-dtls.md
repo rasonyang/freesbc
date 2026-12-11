@@ -145,9 +145,9 @@ ss -uanp 'src 10.77.0.2 and sport >= :30000 and sport <= :39999' | grep -c frees
 ```
 
 **Stopping FreeSBC.** Stop it only between cases, with no call up. On
-the edge plane, shutdown (SIGINT/SIGTERM) ends every call's media but
-sends no BYE, by design (`docs/design.md` §4.5): a browser still in a
-call only sees its audio stop. That is not a regression.
+the edge plane, shutdown (SIGINT/SIGTERM) sends a BYE to both ends of every
+call still up and ends its media (`docs/design.md` §4.5), so a browser still
+in a call sees it end.
 
 **Goroutines.** FreeSBC does not export a goroutine count. The #16 leak
 left pion ICE goroutines behind while the port was released correctly, so

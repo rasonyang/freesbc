@@ -139,6 +139,10 @@ type Server struct {
 	// tests set it.
 	ackWait atomic.Int64
 
+	// byeWait, when non-zero, replaces shutdownByeWait (nanoseconds). Only
+	// tests set it.
+	byeWait atomic.Int64
+
 	// ackMiss keeps the recent 2xx ACK misses (ack.go).
 	ackMiss ackMissTracker
 
@@ -672,6 +676,12 @@ func (s *Server) pruneExpiredRegistrations() int {
 
 // Run binds every listener and blocks until ctx is cancelled. It returns
 // the first fatal bind error, or nil on clean shutdown.
+//
+// Shutdown is graceful: new dialogs are refused (503 + Retry-After), both
+// ends of every confirmed call get a BYE while the listeners are still open
+// (byeOnShutdown), Run waits at most shutdownByeWait for the answers, and
+// only then closes the sockets and ends what is left. Early dialogs get no
+// CANCEL; they end with the rest.
 func (s *Server) Run(ctx context.Context) error {
 	if _, err := CheckLocalAddr("public.bind", s.boot.PublicBind()); err != nil {
 		return err
@@ -920,18 +930,70 @@ func (s *Server) Run(ctx context.Context) error {
 	// still up: an INVITE handler still in flight can then open no dialog
 	// and attach no media (it answers 503, and a session it already
 	// allocated is closed by attach), so nothing is allocated after this
-	// point or outlives Run (audit P2-EDG-027). Then close the listeners
-	// and wait for them, and end every dialog: every media session is torn
-	// down explicitly, so no socket, port reservation or relay goroutine
-	// outlives Run. There is no BYE on this plane's shutdown: the calls
-	// are dropped (docs/design.md §4.5).
+	// point or outlives Run (audit P2-EDG-027). Then end every confirmed
+	// call with a BYE to both ends, still over the open listeners and
+	// stream connections, and wait at most shutdownByeWait for the answers
+	// (byeOnShutdown). Then close the listeners and wait for them, and end
+	// every dialog left (early ones, which get no CANCEL): every media
+	// session is torn down explicitly, so no socket, port reservation or
+	// relay goroutine outlives Run (docs/design.md §4.5). A second signal
+	// during the wait ends the process (withSignals, cmd/freesbc).
 	s.dialogs.close()
 	s.subs.close()
+	s.byeOnShutdown()
 	listenCancel()
 	wg.Wait()
 	s.dialogs.closeAll()
 	s.subs.closeAll()
 	return runErr
+}
+
+// shutdownByeWait bounds how long a graceful shutdown waits for the BYEs it
+// sends to both ends of every confirmed call to be answered, before the
+// listeners close. It is fixed, not scaled with the number of calls: every
+// BYE goes out at once, and an end that has not answered by then is left to
+// its own timers.
+const shutdownByeWait = 2 * time.Second
+
+// byeBudget is shutdownByeWait unless a test changed it.
+func (s *Server) byeBudget() time.Duration {
+	if d := s.byeWait.Load(); d > 0 {
+		return time.Duration(d)
+	}
+	return shutdownByeWait
+}
+
+// byeOnShutdown ends every confirmed call with reason shutdown and sends a
+// BYE to both of its ends (byeBothEnds), then returns once every BYE is
+// answered or has failed, or after byeBudget, whichever comes first. Run
+// calls it after closing the dialog table, so no new call can begin
+// meanwhile, and before the listeners close, so each BYE leaves by the
+// socket or stream connection its end is reached on. Early dialogs are left
+// to closeAll and get no CANCEL; a call answered during the wait is ended
+// there too, without a BYE.
+func (s *Server) byeOnShutdown() {
+	up := s.dialogs.confirmedDialogs()
+	if len(up) == 0 {
+		return
+	}
+	wait := s.byeBudget()
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	var wg sync.WaitGroup
+	n := 0
+	for _, d := range up {
+		// A BYE or a timer may have ended the call since the list was
+		// taken; only the end that wins sends the BYEs.
+		if d.end(endShutdown) {
+			s.byeBothEndsUntil(ctx, &wg, d, endShutdown)
+			n++
+		}
+	}
+	s.log.Info("shutting down: sent BYE to both ends of every call", "calls", n, "wait", wait)
+	wg.Wait()
+	if ctx.Err() != nil {
+		s.log.Info("shutting down: stopped waiting for BYE answers", "wait", wait)
+	}
 }
 
 // udpServingTimeout bounds how long Run waits for sipgo to pool its UDP

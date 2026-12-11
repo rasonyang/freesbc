@@ -170,8 +170,8 @@ func (s *Server) rejectInviteAs(fc *inviteFlow, req *sip.Request, tx sip.ServerT
 }
 
 // drainRetryAfter is the Retry-After (seconds) of a 503 refused because the
-// edge is draining: long enough for a carrier or the switch to try another
-// route, short enough to come back soon after a restart.
+// edge is draining or shutting down: long enough for a carrier or the switch
+// to try another route, short enough to come back soon after a restart.
 const drainRetryAfter = 30
 
 // sessionCapRetryAfter is the Retry-After (seconds) of a 503 for a full
@@ -254,6 +254,8 @@ func inviteRetryAfter(rl config.RateLimit) int {
 //     is a carrier call (carrierCall: carrier to switch, or switch to
 //     carrier), checked first so a refused call takes no slot and no rate
 //     token; client calls in both directions are admitted;
+//   - 503 + Retry-After once shutdown has begun (the dialog table is
+//     closed), for every direction;
 //   - 482 when the INVITE merges with one still in progress (RFC 3261
 //     §8.2.2.2: same Call-ID and From tag as a transaction the proxy is
 //     already working on);
@@ -278,7 +280,7 @@ func (s *Server) beginDialog(fc *inviteFlow, req *sip.Request, tx sip.ServerTran
 	d, res := s.dialogs.begin(req, callerPlane, limit)
 	switch res {
 	case beginClosed:
-		s.rejectInvite(fc, req, tx, 503, "Service Unavailable", rejectShuttingDown)
+		s.rejectBusy(fc, req, tx, drainRetryAfter, rejectShuttingDown, "rejecting call: shutting down")
 		return nil, false
 	case beginMerged:
 		s.rejectInvite(fc, req, tx, 482, "Loop Detected", rejectLoopDetected)

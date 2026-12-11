@@ -110,9 +110,11 @@ The switch reaches an agent through the Contact stored at registration, which na
 A call that was on a lost node has no media and no BYE, because FreeSBC's own watchdog (5 minutes) is gone with the node. Configure the switch so that it tears the channel down.
 
 - FreeSWITCH: `rtp-timeout-sec` (60 on both profiles in the example). Exercised: a call that lost its node was hung up with `MEDIA_TIMEOUT` 60 s after the stop. The profile default of 300 would have held it five minutes.
-- Asterisk: `rtp_timeout` (30 shipped; the test used 10). Exercised with a node killed (`docker kill`): the channels were torn down "for lack of audio RTP activity", and not while media flowed. A graceful stop of FreeSBC sends BYEs. The shipped 30 and `rtp_timeout_hold` for held calls were not exercised.
+- Asterisk: `rtp_timeout` (30 shipped; the test used 10). Exercised with a node killed (`docker kill`): the channels were torn down "for lack of audio RTP activity", and not while media flowed. The shipped 30 and `rtp_timeout_hold` for held calls were not exercised.
 
 Keep the value above the longest silence a far end can send.
+
+A graceful stop is different. On SIGTERM or SIGINT (`systemctl stop` or `restart`) FreeSBC sends a BYE to both ends of every call still up, before it closes its sockets, and waits at most 2 s for the answers. The switch and the far end hang up at once and need no timeout. A second signal during that wait exits at once: the BYEs have gone out by then, but a lost one is not retransmitted.
 
 ## Clients
 
@@ -128,7 +130,7 @@ Use this for an upgrade, a config change that is restart-only (everything except
 1. Make sure node B is up and healthy (`GET /api/health` on B).
 2. `POST /api/drain` on A. New carrier calls move to B (`503` to the carrier and to the switch's gateway; FreeSWITCH also takes the gateway DOWN through its ping). Agents attached to A keep taking and placing calls, and registrations keep refreshing.
 3. Poll `GET /api/drain` on A until `active_calls` is 0, or give up after a timeout of your choice. `active_calls` is also in `GET /api/status` and the metric is `freesbc_active_calls`; `freesbc_edge_draining` is 1 while draining.
-4. Restart A. It starts not draining. Its clients reconnect and register again; the switch's stale Contacts on A fail until they do (see "Agents").
+4. Restart A. A call still up on A at the restart (when the poll gave up) gets a BYE at both ends (see "Media timeout"). A starts not draining. Its clients reconnect and register again; the switch's stale Contacts on A fail until they do (see "Agents").
 5. Wait until A is back (health ok; on FreeSWITCH the next ping brings the gateways UP, about 40 s; on Asterisk the next INVITE to A succeeds). Repeat from step 2 for B.
 
 ```sh

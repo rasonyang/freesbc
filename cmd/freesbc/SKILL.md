@@ -17,7 +17,7 @@ FreeSBC is a stateful SIP proxy that sits between the public internet and one SI
 - `${VAR}` values (such as `admin.password_hash`) come from `/etc/freesbc/freesbc.env`, which `check` does not read; see "Environment file" in https://github.com/rasonyang/freesbc/blob/main/docs/install.md for how to check such a config.
 - There is no write API and no SIGHUP, and the watcher (it watches the parent directory) publishes the live file as soon as it is written or replaced, so writing it is itself the action. Stage the change first:
   1. Copy the live file to a candidate that the `freesbc` user can read, edit the candidate, and run both checks on it (`-c <candidate>`).
-  2. Show the person the diff and say what applying it does: a `shield.*` change applies as soon as the file is saved; any other key waits for a restart, which drops calls in progress.
+  2. Show the person the diff and say what applying it does: a `shield.*` change applies as soon as the file is saved; any other key waits for a restart, which ends calls in progress.
   3. Only after they agree, write it to `/etc/freesbc/freesbc.yaml` (owner root:freesbc, mode 0640). For a restart-only change, write it together with the restart they agreed to.
   4. Remove the candidate and any scratch copies. Leave no backup next to the config unless the person asks.
 
@@ -25,7 +25,7 @@ FreeSBC is a stateful SIP proxy that sits between the public internet and one SI
 
 - Only `shield.*` is hot: the file watcher validates and applies it when the file is saved. A bad edit leaves the previous config running and logs the error.
 - Every other key (`public`, `private`, `rtp`, `tls`, all of `edge`, `admin`, `hep`) is read at startup. A save that edits one is still logged as a warning listing the keys, and the running process keeps its old values until restart. The classes are in the "Reload classes" section of config.md.
-- A restart drops every call (no BYE is sent) and loses client bindings, carrier registrations, bans and the drain state. Restart sequence for one node: "Restart and upgrade on one node" in https://github.com/rasonyang/freesbc/blob/main/docs/install.md. In short: record the running version, check the config with `--deploy --local-addresses`, drain (`POST /api/drain`), wait for `active_calls` to reach 0 or a deadline, `systemctl restart freesbc`, verify the version and drain state, make a test call per path. The drain uses the admin API, so the config needs an `admin:` section. With two nodes see https://github.com/rasonyang/freesbc/blob/main/docs/two-node.md.
+- A restart ends every call (both ends get a BYE; a call still ringing is dropped) and loses client bindings, carrier registrations, bans and the drain state. Restart sequence for one node: "Restart and upgrade on one node" in https://github.com/rasonyang/freesbc/blob/main/docs/install.md. In short: record the running version, check the config with `--deploy --local-addresses`, drain (`POST /api/drain`), wait for `active_calls` to reach 0 or a deadline, `systemctl restart freesbc`, verify the version and drain state, make a test call per path. The drain uses the admin API, so the config needs an `admin:` section. With two nodes see https://github.com/rasonyang/freesbc/blob/main/docs/two-node.md.
 - A drain refuses new carrier calls with 503 (and answers carrier OPTIONS 503) while client calls stay admitted. It is a short outage by design.
 
 ## Carriers

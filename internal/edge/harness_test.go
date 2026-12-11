@@ -178,6 +178,9 @@ const harnessPrivatePlaceholder = "192.0.2.250"
 // startHarnessWith).
 const harnessCarrierSources = "127.0.0.1"
 
+// harnessByeWait replaces shutdownByeWait in every harness (newHarnessLog).
+const harnessByeWait = 50 * time.Millisecond
+
 // startHarness brings up the proxy and a fake FreeSWITCH. webrtc adds the
 // ws listener (WebRTC is enabled iff ws or wss is configured).
 func startHarness(t *testing.T, webrtc bool) *harness {
@@ -317,6 +320,11 @@ func newHarnessLog(t *testing.T, yaml string, priv int, handler slog.Handler, op
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Most tests end with a call up and its phone's socket already closed
+	// (cleanups run last-in first-out), so the shutdown BYE to it is never
+	// answered and the stop would wait the whole shutdownByeWait. The BYEs
+	// still go out; the shutdown tests (shutdown_test.go) set the real wait.
+	srv.byeWait.Store(int64(harnessByeWait))
 	l := cfg.Edge.Listen
 	h := &harness{
 		t: t, srv: srv, store: store,
@@ -341,9 +349,13 @@ func newHarnessLog(t *testing.T, yaml string, priv int, handler slog.Handler, op
 }
 
 // run starts the proxy and waits until it serves.
-func (h *harness) run() {
+func (h *harness) run() { h.runWith(context.Background()) }
+
+// runWith is run under parent: ending parent stops the proxy as h.stop
+// does.
+func (h *harness) runWith(parent context.Context) {
 	t := h.t
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	h.cancel = cancel
 	go func() {
 		defer close(h.done)
