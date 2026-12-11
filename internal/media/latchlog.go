@@ -129,10 +129,17 @@ func kindName(rtp bool) string {
 
 func (r *latchReporter) slow(side Side, rtp bool, src netip.AddrPort, v latchVerdict) bool {
 	switch v.ev {
+	case evPending:
+		// An unvouched source's packet before LatchProbation: the normal
+		// start of its stream, neither a refusal nor worth a line.
+		return false
 	case evRefused:
 		r.counters.recordRejected(side, rtp)
-		if v.heldRank == rankNone {
-			return false // nothing latched yet: counted, not logged
+		if v.heldRank == rankNone || v.own {
+			// Nothing latched yet, or a packet that is not RTP/RTCP from
+			// the latched source itself (its keep-alive): counted, not
+			// logged.
+			return false
 		}
 		if n, ok := r.lim.allow(); ok {
 			var held uint64

@@ -15,6 +15,44 @@ import (
 
 func (l *latch) accept(src *net.UDPAddr) bool { return l.acceptFrom(src.AddrPort()) }
 
+// acceptFrom offers the latch one well-formed, unauthenticated packet of
+// its kind from src (testPacket) at its clock and reports whether the
+// packet may be processed. An unvouched source on a loose RTP latch needs
+// LatchProbation of them: see earnFrom.
+func (l *latch) acceptFrom(src netip.AddrPort) bool {
+	return l.decide(src, l.testPacket(), l.clock(), false).ok()
+}
+
+// permitsFrom reports whether decide would take testPacket from src once it
+// authenticated, without latching (the SDES pre-decrypt check).
+func (l *latch) permitsFrom(src netip.AddrPort) bool {
+	return l.permit(src, l.testPacket(), l.clock()).ok()
+}
+
+// earnFrom offers LatchProbation packets from src, the run an unvouched
+// source needs to take an empty loose latch, and reports whether the last
+// was accepted. A vouched source latches on the first and keeps being
+// accepted, so earnFrom works for either.
+func (l *latch) earnFrom(src netip.AddrPort) bool {
+	for i := 1; i < LatchProbation; i++ {
+		l.acceptFrom(src)
+	}
+	return l.acceptFrom(src)
+}
+
+// earn is earnFrom for a *net.UDPAddr.
+func (l *latch) earn(src *net.UDPAddr) bool { return l.earnFrom(src.AddrPort()) }
+
+// testPacket is a well-formed packet of l's kind: an RTP packet with SSRC
+// 0xDEADBEEF (rtpPacket) on an RTP latch, an empty receiver report on an
+// RTCP latch.
+func (l *latch) testPacket() []byte {
+	if l.rtcp {
+		return testRTCPPacket()
+	}
+	return rtpPacket(0, 1, 160)
+}
+
 func (l *latch) target() *net.UDPAddr {
 	if d := l.dest(); d.IsValid() {
 		return net.UDPAddrFromAddrPort(d)

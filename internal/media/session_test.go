@@ -39,10 +39,10 @@ func TestLatchNeverMoves(t *testing.T) {
 	l := &latch{mode: LatchLoose}
 	first := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1111}
 	hijack := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 2222}
-	if !l.accept(first) {
-		t.Fatal("first packet must latch")
+	if !l.earn(first) {
+		t.Fatal("the first source must latch after its probation")
 	}
-	if l.accept(hijack) {
+	if l.earn(hijack) {
 		t.Fatal("a different source must be dropped after latching")
 	}
 	if got := l.target(); got == nil || got.Port != 1111 {
@@ -65,15 +65,16 @@ func TestLatchSymmetricOverridesSDPSeedNAT(t *testing.T) {
 	natSrc := &net.UDPAddr{IP: net.IPv4(183, 241, 147, 126), Port: 50699}
 
 	// Symmetric: seed still provides a provisional destination before any
-	// packet arrives, then the first packet from ANY source latches and
-	// redirects outbound media to the real NATed address.
+	// packet arrives, then a source signalling never named latches once it
+	// has sent LatchProbation packets, and redirects outbound media to the
+	// real NATed address.
 	sym := &latch{mode: LatchLoose}
 	sym.seed(sdpAddr)
 	if got := sym.target(); got == nil || got.String() != sdpAddr.String() {
 		t.Fatalf("seed must provide a provisional destination before the first packet, got %v", got)
 	}
-	if !sym.accept(natSrc) {
-		t.Fatal("symmetric latch must accept the first packet even though its source IP differs from the SDP IP")
+	if !sym.earn(natSrc) {
+		t.Fatal("symmetric latch must accept a stream even though its source IP differs from the SDP IP")
 	}
 	if got := sym.target(); got == nil || !got.IP.Equal(natSrc.IP) || got.Port != natSrc.Port {
 		t.Fatalf("send-destination must relatch to the real packet source, got %v", got)
@@ -128,15 +129,15 @@ func TestSessionRelatchBothKinds(t *testing.T) {
 }
 
 // TestSetLatchModeChangesAcceptBehavior proves setMode actually changes a
-// latch's runtime accept policy: a loose latch accepts a first packet from
+// latch's runtime accept policy: a loose latch accepts a stream from
 // anywhere, and switching it to strict (before anything has latched) makes
 // it reject again until armed — mirroring what a failover winner with a
 // different media_latch than the pre-dial default needs.
 func TestSetLatchModeChangesAcceptBehavior(t *testing.T) {
 	l := &latch{mode: LatchLoose}
 	first := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 1), Port: 5000}
-	if !l.accept(first) {
-		t.Fatal("loose mode must accept the first packet from any source")
+	if !l.earn(first) {
+		t.Fatal("loose mode must accept a stream from any source")
 	}
 
 	l2 := &latch{mode: LatchLoose}
@@ -213,7 +214,7 @@ func TestLatchLooseExactSourceRetakesFromIntruder(t *testing.T) {
 	l.seed(netip.MustParseAddrPort("198.51.100.7:4000"))
 	intruder := &net.UDPAddr{IP: net.IPv4(203, 0, 113, 66), Port: 9999}
 	phone := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 4000}
-	if !l.accept(intruder) {
+	if !l.earn(intruder) {
 		t.Fatal("a loose latch must still accept an unnamed first source (hard NAT)")
 	}
 	if !l.accept(phone) {
@@ -241,7 +242,7 @@ func TestLatchLooseSignallingSourceRetakesFromIntruder(t *testing.T) {
 	l.setSignallingSource(netip.MustParseAddr("183.241.147.126"))
 	intruder := &net.UDPAddr{IP: net.IPv4(203, 0, 113, 66), Port: 9999}
 	phone := &net.UDPAddr{IP: net.IPv4(183, 241, 147, 126), Port: 50699}
-	if !l.accept(intruder) {
+	if !l.earn(intruder) {
 		t.Fatal("a loose latch must still accept an unnamed first source")
 	}
 	if got := l.target(); got == nil || got.String() != intruder.String() {
@@ -446,7 +447,7 @@ func TestLatchFallbackRanks(t *testing.T) {
 	}
 	l = &latch{mode: LatchLoose, now: clock}
 	l.seed(fbAddr("198.51.100.20:20004"))
-	if !l.acceptFrom(stranger) {
+	if !l.earnFrom(stranger) {
 		t.Fatal("rankAny latches first")
 	}
 	now = now.Add(10 * LatchFallback)
@@ -503,7 +504,7 @@ func TestRelatchForgetsSignalledAddress(t *testing.T) {
 	l := &latch{mode: LatchLoose}
 	l.seed(netip.MustParseAddrPort("198.51.100.7:4000"))
 	l.relatch(netip.MustParseAddrPort("198.51.100.8:0"))
-	if !l.accept(&net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 4000}) {
+	if !l.earn(&net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 4000}) {
 		t.Fatal("loose: an unnamed source is still acceptable")
 	}
 	if l.rank != rankAny {

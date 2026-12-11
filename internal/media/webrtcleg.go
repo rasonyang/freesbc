@@ -242,7 +242,7 @@ func NewWebRTCLeg(pool *PlanePool, cfg WebRTCLegConfig) (*WebRTCLeg, error) {
 	ufrag, pwd, err := newICECredentials()
 	if err != nil {
 		_ = conn.Close()
-		pool.release(conn.LocalAddr().(*net.UDPAddr).Port)
+		pool.unreserve(conn.LocalAddr().(*net.UDPAddr).Port) // never advertised: no quarantine
 		return nil, err
 	}
 	l := &WebRTCLeg{

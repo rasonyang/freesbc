@@ -198,12 +198,19 @@ func TestSDESRoundTripRTCP(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer bRTCP.Close()
-			_, _ = bRTCP.Write([]byte{0x80}) // latch B's RTCP
 
 			rr, err := (&rtcp.ReceiverReport{SSRC: 0x01020304}).Marshal()
 			if err != nil {
 				t.Fatal(err)
 			}
+			// B is plain and unvouched: its RTCP latches only from the IP
+			// its RTP latch holds, so latch RTP first, then RTCP.
+			latchPlainB(t, r.s, dialSide(t, r.s, SideB))
+			eventually(t, "B's RTCP latch", func() bool {
+				_, _ = bRTCP.Write(rr)
+				_, ok := r.s.rtcp[SideB].latchedHost()
+				return ok
+			})
 			sendUntil(t, func() {
 				enc, err := r.farEnc.EncryptRTCP(nil, rr, nil)
 				if err != nil {

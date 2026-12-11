@@ -36,10 +36,11 @@ type LegStats struct {
 	// because they could not be encrypted (no local key yet, or failure).
 	SRTPTxDrops uint64
 	// RTPRejected and RTCPRejected count packets that arrived from this
-	// side's far end and that the latch refused (a source signalling does
-	// not vouch for, or one no better than the source already latched), by
-	// kind. Oversize packets and SRTP authentication failures
-	// (SRTPRxDrops) are not counted here.
+	// side's far end and that the latch refused (a datagram that is not RTP
+	// or RTCP, a source signalling does not vouch for, or one no better than
+	// the source already latched), by kind. Oversize packets, SRTP
+	// authentication failures (SRTPRxDrops) and the packets an unvouched
+	// source sends before LatchProbation are not counted here.
 	RTPRejected  uint64
 	RTCPRejected uint64
 }

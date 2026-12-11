@@ -90,10 +90,14 @@ func TestLatchRefusalCountedPlain(t *testing.T) {
 	real, other := dialSide(t, s, SideA), dialSide(t, s, SideA)
 	realC, otherC := dialRTCP(t, s, SideA), dialRTCP(t, s, SideA)
 
-	_, _ = real.Write([]byte("rtp"))
-	_, _ = realC.Write([]byte("rtcp"))
+	// Unvouched: the probation run latches RTP with its last packet, and the
+	// packets before it are neither relayed nor refused.
+	sendProbation(t, real, "rtp")
 	eventually(t, "latch", func() bool { return s.Stats().A.RTPPacketsRx == 1 })
-	_, _ = real.Write([]byte("rtp"))
+	// RTCP from the IP the RTP latch holds latches its own latch at once.
+	_, _ = realC.Write(rtcpWith("rtcp"))
+	eventually(t, "rtcp latch", func() bool { _, ok := s.rtcp[SideA].latchedHost(); return ok })
+	_, _ = real.Write(rtpWith("rtp"))
 	eventually(t, "second accepted", func() bool { return s.Stats().A.RTPPacketsRx == 2 })
 	if st := s.Stats().A; st.RTPRejected != 0 || st.RTCPRejected != 0 {
 		t.Fatalf("accepted packets counted as rejected: %+v", st)
@@ -101,9 +105,9 @@ func TestLatchRefusalCountedPlain(t *testing.T) {
 
 	// A second source of the same rank cannot take the latch.
 	for i := 0; i < 3; i++ {
-		_, _ = other.Write([]byte("rtp"))
+		_, _ = other.Write(rtpWith("rtp"))
 	}
-	_, _ = otherC.Write([]byte("rtcp"))
+	_, _ = otherC.Write(rtcpWith("rtcp"))
 	eventually(t, "rejections", func() bool {
 		st := s.Stats().A
 		return st.RTPRejected == 3 && st.RTCPRejected == 1
@@ -125,6 +129,78 @@ func TestLatchRefusalCountedPlain(t *testing.T) {
 		r.attrs["latched"] != pair[0] || r.attrs["source"] != pair[1] ||
 		r.attrs["latched_rank"] != "any" || r.attrs["source_rank"] != "any" {
 		t.Errorf("WARN attrs: %+v", r)
+	}
+}
+
+// A datagram that is not RTP (or not RTCP on the RTCP port) never reaches
+// the latch: it is counted as a refusal, latches nothing, is never relayed,
+// and logs a WARN with reason=invalid only when it comes from another source
+// than the latched one (the latched peer's own keep-alive is not news).
+func TestLatchSanityGate(t *testing.T) {
+	log := &capLog{}
+	p := testPool(24060, 24075)
+	s, err := AllocateAcross(p, p, SessionConfig{
+		Latch: [2]LatchMode{LatchLoose, LatchLoose}, Timeout: time.Minute, Log: slog.New(log)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	s.Start()
+	a, b, stranger := dialSide(t, s, SideA), dialSide(t, s, SideB), dialSide(t, s, SideA)
+	aC := dialRTCP(t, s, SideA)
+
+	// Junk on an empty loose latch: short, wrong version, STUN-shaped, and
+	// an RTCP packet on the RTP port that is too short for RTP.
+	junk := [][]byte{
+		[]byte("evil"),
+		append([]byte{0x40}, make([]byte, 20)...),       // version 1
+		append([]byte{0x00, 0x01}, make([]byte, 18)...), // STUN binding request
+		rtpWith("x")[:rtpHeaderLen-1],                   // one byte short of a header
+	}
+	for range LatchProbation {
+		for _, j := range junk {
+			_, _ = a.Write(j)
+		}
+	}
+	want := uint64(LatchProbation * len(junk))
+	eventually(t, "junk counted", func() bool { return s.Stats().A.RTPRejected == want })
+	if _, ok := s.rtp[SideA].latchedHost(); ok {
+		t.Fatal("a non-RTP datagram latched the side")
+	}
+	// RTCP port: an RTP packet (PT 0) and a short datagram are not RTCP.
+	_, _ = aC.Write(rtpWith("not rtcp"))
+	_, _ = aC.Write([]byte{0x80, 201, 0, 1})
+	eventually(t, "rtcp junk counted", func() bool { return s.Stats().A.RTCPRejected == 2 })
+
+	// Now a real stream latches both sides, and junk from the latched source
+	// is dropped and counted but not logged; from a stranger it is logged.
+	sendProbation(t, a, "a")
+	sendProbation(t, b, "b")
+	pump(t, a, b, "flowing")
+	before := s.Stats().A.RTPRejected
+	_, _ = a.Write([]byte("keepalive"))
+	eventually(t, "own junk counted", func() bool { return s.Stats().A.RTPRejected == before+1 })
+	if n := len(log.find(msgRejected)); n != 0 {
+		t.Fatalf("junk from the latched source logged %d WARNs", n)
+	}
+	_, _ = stranger.Write([]byte("evil"))
+	eventually(t, "stranger junk WARN", func() bool { return len(log.find(msgRejected)) == 1 })
+	w := log.find(msgRejected)[0]
+	if w.attrs["reason"] != "invalid" || w.attrs["source"] != stranger.LocalAddr().String() ||
+		w.attrs["latched"] != a.LocalAddr().String() || w.attrs["kind"] != "rtp" {
+		t.Errorf("WARN attrs: %+v", w.attrs)
+	}
+	// Nothing invalid was relayed: b only ever received RTP.
+	buf := make([]byte, 1500)
+	_ = b.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	for {
+		n, err := b.Read(buf)
+		if err != nil {
+			break
+		}
+		if !validRTP(buf[:n]) {
+			t.Fatalf("relayed a non-RTP datagram %q", buf[:n])
+		}
 	}
 }
 
@@ -161,7 +237,7 @@ func TestLatchRefusalCountedWebRTCPrivate(t *testing.T) {
 	s.SetPrivateRemote(netip.AddrPortFrom(lo, 24999))
 	// Latch a stand-in for FreeSWITCH directly (accepting through the relay
 	// would need a verified DTLS leg).
-	if v := s.privRTP.decide(netip.AddrPortFrom(lo, 24998), time.Now()); v.ev != evSet {
+	if v := s.privRTP.decide(netip.AddrPortFrom(lo, 24998), rtpPacket(0, 1, 160), time.Now(), false); v.ev != evSet {
 		t.Fatalf("setup latch: %+v", v)
 	}
 	go s.privateToPublic(nil, nil, true)
@@ -170,7 +246,7 @@ func TestLatchRefusalCountedWebRTCPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	_, _ = c.Write([]byte("x"))
+	_, _ = c.Write(rtpWith("x"))
 	eventually(t, "rejection", func() bool { return s.Stats().B.RTPRejected == 1 })
 	if st := s.Stats(); st.A.RTPRejected != 0 || st.B.RTCPRejected != 0 {
 		t.Errorf("wrong side or kind: %+v", st)
@@ -229,7 +305,7 @@ func TestLatchMoveLogged(t *testing.T) {
 	l.seed(netip.AddrPortFrom(lo, 30000))
 	first, exact := netip.AddrPortFrom(lo, 29998), netip.AddrPortFrom(lo, 30000)
 
-	if !rep.observe(SideA, true, first, l.decide(first, time.Now())) {
+	if !rep.observe(SideA, true, first, l.decide(first, rtpPacket(0, 1, 160), time.Now(), false)) {
 		t.Fatal("first source refused")
 	}
 	if n := len(log.find(msgMoved)); n != 0 {
@@ -238,7 +314,7 @@ func TestLatchMoveLogged(t *testing.T) {
 	if sets := log.find(msgSet); len(sets) != 1 || sets[0].level != slog.LevelDebug {
 		t.Fatalf("first latch: %+v", sets)
 	}
-	if !rep.observe(SideA, true, exact, l.decide(exact, time.Now())) {
+	if !rep.observe(SideA, true, exact, l.decide(exact, rtpPacket(0, 1, 160), time.Now(), false)) {
 		t.Fatal("exact source refused")
 	}
 	moves := log.find(msgMoved)
@@ -251,7 +327,7 @@ func TestLatchMoveLogged(t *testing.T) {
 		t.Errorf("move line: %+v", m)
 	}
 	// The same source again is silent.
-	rep.observe(SideA, true, exact, l.decide(exact, time.Now()))
+	rep.observe(SideA, true, exact, l.decide(exact, rtpPacket(0, 1, 160), time.Now(), false))
 	if len(log.find(msgMoved)) != 1 || len(log.find(msgSet)) != 1 {
 		t.Error("steady state logged")
 	}
@@ -290,16 +366,16 @@ func TestLatchMoveLockOutIsBounded(t *testing.T) {
 	}
 	live, exact := listen(P-2), listen(P)
 
-	_, _ = live.Write([]byte("x"))
+	_, _ = live.Write(rtpWith("x"))
 	eventually(t, "live latched", func() bool { return s.Stats().A.RTPPacketsRx == 1 })
 	for i := 0; i < 3; i++ {
-		_, _ = exact.Write([]byte("x"))
+		_, _ = exact.Write(rtpWith("x"))
 	}
 	eventually(t, "latch moved", func() bool { return s.Stats().A.RTPPacketsRx == 4 })
 	// The live stream at 20 ms until the fallback hands the latch back.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && len(log.find(msgMoved)) < 2 {
-		_, _ = live.Write([]byte("x"))
+		_, _ = live.Write(rtpWith("x"))
 		time.Sleep(20 * time.Millisecond)
 	}
 	st := s.Stats().A
@@ -308,7 +384,7 @@ func TestLatchMoveLockOutIsBounded(t *testing.T) {
 	}
 	before := st.RTPPacketsRx
 	for i := 0; i < 5; i++ {
-		_, _ = live.Write([]byte("x"))
+		_, _ = live.Write(rtpWith("x"))
 		time.Sleep(20 * time.Millisecond)
 	}
 	eventually(t, "live stream relayed again", func() bool { return s.Stats().A.RTPPacketsRx >= before+5 })

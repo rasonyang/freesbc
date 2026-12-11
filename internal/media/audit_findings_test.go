@@ -169,11 +169,11 @@ func TestAuditMED003SeedReflectsToLocalService(t *testing.T) {
 			buf := make([]byte, 1500)
 			got := false
 			for i := 0; i < 10 && !got; i++ {
-				if _, err := fs.WriteToUDP([]byte("fs-audio"), dst); err != nil {
+				if _, err := fs.WriteToUDP(rtpWith("fs-audio"), dst); err != nil {
 					t.Fatal(err)
 				}
 				_ = victim.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-				if n, _, err := victim.ReadFromUDP(buf); err == nil && string(buf[:n]) == "fs-audio" {
+				if n, _, err := victim.ReadFromUDP(buf); err == nil && rtpPayload(buf[:n]) == "fs-audio" {
 					got = true
 				}
 			}
@@ -215,7 +215,7 @@ func TestAuditMED004OneWaySilenceNeverReclaimed(t *testing.T) {
 			case <-stop:
 				return
 			case <-tk.C:
-				_, _ = b.Write([]byte("moh"))
+				_, _ = b.Write(rtpWith("moh"))
 			}
 		}
 	}()
@@ -227,12 +227,16 @@ func TestAuditMED004OneWaySilenceNeverReclaimed(t *testing.T) {
 	}
 }
 
-// audit: P2-MED-006
+// audit: P2-MED-006 (#402)
 //
-// LatchLoose (session.go:112-127) latches the first packet from any
-// source. An attacker on another host sends one packet to the public
-// port before the real phone; afterwards the phone is ignored and
-// FreeSWITCH audio goes to the attacker. Needs 127.0.0.2 (Linux).
+// LatchLoose once latched the first datagram from any source: an attacker
+// on another host sent one packet to the public port before the real phone
+// and took the call's audio until the phone spoke. Now a datagram that is
+// not RTP never reaches the latch (it is counted as a refusal), and an
+// unvouched source's RTP packets latch only after LatchProbation in a row,
+// so a short burst latches nothing. The phone's packets from its exact SDP
+// address latch at once, and FreeSWITCH audio goes to the phone, never to
+// the attacker. Needs 127.0.0.2.
 func TestAuditMED006LooseLatchFirstPacketHijack(t *testing.T) {
 	pool := newAuditPool("audit", 24220, 24239, "")
 	// A loopback lab: the phone and FreeSWITCH both sit on 127.0.0.1, so
@@ -255,37 +259,55 @@ func TestAuditMED006LooseLatchFirstPacketHijack(t *testing.T) {
 
 	pubPort := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: s.RTPPort(SideA)}
 	privPort := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: s.RTPPort(SideB)}
+	// A non-RTP datagram, then a burst of RTP one packet short of probation.
 	if _, err := attacker.WriteToUDP([]byte("evil"), pubPort); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	for i := 1; i < LatchProbation; i++ {
+		if _, err := attacker.WriteToUDP(rtpWith("evil"), pubPort); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, "the junk datagram counted", func() bool { return s.Stats().A.RTPRejected == 1 })
+	time.Sleep(50 * time.Millisecond) // let the RTP burst land too
+	if _, ok := s.rtp[SideA].latchedHost(); ok {
+		t.Fatalf("P2-MED-006: the attacker latched the public side: dest %v", s.SendTarget(SideA))
+	}
+	if st := s.Stats().A; st.RTPPacketsRx != 0 || st.RTPRejected != 1 {
+		t.Errorf("P2-MED-006: probation packets relayed or refused: %+v", st)
+	}
 
 	buf := make([]byte, 1500)
 	phoneHeard := false
 	for i := 0; i < 10 && !phoneHeard; i++ {
-		msg := fmt.Sprintf("phone-%d", i)
-		_, _ = phone.WriteToUDP([]byte(msg), pubPort)
+		_, _ = phone.WriteToUDP(rtpWith(fmt.Sprintf("phone-%d", i)), pubPort)
 		_ = fs.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 		for {
 			n, _, err := fs.ReadFromUDP(buf)
 			if err != nil {
 				break
 			}
-			if strings.HasPrefix(string(buf[:n]), "phone-") {
+			if strings.HasPrefix(rtpPayload(buf[:n]), "phone-") {
 				phoneHeard = true
 			}
 		}
 	}
-	_, _ = fs.WriteToUDP([]byte("fs-audio"), privPort)
-	_ = attacker.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	n, _, err := attacker.ReadFromUDP(buf)
-	attackerHeard := err == nil && string(buf[:n]) == "fs-audio"
+	_, _ = fs.WriteToUDP(rtpWith("fs-audio"), privPort)
+	_ = phone.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	n, _, err := phone.ReadFromUDP(buf)
+	phoneGotAudio := err == nil && rtpPayload(buf[:n]) == "fs-audio"
+	_ = attacker.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	n, _, err = attacker.ReadFromUDP(buf)
+	attackerHeard := err == nil && rtpPayload(buf[:n]) == "fs-audio"
 
 	if !phoneHeard {
-		t.Errorf("FACT P2-MED-006: after one packet from 127.0.0.2, the signalled phone (%s) is never relayed to FreeSWITCH", phone.LocalAddr())
+		t.Errorf("P2-MED-006: after the attacker's burst from 127.0.0.2, the signalled phone (%s) is never relayed to FreeSWITCH", phone.LocalAddr())
+	}
+	if !phoneGotAudio {
+		t.Errorf("P2-MED-006: FreeSWITCH audio did not reach the phone")
 	}
 	if attackerHeard {
-		t.Errorf("FACT P2-MED-006: FreeSWITCH audio is delivered to the attacker 127.0.0.2, not the phone")
+		t.Errorf("P2-MED-006: FreeSWITCH audio is delivered to the attacker 127.0.0.2, not the phone")
 	}
 }
 

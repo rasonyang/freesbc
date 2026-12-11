@@ -32,9 +32,10 @@ func (s *Session) Start() bool {
 }
 
 // forward starts one read loop copying packets that arrive on the `from`
-// side (gated by its latch) to the `to` side's latched remote, sending
-// from the `to` side's own socket so the remote sees the port it already
-// talks to. rtpKind selects the RTP or RTCP socket/latch of both sides.
+// side (gated by the sanity gate and its latch, latch.decide) to the `to`
+// side's latched remote, sending from the `to` side's own socket so the
+// remote sees the port it already talks to. rtpKind selects the RTP or RTCP
+// socket/latch of both sides.
 // The loop exits when its socket is closed. A panic kills only this
 // session, never the process.
 func (s *Session) forward(from, to Side, rtpKind bool) {
@@ -60,9 +61,11 @@ func (s *Session) forward(from, to Side, rtpKind bool) {
 			if leg := s.sdes[from].Load(); leg != nil {
 				// SDES side: authenticate and decrypt BEFORE the latch may
 				// move, so a forged packet from a vouched address cannot
-				// latch the stream. permits only spares a decrypt for a
-				// source the latch would refuse anyway.
-				if !s.rep.observe(from, rtpKind, src, inLatch.permit(src, now)) {
+				// latch the stream. permit only spares a decrypt for a
+				// packet the sanity gate or the latch would refuse anyway.
+				// An authenticated packet is proven: an unvouched source
+				// takes an empty latch with it, without probation.
+				if !s.rep.observe(from, rtpKind, src, inLatch.permit(src, pkt, now)) {
 					continue
 				}
 				ctx := leg.in.ctx.Load()
@@ -76,11 +79,11 @@ func (s *Session) forward(from, to Side, rtpKind bool) {
 					s.counters.srtpRxDrops[from].Add(1)
 					continue
 				}
-				if !s.rep.observe(from, rtpKind, src, inLatch.decide(src, now)) {
+				if !s.rep.observe(from, rtpKind, src, inLatch.decide(src, pkt, now, true)) {
 					continue
 				}
-			} else if !s.rep.observe(from, rtpKind, src, inLatch.decide(src, now)) {
-				continue // pre-latch source mismatch, or post-latch hijack
+			} else if !s.rep.observe(from, rtpKind, src, inLatch.decide(src, pkt, now, false)) {
+				continue // not RTP/RTCP, on probation, pre-latch source mismatch, or post-latch hijack
 			}
 			// Only NOW is the packet proven genuine: the latch accepted it
 			// (and, on an SDES side, it authenticated).

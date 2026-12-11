@@ -42,7 +42,8 @@ const (
 //     the port), or the IP the side's SIP came from (SetSignallingSource:
 //     a phone behind NAT whose SDP carries its private address sends RTP
 //     from the same public IP as its SIP).
-//   - rankAny: any other source. LatchLoose only.
+//   - rankAny: any other source. LatchLoose only, and only through
+//     probation: see LatchProbation.
 //
 // This is what closes the first-packet hijack (P2-EDG-001): a source that
 // sprays the port range before the real endpoint speaks wins at most a
@@ -79,18 +80,37 @@ const LearnDelay = 3 * time.Second
 // listens there) so an echoing peer cannot make the two sources alternate.
 const LatchFallback = time.Second
 
+// LatchProbation is how many consecutive RTP packets an unvouched (rankAny)
+// source must send, from one source address and port and with one SSRC,
+// before it takes an RTP latch that holds nothing. The packets before the
+// last are dropped, neither counted as refusals nor logged: they are the
+// normal start of a hard-NAT endpoint's stream, 40 ms of audio at 20 ms
+// packets. A single datagram sprayed at the port range therefore no longer
+// takes a loose latch. A vouched source, and an authenticated SDES packet,
+// latch on their first packet.
+const LatchProbation = 3
+
+// LatchProbationIdle restarts a probation whose source has sent nothing for
+// this long, so packets spread over a call cannot add up to a latch.
+const LatchProbationIdle = 2 * time.Second
+
 // latch tracks the remote endpoint of one UDP stream. An inbound packet
 // that latches fixes where the stream's reverse direction is sent; after
 // that only a better-vouched source (see latchRank) or an authorised
 // relatch moves it (RTP-hijack hardening).
 //
 // Addresses are netip values, so the per-packet path (ReadFromUDPAddrPort,
-// acceptFrom, dest, WriteToUDPAddrPort) allocates nothing. Sources are
+// decide, dest, WriteToUDPAddrPort) allocates nothing. Sources are
 // compared as net.IP.Equal compared them: an IPv4-mapped IPv6 address
 // equals its IPv4 form and the zone is ignored (hostOf).
 type latch struct {
-	mu       sync.Mutex
-	mode     LatchMode
+	mu   sync.Mutex
+	mode LatchMode
+	// rtcp marks a side's RTCP latch, and rtpPair is then that side's RTP
+	// latch (see besideRTP); an RTP latch has neither. Both are fixed at
+	// construction (newLatchPair), so they are read without mu.
+	rtcp     bool
+	rtpPair  *latch
 	expected netip.Addr // zero value = no expectation
 	// signalled is the exact media address the side's SDP gave (see
 	// seed); zero until seeded.
@@ -125,8 +145,29 @@ type latch struct {
 	// pinSeed makes seed send to sigSource instead of the SDP address (see
 	// Session.PinSeedToSignallingSource); changed at runtime, under mu.
 	pinSeed bool
+	// cand is the one unvouched source on probation (LatchProbation); the
+	// zero value is none.
+	cand candidate
 	// now is the clock; nil means time.Now. Tests replace it.
 	now func() time.Time
+}
+
+// candidate is an unvouched source working through LatchProbation: its
+// address (unmapped, no zone), the SSRC its packets carry, how many it has
+// sent in a row, and when it sent the last.
+type candidate struct {
+	src  netip.AddrPort
+	ssrc uint32
+	n    int
+	last time.Time
+}
+
+// newLatchPair builds one side's RTP and RTCP latches with the same mode
+// and pool policy, the RTCP latch tied to the RTP one (besideRTP).
+func newLatchPair(mode LatchMode, allowLoopback bool, policy DestPolicy) (rtp, rtcp *latch) {
+	rtp = &latch{mode: mode, allowLoopback: allowLoopback, policy: policy}
+	rtcp = &latch{mode: mode, allowLoopback: allowLoopback, policy: policy, rtcp: true, rtpPair: rtp}
+	return rtp, rtcp
 }
 
 func (l *latch) clock() time.Time {
@@ -201,6 +242,7 @@ func (l *latch) relatch(addr netip.AddrPort) {
 	l.remote = netip.AddrPort{}
 	l.rank = rankNone
 	l.exactLost = false
+	l.cand = candidate{}
 	l.mu.Unlock()
 	l.seed(addr)
 }
@@ -320,27 +362,52 @@ const (
 	evSet                       // first latch (from rankNone)
 	evMoved                     // replaced a latched source with a better-vouched or live one
 	evRefused                   // not accepted
+	evPending                   // dropped: an unvouched source still on probation (LatchProbation)
+)
+
+// refusal says why a packet was refused when the rank alone does not.
+type refusal uint8
+
+const (
+	// refusedByRank: "source" for a rankNone source, else "latched".
+	refusedByRank refusal = iota
+	// refusedInvalid: the packet failed the sanity gate (validRTP,
+	// validRTCP).
+	refusedInvalid
+	// refusedUnpaired: an unvouched RTCP source whose IP is not the one its
+	// side's RTP latch holds (besideRTP).
+	refusedUnpaired
 )
 
 // latchVerdict is the value-typed result of a latch decision. held and
 // heldRank describe the source latched BEFORE the decision (rankNone when
 // none); rank is how well src is vouched for. fallback marks a move that
 // was not a rank upgrade: the held source had been silent for LatchFallback.
+// why refines a refusal, and own marks an invalid packet from the held
+// source itself (counted, never logged: a peer's own keep-alive).
 type latchVerdict struct {
 	ev       latchEvent
+	why      refusal
+	own      bool
 	held     netip.AddrPort
 	heldRank latchRank
 	rank     latchRank
 	fallback bool
 }
 
-func (v latchVerdict) ok() bool { return v.ev != evRefused }
+// ok reports whether the packet may be processed.
+func (v latchVerdict) ok() bool { return v.ev == evSame || v.ev == evSet || v.ev == evMoved }
 
-// reason names why a refusal happened: "source" when the mode or the
-// armed expectation rejects src outright, "latched" when src is no better
-// vouched than the source already held, or the held source is still live.
+// reason names why a refusal happened: "invalid" when the packet is not RTP
+// (or RTCP), "source" when the mode or the armed expectation rejects src
+// outright (or, on an RTCP latch, an unvouched IP the RTP latch does not
+// hold), "latched" when src is no better vouched than the source already
+// held, or the held source is still live.
 func (v latchVerdict) reason() string {
-	if v.rank == rankNone {
+	switch {
+	case v.why == refusedInvalid:
+		return "invalid"
+	case v.why == refusedUnpaired, v.rank == rankNone:
 		return "source"
 	}
 	return "latched"
@@ -360,21 +427,41 @@ func (l *latch) takes(src netip.AddrPort, now time.Time) (r latchRank, ok, fallb
 	return r, false, false
 }
 
-// acceptFrom reports whether a packet from src may be processed, latching
-// the stream to src when it is the first acceptable source, a better-vouched
-// one than the source already latched, or a vouched one while the latched
-// source has been silent for LatchFallback.
-func (l *latch) acceptFrom(src netip.AddrPort) bool {
-	return l.decide(src, l.clock()).ok()
+// screen is the sanity gate for this latch's kind (gate.go): whether pkt
+// can be an RTP packet (an RTCP one on an RTCP latch), and its SSRC for
+// probation. rtcp is fixed at construction, so no lock is needed.
+func (l *latch) screen(pkt []byte) (valid bool, ssrc uint32) {
+	if l.rtcp {
+		return validRTCP(pkt), 0
+	}
+	if !validRTP(pkt) {
+		return false, 0
+	}
+	return true, rtpSSRC(pkt)
 }
 
-// decide is acceptFrom at a clock reading the caller already took (so the
-// relay's per-packet path reads the clock once), reporting what happened so
-// the caller can count and log it outside the latch mutex. The
-// already-latched path allocates nothing and takes the mutex once.
-func (l *latch) decide(src netip.AddrPort, now time.Time) latchVerdict {
+// decide reports whether the packet pkt from src may be processed, at a
+// clock reading the caller already took (so the relay's per-packet path
+// reads the clock once), and latches the stream to src when it is the first
+// acceptable source, a better-vouched one than the source already latched,
+// or a vouched one while the latched source has been silent for
+// LatchFallback. It reports what happened so the caller can count and log
+// it outside the latch mutex. The already-latched path allocates nothing
+// and takes the mutex once.
+//
+// Before any of that, pkt must pass the sanity gate (screen). Then an
+// unvouched (rankAny) source that would take the latch must, unless proven
+// (an SDES packet that authenticated), earn it: on an RTP latch by
+// LatchProbation consecutive packets with one SSRC (the earlier ones are
+// evPending), on an RTCP latch by coming from the IP its side's RTP latch
+// holds (besideRTP).
+func (l *latch) decide(src netip.AddrPort, pkt []byte, now time.Time, proven bool) latchVerdict {
+	valid, ssrc := l.screen(pkt)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if !valid {
+		return latchVerdict{ev: evRefused, why: refusedInvalid, own: l.sameSource(src), held: l.remote, heldRank: l.rank}
+	}
 	if l.sameSource(src) {
 		l.lastSeen = now
 		return latchVerdict{ev: evSame}
@@ -383,6 +470,16 @@ func (l *latch) decide(src netip.AddrPort, now time.Time) latchVerdict {
 	if !ok {
 		// unacceptable, or no better than the live latched source
 		return latchVerdict{ev: evRefused, held: l.remote, heldRank: l.rank, rank: r}
+	}
+	if r == rankAny && !proven {
+		// takes lets rankAny only into an empty latch: this is a first latch.
+		if l.rtcp {
+			if !l.besideRTP(src) {
+				return latchVerdict{ev: evRefused, why: refusedUnpaired, held: l.remote, heldRank: l.rank, rank: r}
+			}
+		} else if !l.probation(src, ssrc, now) {
+			return latchVerdict{ev: evPending, rank: r}
+		}
 	}
 	v := latchVerdict{ev: evSet, held: l.remote, heldRank: l.rank, rank: r, fallback: fb}
 	if l.rank != rankNone {
@@ -395,21 +492,63 @@ func (l *latch) decide(src netip.AddrPort, now time.Time) latchVerdict {
 	l.rank = r
 	l.learnedAt = now
 	l.lastSeen = now
+	l.cand = candidate{}
 	return v
 }
 
-// permitsFrom reports whether acceptFrom would take a packet from src,
-// without latching to it. The SDES path checks it before spending a
-// decrypt on a source the latch refuses anyway, and calls acceptFrom only
-// once the packet has authenticated, so a forged packet never moves the
-// latch.
-func (l *latch) permitsFrom(src netip.AddrPort) bool { return l.permit(src, l.clock()).ok() }
+// probation counts one packet from the unvouched source src with ssrc
+// toward LatchProbation and reports whether the source has now earned the
+// latch. A packet from another source or with another SSRC, or one after
+// LatchProbationIdle of silence, starts a new count. Callers hold mu.
+func (l *latch) probation(src netip.AddrPort, ssrc uint32, now time.Time) bool {
+	key := netip.AddrPortFrom(hostOf(src), src.Port())
+	c := &l.cand
+	if c.n == 0 || c.src != key || c.ssrc != ssrc || now.Sub(c.last) > LatchProbationIdle {
+		*c = candidate{src: key, ssrc: ssrc}
+	}
+	c.n++
+	c.last = now
+	return c.n >= LatchProbation
+}
 
-// permit is permitsFrom at the caller's clock reading, reporting the
-// verdict (never evSet or evMoved).
-func (l *latch) permit(src netip.AddrPort, now time.Time) latchVerdict {
+// besideRTP reports whether src's IP is the one this RTCP latch's side has
+// latched its RTP stream to: RTCP is too sparse for a packet count, so an
+// unvouched RTCP source rides on the RTP latch, which a vouched source took
+// or an unvouched one earned through probation. Callers hold mu; it takes
+// the RTP latch's mu inside it. That is the one nested latch lock, and its
+// order is always RTCP then RTP: an RTP latch never locks its RTCP latch.
+func (l *latch) besideRTP(src netip.AddrPort) bool {
+	if l.rtpPair == nil {
+		return false
+	}
+	ip, ok := l.rtpPair.latchedHost()
+	return ok && ip == hostOf(src)
+}
+
+// latchedHost is the IP of the latched source, as hostOf compares it; ok is
+// false when nothing is latched.
+func (l *latch) latchedHost() (ip netip.Addr, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.rank == rankNone {
+		return netip.Addr{}, false
+	}
+	return hostOf(l.remote), true
+}
+
+// permit reports whether decide would take the packet pkt from src once it
+// has authenticated (proven), at the caller's clock reading, without
+// latching to it: the verdict is never evSet, evMoved or evPending. The
+// SDES path checks it before spending a decrypt on a packet the gate or the
+// latch refuses anyway, and calls decide only once the packet has
+// authenticated, so a forged packet never moves the latch.
+func (l *latch) permit(src netip.AddrPort, pkt []byte, now time.Time) latchVerdict {
+	valid, _ := l.screen(pkt)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !valid {
+		return latchVerdict{ev: evRefused, why: refusedInvalid, own: l.sameSource(src), held: l.remote, heldRank: l.rank}
+	}
 	if l.sameSource(src) {
 		return latchVerdict{ev: evSame}
 	}
@@ -553,7 +692,7 @@ func allocateAcross(poolA *PlanePool, parA PlaneParams, poolB *PlanePool, parB P
 	b, err := poolB.allocatePairWith(parB)
 	if err != nil {
 		a.Close()
-		poolA.release(a.RTPPort())
+		poolA.unreserve(a.RTPPort()) // never advertised: no quarantine
 		return nil, err
 	}
 	s := &Session{
@@ -565,8 +704,7 @@ func allocateAcross(poolA *PlanePool, parA PlaneParams, poolB *PlanePool, parB P
 	s.rep = newLatchReporter(cfg.Log, &s.counters, [2]string{poolA.name, poolB.name}, [2]*planeBudget{&poolA.rejectBudget, &poolB.rejectBudget})
 	pars := [2]PlaneParams{parA, parB}
 	for side := range s.pairs {
-		s.rtp[side] = &latch{mode: cfg.Latch[side], allowLoopback: pars[side].AllowLoopback, policy: pars[side].Dest}
-		s.rtcp[side] = &latch{mode: cfg.Latch[side], allowLoopback: pars[side].AllowLoopback, policy: pars[side].Dest}
+		s.rtp[side], s.rtcp[side] = newLatchPair(cfg.Latch[side], pars[side].AllowLoopback, pars[side].Dest)
 	}
 	return s, nil
 }

@@ -1,7 +1,7 @@
 # FreeSBC Design
 
 This document describes FreeSBC as it is implemented in this repository
-(module `github.com/freesbc/freesbc`, Go 1.27.4). It describes code that
+(module `github.com/freesbc/freesbc`, Go 1.27.5). It describes code that
 exists. It contains no roadmap, no tutorial, and no generic protocol
 background; where a behaviour is unusual or fragile it is stated as the
 current behaviour without a recommendation. Every configuration key, default
@@ -2686,7 +2686,7 @@ neither a client token nor a carrier is **404** (§6).
 
 | Operation | Where | Notes |
 |---|---|---|
-| **Relay** — bytes forwarded uninterpreted | plaintext RTP and plaintext RTCP on the plain `Session` path (phones, carriers and the switch) | the relay loop copies `buf[:n]` from one socket to the other; no RTP header parsing, no SSRC rewriting, no payload-type rewriting, no sequence handling, no jitter buffer (`Session.forward`, `relay.go`) |
+| **Relay** — bytes forwarded uninterpreted | plaintext RTP and plaintext RTCP on the plain `Session` path (phones, carriers and the switch) | the relay loop copies `buf[:n]` from one socket to the other; no SSRC rewriting, no payload-type rewriting, no sequence handling, no jitter buffer (`Session.forward`, `relay.go`). The only header read is the latch's sanity gate and probation (§8.4): length, version and, on an RTCP socket, the packet type, and the SSRC of a packet from an unvouched source (`validRTP`, `validRTCP`, `media/gate.go`) |
 | **Termination** — a protocol endpoint FreeSBC itself terminates | the DTLS handshake, SRTP/SRTCP and the ICE-Lite agent of a browser leg | the browser's cryptographic association ends at FreeSBC; SDES-SRTP legs (§8.6) are the only other SRTP |
 | **Transformation** — re-keying and rewriting | SRTP↔RTP interworking on a browser call (decrypt what the browser sends, encrypt what the switch sends; `WebRTCSession.publicToPrivate` (`webrtcsession.go`) and `WebRTCSession.privateToPublic`, `webrtcsession.go`); SDP construction — every body on every leg is built from scratch with `sdp.Build` (§8.8) | the SRTP contexts exist only on a browser leg and an SDES leg (§8.6); SRTCP is unprotected and re-protected like SRTP, only its **contents** are never inspected |
 | **Transcoding** | **none, anywhere** | there is no codec conversion in `internal/media`; payload-type numbers must survive end to end, which is why `sdp.ErrRenumbered` rejects a renumbering answer |
@@ -2748,21 +2748,36 @@ live dialog (the table closed, or the dialog already ended) and returns
 `errShuttingDown`, so nothing allocated during shutdown outlives it.
 
 `sweep` (`portpool.go`, behind `allocatePairWith` and `allocateSingle`)
-rounds the low bound up to an even port, walks a cursor in steps of 2 wrapping
-before the high bound, skips ports already in `inUse`, and binds RTP and
-RTP+1 together; a port occupied by another process is skipped rather than
-fatal. **RTP is always even and RTCP always RTP+1.** Exhaustion returns
-`ErrPortsExhausted`. `allocateSingle` (WebRTC only) is the same sweep but binds
-only the even port and **reserves the odd one without binding it**, so a muxed
-session still consumes a pair's worth of range.
+rounds the low bound up to an even port and walks the range's pairs in steps
+of 2, wrapping before the high bound, from a **random first pair**
+(`PlanePool.startSlot`, `randomSlot`, `portpool.go`: a `crypto/rand` draw per
+allocation), so the ports one call gets say nothing about the next call's. It
+skips ports already in `inUse`, and binds RTP and RTP+1 together; a port
+occupied by another process is skipped rather than fatal. **RTP is always even
+and RTCP always RTP+1.** Exhaustion returns `ErrPortsExhausted`.
+`allocateSingle` (WebRTC only) is the same sweep but binds only the even port
+and **reserves the odd one without binding it**, so a muxed session still
+consumes a pair's worth of range.
 
-The pool mutex covers only the **reservation** (`PlanePool.reserveNext`,
-`portpool.go`): each candidate is taken from the cursor and entered in
-`inUse` under the lock, then bound with the lock released, and a failed bind
-drops the reservation. Reserving before binding is what keeps "no duplicate
-allocation" true under a burst of simultaneous calls; binding outside the lock
-means a sweep past ports other processes hold never stalls `Stats`, `release`
-or another allocation on the plane.
+**Quarantine.** A pair a session releases at its end (`PlanePool.release`,
+from `Session.closeWith`, `WebRTCSession.closeWith` and `WebRTCLeg.Close`) is
+stamped in `released` and passed over for `PortQuarantine` (2 s,
+`portpool.go`), so a packet still in flight to the old call, or a sender that
+kept spraying it, does not meet the next call on that port. The quarantine is
+soft: the first lap of a sweep skips quarantined pairs, and only when it found
+no other pair and skipped one does a second lap take them, so the pool still
+hands out every pair and capacity (`Stats`, `config.SessionPairs`,
+`sessionLimit`) is unchanged. A reservation that was never used, because its
+bind failed or the rest of its allocation did (`allocateAcross`,
+`NewWebRTCLeg`), is dropped by `PlanePool.unreserve` without quarantine.
+
+The pool mutex covers only the **reservation** (`PlanePool.reserve`,
+`portpool.go`): each candidate is checked against `excluded`, `inUse` and
+`released` and entered in `inUse` under the lock, then bound with the lock
+released, and a failed bind drops the reservation. Reserving before binding is
+what keeps "no duplicate allocation" true under a burst of simultaneous calls;
+binding outside the lock means a sweep past ports other processes hold never
+stalls `Stats`, `release` or another allocation on the plane.
 
 `PlanePool.Stats` (`portpool.go`) returns `(inUse, total)`, where `total` is
 `(hi - lo + 1) / 2` after the even-bump, less the excluded SIP-socket pairs
@@ -2809,8 +2824,12 @@ The per-packet loop, per direction and kind:
 ```
 read from the `from` side's socket        (up to maxPacketSize = 1508 bytes)
 larger than maxPacketSize? -> drop        // never forward a truncation
-inLatch.acceptFrom(src)?  no -> drop
-srtpIn[from] != nil   -> unprotect in place; failure -> drop
+SDES side:
+  inLatch.permit(src, pkt)?  no -> drop    // sanity gate + latch, no state change
+  unprotect in place; failure -> drop
+  inLatch.decide(src, pkt, proven)? no -> drop
+plain side:
+  inLatch.decide(src, pkt)?  no -> drop    // sanity gate, probation, latch
 lastRx[from].Store(now)                    // T-22: only after proof
 counters.recordRx(from, rtpKind, len)
 srtpOut[to] != nil    -> protect in place; failure -> drop
@@ -2842,10 +2861,10 @@ stateDiagram-v2
     Unarmed --> Armed: setExpected (SetExpectedRemote)
     Unarmed --> Seeded: seed (SetRemote, from SDP)
     Armed --> Seeded: seed
-    Seeded --> Latched: acceptFrom(src) succeeds
-    Armed --> Latched: acceptFrom(src) succeeds
-    Unarmed --> Latched: acceptFrom(src) succeeds (loose mode only)
-    Latched --> Latched: acceptFrom(src) from a better-ranked source
+    Seeded --> Latched: decide(src, pkt) succeeds
+    Armed --> Latched: decide(src, pkt) succeeds
+    Unarmed --> Latched: decide(src, pkt) succeeds (loose mode only)
+    Latched --> Latched: decide(src, pkt) from a better-ranked source
     Latched --> Seeded: relatch (re-INVITE / new answer authorised)
     Seeded --> Seeded: relatch
     Armed --> Seeded: relatch
@@ -2854,22 +2873,24 @@ stateDiagram-v2
 Transitions: `latch.setExpected` (`media/session.go`) records the expected source
 IP; `latch.seed` (`media/session.go`) records the expected IP, the exact
 signalled address **and** a provisional send-to destination (`dst`) from
-SDP, never touching the latched `remote`; `latch.acceptFrom` (`media/session.go`) is
+SDP, never touching the latched `remote`; `latch.decide` (`media/session.go`) is
 the gate the relay calls per packet and is what sets `remote` and its `rank`;
 `latch.relatch` (`media/session.go`) takes the newly signalled address (IP
 **and** port), sets the expected IP, clears `dst`, the signalled address,
-`remote` and `rank` — unconditionally, from **any** state — and then seeds
+`remote`, `rank` and any probation run (`cand`) — unconditionally, from **any** state — and then seeds
 the new address, so the side keeps
 receiving media after an authorised move even if it never sends first (a
 recvonly peer, an IVR waiting to hear audio). An address with no usable
 port only re-arms the source check (`Armed`).
 
-**What the latch reports.** `latch.decide` (`media/session.go`) is `acceptFrom`
-at the caller's clock reading, returning a `latchVerdict`: same source, first latch (`evSet`), move to a
-better-ranked source or, after `LatchFallback` of silence, to a vouched one of no higher rank (`evMoved`, with `fallback` set for the latter) or refusal (`evRefused`). The latch logs
+**What the latch reports.** `latch.decide` (`media/session.go`) takes the
+packet's source, the packet and the caller's clock reading, and returns a
+`latchVerdict`: same source, first latch (`evSet`), move to a
+better-ranked source or, after `LatchFallback` of silence, to a vouched one of no higher rank (`evMoved`, with `fallback` set for the latter), a packet of an unvouched source still on probation (`evPending`), or refusal (`evRefused`). The latch logs
 nothing itself, because it holds `latch.mu`; `latchReporter.observe`
 (`media/latchlog.go`) acts on the verdict after the lock is released, and the
-accepted, already-latched path returns before touching anything. A first latch
+accepted, already-latched path returns before touching anything. A pending
+packet is dropped, neither counted nor logged. A first latch
 logs at Debug (`media latch set`), a move at Info (`media latch moved`, with
 `plane`, `kind`, `from`, `to`, both ranks and `fallback`, true for a move that is
 not a rank upgrade). Every refusal
@@ -2878,11 +2899,15 @@ is counted in `LegStats.RTPRejected` or `RTCPRejected` (by `Session.forward`,
 that finds a source already latched logs a Warn, `media packets rejected by
 latch`, at most once a second per session and ten a second per plane (`logLimiter`, `planeBudget` on `PlanePool`, `media/latchlog.go`; a line the plane cap holds back is counted into the next one as `lines_suppressed`):
 `plane`, `kind`, `reason` (`latched`: no better ranked than the held source, or the held source is still live;
-`source`: strict mode, or the IP is not the expected one), `latched` and
+`source`: strict mode, the IP is not the expected one, or on an RTCP latch an
+unvouched IP that the side's RTP latch does not hold; `invalid`: the datagram
+failed the sanity gate), `latched` and
 `source` with their ranks, and `count` (refusals since the previous line).
 No payload or user part is logged. `plane` is the pool's name
 (`NewPlanePool`), `public` for side A on the edge. A refusal while nothing is
-latched is counted, not logged.
+latched is counted, not logged, and so is an invalid datagram from the latched
+source itself (`latchVerdict.own`: a peer's own keep-alive, such as a STUN or
+empty UDP packet, is not a competing source).
 
 Both session kinds apply these to their RTP/RTCP latch pair through one rule,
 `seedPair` and `relatchPair` (`media/session.go`): RTCP goes to the RTP port
@@ -2944,7 +2969,20 @@ which differs from `public.ip` only behind a 1:1 NAT (an AWS host binds
 172.31.x.x behind a public address), exactly where the protection must stay.
 There is no config key.
 
-Acceptance rules in `acceptFrom`. Every source is ranked by how well
+**The sanity gate** (`latch.screen`, `media/session.go`; `validRTP` and
+`validRTCP`, `media/gate.go`) comes before everything else in `latch.decide`
+and `latch.permit`, in strict and loose mode, on plain and SDES sides and on
+the private side of a `WebRTCSession`: a datagram on an RTP socket must be at
+least the 12-byte fixed header with version 2, one on an RTCP socket at least
+8 bytes with version 2 and a packet type in 192-223 (RFC 5761 §4; SR, RR,
+SDES, BYE, APP, the feedback types and XR all lie in it). SRTP and SRTCP pass
+it, their headers being in the clear. A datagram that fails never reaches the
+latch: it is dropped and counted as a refusal (`evRefused`, reason
+`invalid`), whatever its source, so it latches nothing, moves nothing, is not
+relayed and does not feed the silence watchdog. The browser's ICE/DTLS leg has
+no latch and no gate; its demultiplexer classifies by first byte (§8.7).
+
+Acceptance rules in `latch.decide`. Every source is ranked by how well
 signalling vouches for it (`latchRank`, `media/session.go`, `latch.rankOf`, `media/session.go`):
 
 1. **exact**: the exact IP **and** port the side's SDP signalled;
@@ -2952,16 +2990,43 @@ signalling vouches for it (`latchRank`, `media/session.go`, `latch.rankOf`, `med
    port), or the IP the side's SIP came from (`SetSignallingSource`, set by
    the edge on its public leg: a phone behind NAT whose SDP carries its
    private address sends RTP from the public IP its SIP came from);
-3. **any**: every other source — loose mode only. In strict mode a source
+3. **any**: every other source — loose mode only, and only by earning it
+   (below). In strict mode a source
    whose IP is not the expected one (compared `Unmap`ed), or any source
    before an expectation exists, is rejected outright.
 
 A packet from the latched source is always accepted. Any other packet is
 accepted only if it ranks **strictly above** the latched source (or, before
 latching, above nothing), and then it re-latches. So the first acceptable
-packet latches as before, an equally ranked newcomer is dropped (the
-post-latch hijack rejection) while the latched source keeps sending. The
-exception is the **silence fallback** (`LatchFallback` = 1 s,
+packet latches, an equally ranked newcomer is dropped (the
+post-latch hijack rejection) while the latched source keeps sending. An
+*any* source ranks above nothing only, so it can only fill an empty latch, and
+it has to earn that (issue #402):
+
+- **RTP: probation** (`latch.probation`, `media/session.go`). It must send
+  `LatchProbation` (3) consecutive packets from one address and port with one
+  SSRC; the latch keeps a single candidate (`latch.cand`: address, SSRC,
+  count, time of the last packet), and a packet from another source or with
+  another SSRC, or one after `LatchProbationIdle` (2 s) of silence, starts a
+  new count. The earlier packets are `evPending`: dropped, not relayed, not
+  counted as refusals and not logged, since they are the normal start of a
+  hard-NAT endpoint's stream (40 ms at 20 ms packets). The last one latches
+  and is relayed.
+- **RTCP: rides on RTP** (`latch.besideRTP`, `media/session.go`). RTCP is too
+  sparse to count packets, so an *any* source takes an RTCP latch only when
+  its IP is the one its side's RTP latch holds (which a vouched source took or
+  an unvouched one earned); otherwise it is refused (reason `source`). Each
+  side's RTCP latch points at its RTP latch (`latch.rtpPair`, set by
+  `newLatchPair`).
+- **SDES: authentication is proof.** On an SDES side the relay decrypts
+  before it lets the latch move (§8.6) and calls `decide` with `proven` set,
+  so an authenticated packet from an *any* source latches with its first
+  packet, RTP or RTCP, without probation or the RTCP pairing; `latch.permit`,
+  the pre-decrypt check, applies the gate and the ranks under the same rule.
+
+Vouched sources (*signalled*, *exact*) latch with their first packet, in
+both modes. The one exception to "strictly above" is the **silence fallback**
+(`LatchFallback` = 1 s,
 `latch.takes`, `media/session.go`): once the latched source has sent
 nothing for `LatchFallback`, a vouched source (*signalled* or *exact*, never
 *any*) of no higher rank takes the latch, so a few stray packets from the
@@ -2973,9 +3038,12 @@ address is proven to be a live socket of the peer, so `latch.dest` sends to
 it (the seeded destination, if it is that address) until `relatch` or a seed of a
 different address (a refresh re-INVITE repeating the address keeps it), which stops a peer that echoes from the SDP address from making the
 two sources alternate. What this
-buys (P2-EDG-001): an off-path source that sprays the loose public port
-before the phone speaks wins at most an *any* latch, which the phone's first
-packet from its SDP address or its SIP IP takes back.
+buys (P2-EDG-001, #402): an off-path source that sprays the loose public port
+before the phone speaks wins nothing with a datagram that is not RTP, nothing
+with fewer than `LatchProbation` RTP packets of one stream from one socket
+(so a sweep of one packet per port across the range latches nothing), and at
+most an *any* latch with a full run, which the phone's first packet from its
+SDP address or its SIP IP takes back.
 
 **Delayed learning** (`LearnDelay` = 3 s, `latch.dest`, `media/session.go`):
 when the SDP address was installed as a destination and **is** the IP the
@@ -2992,7 +3060,8 @@ addresses differ), or no SIP source is known (the private leg never has one), le
 immediate.
 
 **Symmetric RTP**: the seeded destination is overridden by the first
-*accepted* packet's real source address and port; afterwards only a
+*accepted* packet's real source address and port (for an *any* source, the
+last packet of its probation run); afterwards only a
 better-ranked source or an explicit `relatch` from the signalling plane
 moves the latch. The
 local port never changes across a re-INVITE.
@@ -3060,8 +3129,12 @@ again is a no-op and a new key replaces the context in place. As soon as
 either key is set the side is an SDES side and a direction without its key
 drops (counted in the leg stats), so it fails closed. There is no rtcp-mux:
 RTCP stays on RTP+1, and a packet that fails authentication neither latches the
-leg nor counts as activity for the silence watchdog (§8.5). The media package
-never parses SDP.
+leg nor counts as activity for the silence watchdog (§8.5). The relay
+authenticates before the latch may move (`latch.permit`, then unprotect, then
+`latch.decide` with `proven`, `Session.forward`), so a packet that does
+authenticate is proof of the key and latches even an unvouched source with its
+first packet, without the probation a plain leg asks for (§8.4). The media
+package never parses SDP.
 
 `SRTPContext` wraps pion's lockless `*srtp.Context` behind a mutex, because
 the RTP and RTCP goroutines of one direction share it. Replay protection is
@@ -3498,7 +3571,9 @@ browser or carrier) and B the private one (the switch). **RTCP is relayed but
 not counted in rx and tx.** Packets dropped are counted by cause:
 `SRTPRxDrops` and `SRTPTxDrops` (SDES authentication, replay, a missing key),
 and `RTPRejected` and `RTCPRejected` (packets from that side's far end that
-the latch refused, §8.4); oversize datagrams are counted nowhere. The
+the sanity gate or the latch refused, §8.4); oversize datagrams, and the
+packets an unvouched source sends before its probation run completes, are
+counted nowhere. The
 `call ended` line prints the whole struct with field names (`Stats.String`,
 `media/stats.go`). Rx counts the length after inbound decryption; Tx counts the bytes
 actually written after outbound encryption, and **only when the `WriteToUDPAddrPort`
@@ -3810,8 +3885,8 @@ If the forward fails, FreeSBC makes one stateless re-send attempt and answers
 | `edge.mediaSession.mu` | the negotiated codecs and the media address each side was last pointed at |
 | `edge.warnOnce.mu`, `edge.enumLimiter.mu` | the admission-drop WARN set and the REGISTER enumeration LRU (`admission.go`) |
 | `edge.Metrics.carrierRegsMu` | the per-carrier registration gauge map |
-| `media.PlanePool.mu` | `inUse` and `cursor`; held to reserve a candidate, never across a bind |
-| `media.latch.mu` (×4 per session) | mode, expected, signalled, sigSource, dst, remote, rank, learnedAt |
+| `media.PlanePool.mu` | `inUse` and `released` (the quarantine stamps); held to reserve a candidate, never across a bind |
+| `media.latch.mu` (×4 per session) | mode, expected, signalled, sigSource, dst, remote, rank, learnedAt, lastSeen, exactLost, pinSeed and the probation candidate `cand`. An RTCP latch takes its side's RTP latch's mu while holding its own (`latch.besideRTP`, for an unvouched RTCP source only); an RTP latch never takes its RTCP latch's, so the order is fixed |
 | `media.SRTPContext.mu` | pion's lockless `*srtp.Context` |
 | `media.WebRTCLeg.mu` | agent, mux, demux, SRTP contexts, peer-cert getter, err, state |
 | `shield.banList.mu` ×2, `shield.rateLimiter.mu`, `Shield.rlMu` | the IP and UDP-socket ban tables, the limiter's buckets and global bucket, and the cached rate-limit and strike-threshold parses |
@@ -3947,8 +4022,9 @@ The topology is two addresses, each written once (`docs/config.md`). They may be
   differ**, which is exactly the NAT port-rewrite case. The public edge leg
   is `loose` because a phone behind a hard NAT cannot be trusted to signal
   the source its RTP comes from; a source that neither SDP nor the phone's
-  SIP source IP vouches for is only a fallback that the phone's own first
-  packet displaces (§8.4).
+  SIP source IP vouches for latches only after `LatchProbation` packets of one
+  stream, and is only a fallback that the phone's own first packet displaces
+  (§8.4).
 - **Signalling**: the edge plane adds `received=` when the top Via's host
   differs from the real source, and fills `rport=` **only when the client
   asked for it**. All responses are sent to the request's transport source
@@ -4909,11 +4985,16 @@ certificate verification.
 
 **Media.** SRTP/SRTCP replay protection is explicitly enabled (windows
 64/128) — a replayed or tampered packet fails unprotect and is dropped, and
-the call stays up. Latching is fail-closed in strict mode until the signalling
-plane arms it; after acceptance only a source signalling vouches for better
+the call stays up. A datagram that is not RTP (or RTCP on an RTCP socket)
+never reaches a latch (the sanity gate). Latching is fail-closed in strict mode until the signalling
+plane arms it; on a loose leg a source signalling does not vouch for latches
+only after `LatchProbation` consecutive packets of one stream (an
+authenticated SDES packet excepted); after acceptance only a source signalling vouches for better
 (the exact SDP address, then the SDP or SIP source IP) or an authorised
-`Relatch` moves a latch, so a first-packet intruder on a loose leg is
-displaced by the endpoint's first packet (§8.4). The RTP-silence watchdog
+`Relatch` moves a latch, so an intruder that latched a loose leg first is
+displaced by the endpoint's first packet (§8.4). Each allocation's media ports
+start at a random pair and a released pair is quarantined for
+`PortQuarantine`, so a call's ports do not predict the next call's (§8.2). The RTP-silence watchdog
 refreshes its liveness timestamp **only after** a packet is proven genuine. The
 WebRTC leg verifies the peer certificate against the signalled `a=fingerprint`
 **inside the DTLS handshake** (`VerifyPeerCertificate`), so a mismatched peer
@@ -5120,6 +5201,8 @@ code constant.
 | `regReplayWindow` | 40 s (`regguard.go`) | how long after a challenge a UDP credential retry on the challenged branch counts as a replay sipgo absorbs |
 | `media.LearnDelay` (`media/session.go`) | 3 s | a loose latch keeps sending to a plausible SDP address before switching to another learned port (§8.4) |
 | `media.LatchFallback` (`media/session.go`) | 1 s | a latched source silent this long yields to a vouched source of equal or lower rank (§8.4) |
+| `media.LatchProbationIdle` (`media/session.go`) | 2 s | an unvouched source's probation run (`LatchProbation`, 3 packets) restarts after this much silence (§8.4) |
+| `media.PortQuarantine` (`media/portpool.go`) | 2 s | a pair released at a session's end is passed over by allocations while another pair is free (§8.2) |
 | WebRTC establishment | 30 s (`WebRTCLeg.Start`'s default (`webrtcleg.go`); the edge passes none) | ICE **and** DTLS together, including the fingerprint check inside the handshake |
 | config reload debounce `reloadDebounce` (`reload.go`) | 200 ms | fsnotify coalescing |
 | admin read-header / read / write / idle | 5 / 30 / 30 / 30 s | HTTP |
