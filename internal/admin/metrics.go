@@ -148,7 +148,7 @@ func newCollector(deps Deps, audit *auditLog, health *healthTracker, tlsRec func
 		proxyAckMissed:   prometheus.NewDesc("freesbc_edge_ack_missed_total", "2xx ACKs that never arrived, by the plane that owed them.", []string{"plane"}, nil),
 		proxyStreams:     prometheus.NewDesc("freesbc_edge_stream_connections", "Open public stream connections (tcp, tls, ws, wss), by transport.", []string{"transport"}, nil),
 		proxyStreamRef:   prometheus.NewDesc("freesbc_edge_stream_refused_total", "Stream connections refused at accept, by reason (global_cap, ip_cap, banned, rate).", []string{"reason"}, nil),
-		proxyStreamCls:   prometheus.NewDesc("freesbc_edge_stream_closed_total", "Stream connections closed by policy, by reason (idle, slow, oversize, malformed, handshake, rate).", []string{"reason"}, nil),
+		proxyStreamCls:   prometheus.NewDesc("freesbc_edge_stream_closed_total", "Stream connections closed by policy, by reason (idle, slow, oversize, malformed, handshake, rate, no_pong).", []string{"reason"}, nil),
 		proxyRejects:     prometheus.NewDesc("freesbc_edge_invite_rejects_total", "Out-of-dialog INVITEs the edge answered with a final response itself, by reason.", []string{"reason"}, nil),
 		proxyInviteFail:  prometheus.NewDesc("freesbc_edge_invite_failures_total", "Out-of-dialog INVITEs that ended without a confirmed dialog, by far-end leg, direction and failure class (a caller's own CANCEL is not counted).", []string{"leg", "direction", "class"}, nil),
 		proxyCredMism:    prometheus.NewDesc("freesbc_edge_credential_mismatch_total", "Public INVITE, MESSAGE and SUBSCRIBE refused 403 because a credential named a username no binding at the source had proved, by method.", []string{"method"}, nil),

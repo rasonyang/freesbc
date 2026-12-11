@@ -1144,8 +1144,8 @@ own listener (`streamListener`) and bounds every stream transport the same way.
   Each message that starts costs a rate token, as does each keep-alive read;
   an empty bucket closes the connection (`closed{rate}`) rather than dropping
   a chunk. On ws/wss the read filter charges one token per message read, but
-  sipgo reads every frame of a fragmented message, and answers control frames,
-  inside one read; so `wsFramer` also charges one token per continuation frame
+  sipgo reads every frame of a fragmented message, and steps over control
+  frames, inside one read; so `wsFramer` also charges one token per continuation frame
   and per control frame (ping, pong, close), which rate-limits a fragment
   flood and a ping flood. The framer never parses SIP: sipgo's parser still
   parses.
@@ -1168,6 +1168,37 @@ own listener (`streamListener`) and bounds every stream transport the same way.
   `streamWriteTimeout` (10 s) deadline, so a client that
   stops reading cannot pin a transaction goroutine. A policy close returns
   `io.EOF` to sipgo, which logs it at Debug.
+- **WebSocket keep-alive (`wsping.go`, issue #408).** A vanished browser leaves
+  a half-open connection that the idle timeout spares while it holds a
+  binding, so the switch would keep ringing a dead agent. Every accepted ws
+  and wss connection (a carrier source's too; never tcp, tls or a dialed
+  carrier connection) is therefore pinged every `wsPingInterval` (30 s,
+  `stream.go`), and closed (`closed{no_pong}`) when no pong has been read
+  `wsPongTimeout` (10 s, `stream.go`) after a ping, whatever it carries:
+  `streamConn.Close` then drops its bindings as for any close, so the
+  switch's next INVITE for that client gets a 404 at once. One goroutine per
+  connection (`streamConn.keepalive`, counted in `streamTable.pinging`)
+  starts when the 101 response has been written in full (`wsOut.sawResponse`
+  follows the upgrader's writes; a refused upgrade never starts one) and
+  ends when `streamConn.Close` closes `wsOut.done`. `wsFramer` counts the
+  pong frames sipgo reads (`wsOut.pongs`); any pong read after a ping
+  answers it, and it costs a rate token like every control frame. Two sipgo
+  behaviours shape the write side. `WSConnection.Write` (sipgo
+  `sip/transport_ws.go`) writes each frame through gobwas/ws's `WriteFrame`
+  as two `Write` calls, the header then the payload, with no lock, so a ping,
+  or another transaction's frame, could land between them. Every frame sipgo
+  writes is a final text frame, and nothing else is written on the
+  connection after the 101. `streamConn.Write` therefore holds a header
+  (`wsFrameHeader`: exactly one unmasked frame header with the FIN bit set,
+  which no ASCII byte has, so a SIP message of any length is never taken for
+  one) with the write gate until
+  its payload arrives and writes both at once (`streamConn.writeWS`), and
+  `streamConn.writePing` takes the same gate, so one frame is on the wire at
+  a time. A writer waits for the gate at most `streamWriteTimeout`.
+  `WSConnection.Read` (sipgo `sip/transport_ws.go`) steps over a control
+  frame's header but not its payload, and a pong echoes its ping's data, so
+  the ping (`wsPing`, `wsping.go`) is empty. `TestSipgoWSFrameContract`
+  guards both behaviours.
 - **Close.** `streamConn.Close` runs once: it frees the connection's slot and
   calls `Location.RemoveBySourceOn(transport, remote)`, which drops the
   bindings made over it, and not a UDP binding with the same IP:port (and their subscriptions, through the `Location` removal hook). A
@@ -4178,7 +4209,7 @@ permanent series per call."
 | `freesbc_sip_peer_errors_total` | Counter | `kind` ∈ {`stream_read`, `keepalive_pong`, `request_tx`, `stateless_400`, `response_tx`} | edge `sipgoHandler` (`sipgolog.go`), one per sipgo transport or transaction Error record triggered by a remote peer and rewritten to Debug; every kind is always exported |
 | `freesbc_edge_stream_connections` | Gauge | `transport` ∈ {`tcp`, `tls`, `ws`, `wss`} | open public stream connections, moved by `streamConn` open and close (§7.1a); every transport is always exported |
 | `freesbc_edge_stream_refused_total` | Counter | `reason` ∈ {`global_cap`, `ip_cap`, `banned`, `rate`} | connections refused at accept (§7.1a); every reason is always exported |
-| `freesbc_edge_stream_closed_total` | Counter | `reason` ∈ {`idle`, `slow`, `oversize`, `malformed`, `handshake`, `rate`} | connections closed by stream policy (§7.1a); every reason is always exported |
+| `freesbc_edge_stream_closed_total` | Counter | `reason` ∈ {`idle`, `slow`, `oversize`, `malformed`, `handshake`, `rate`, `no_pong`} | connections closed by stream policy (§7.1a); every reason is always exported |
 | `freesbc_edge_register_unanswered_total` | Counter | — | edge `Server.registerUnanswered` (`edge/register.go`): one per REGISTER attempt a switch node answered with nothing (a silent node or a transport error); no node label |
 | `freesbc_edge_register_breaker_rejects_total` | Counter | — | edge `RegisterBreakerRejected`: one per client REGISTER answered 503 + `Retry-After: 30` without dialing because every node's REGISTER breaker was open (§7.4) |
 | `freesbc_edge_register_binding_rejected_total` | Counter | `reason` ∈ {`no_contact`, `no_auth`, `auth_aor_mismatch`} | edge `Server.rejectBinding` (`registerproof.go`): one per 2xx REGISTER that recorded no binding because the request did not prove its Contact, credential or AoR (§7.4); every reason is always exported |
@@ -5163,6 +5194,7 @@ code constant.
 | `streamIdleTimeout` | 60 s | a stream connection silent this long and in no use (no binding, dialog or carrier source) is closed; an in-use one is re-armed |
 | `streamMessageTimeout` | 15 s from the message's first byte | one SIP message or WebSocket frame must arrive complete (slow-loris guard) |
 | `streamWriteTimeout` | 10 s | one write to a stream client |
+| `wsPingInterval` / `wsPongTimeout` (`stream.go`) | 30 s / 10 s | a ws/wss connection is pinged every 30 s from the end of its upgrade and closed (`no_pong`) when no pong follows a ping within 10 s, whatever it carries (§7.1a) |
 | `streamMaxConnsPerIP` / `streamMaxConns` / `streamMaxCarrierConns` | 256 / 10000 / 1024 | open stream connections per source (an IPv6 /64), in all for public sources, and in all to and from carriers (dialed, or accepted from a carrier source), which do not count against the 10000 |
 | `registerTimeout` (`edge/register.go`) | 32 s | one whole REGISTER series, client or carrier |
 | `ackTimeout` (`edge.go`) | 32 s (Timer H) | an answer owed in an ACK that never arrived: the call is ended with a BYE to both sides (§7.9a) |

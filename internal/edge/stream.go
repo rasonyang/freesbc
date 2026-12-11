@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,6 +35,8 @@ import (
 //     by a small framer that follows message boundaries in the byte stream;
 //   - a write deadline, so a client that stops reading cannot hold a
 //     transaction goroutine;
+//   - on ws and wss, a ping at a fixed interval and a close when no pong
+//     answers it, with sipgo's frame writes kept whole (wsping.go);
 //   - the registration-binding cleanup when a connection closes.
 //
 // None of this parses SIP: a framer only finds where a message ends
@@ -77,6 +80,13 @@ const (
 	streamWriteTimeout = 10 * time.Second
 	// streamUpgradeMax bounds a WebSocket upgrade request.
 	streamUpgradeMax = 8 << 10
+	// wsPingInterval is how often a ws or wss connection is pinged, from the
+	// end of its upgrade (wsping.go).
+	wsPingInterval = 30 * time.Second
+	// wsPongTimeout is how long a ping waits for a pong before the
+	// connection is closed, whatever it carries. It is shorter than
+	// wsPingInterval, so one ping is outstanding at a time.
+	wsPongTimeout = 10 * time.Second
 )
 
 // streamLimits is the set of bounds one Server applies. The zero value is
@@ -90,7 +100,9 @@ type streamLimits struct {
 	idle       time.Duration
 	message    time.Duration
 	write      time.Duration
-	maxMessage int // one SIP message (stream) or one WebSocket frame payload
+	maxMessage int           // one SIP message (stream) or one WebSocket frame payload
+	ping       time.Duration // ws/wss ping interval
+	pong       time.Duration // ws/wss pong deadline
 }
 
 func defaultStreamLimits() streamLimits {
@@ -99,6 +111,7 @@ func defaultStreamLimits() streamLimits {
 		handshake: streamHandshakeTimeout, idle: streamIdleTimeout,
 		message: streamMessageTimeout, write: streamWriteTimeout,
 		maxMessage: fsip.MaxReadSize,
+		ping:       wsPingInterval, pong: wsPongTimeout,
 	}
 }
 
@@ -139,10 +152,11 @@ const (
 	closeMalformed
 	closeHandshake
 	closeRate
+	closeNoPong
 	numStreamCloses
 )
 
-var streamCloseLabels = [numStreamCloses]string{"", "idle", "slow", "oversize", "malformed", "handshake", "rate"}
+var streamCloseLabels = [numStreamCloses]string{"", "idle", "slow", "oversize", "malformed", "handshake", "rate", "no_pong"}
 
 // streamTable counts open stream connections per source and in all.
 type streamTable struct {
@@ -150,6 +164,9 @@ type streamTable struct {
 	total   int // every open connection
 	carrier int // the part of total that is to or from a carrier
 	perIP   map[netip.Addr]int
+	// pinging is the number of ws/wss keep-alive loops running
+	// (streamConn.keepalive), which end with their connection.
+	pinging atomic.Int64
 }
 
 func newStreamTable() *streamTable { return &streamTable{perIP: map[netip.Addr]int{}} }
@@ -443,7 +460,8 @@ func (l *streamListener) prepare(raw net.Conn) {
 	case "tcp", "tls":
 		c.fr = &sipFramer{max: lim.maxMessage}
 	default:
-		c.fr = &wsFramer{max: int64(lim.maxMessage)}
+		c.out = newWSOut()
+		c.fr = &wsFramer{max: int64(lim.maxMessage), pongs: &c.out.pongs}
 		if !c.readUpgrade() {
 			return
 		}
@@ -528,6 +546,9 @@ type streamConn struct {
 	// routes (hepmirror.go); nil on an accepted connection, whose local
 	// address is its listener's.
 	unroute func()
+	// out is the write side of a ws or wss connection: whole frames and the
+	// keep-alive ping (wsping.go). nil on tcp, tls and dialed connections.
+	out *wsOut
 
 	// pending is data already read from the connection that sipgo has yet
 	// to see: the WebSocket upgrade request, received during prepare.
@@ -681,7 +702,17 @@ func (c *streamConn) closeFor(why streamClose) {
 	_ = c.Close()
 }
 
+// Write is every write sipgo makes. On ws and wss it goes through writeWS,
+// which keeps sipgo's frames whole.
 func (c *streamConn) Write(p []byte) (int, error) {
+	if c.out != nil {
+		return c.writeWS(p)
+	}
+	return c.writeRaw(p)
+}
+
+// writeRaw writes p under the write deadline.
+func (c *streamConn) writeRaw(p []byte) (int, error) {
 	_ = c.Conn.SetWriteDeadline(time.Now().Add(c.lim.write))
 	return c.Conn.Write(p)
 }
@@ -698,6 +729,9 @@ func (c *streamConn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		s := c.l.s
+		if c.out != nil {
+			close(c.out.done) // ends the keep-alive and any wait for the write gate
+		}
 		// Before the socket closes: once it has, the proxy may reuse the
 		// port for a new connection, whose entry this must not remove.
 		if c.forwarded {
@@ -861,6 +895,9 @@ type wsFramer struct {
 	left  int64
 	began bool // a frame started in the last feed
 	data  bool // a data frame started in the last feed
+	// pongs, when set, counts the pong frames read: the keep-alive's proof
+	// that the client is there (wsping.go).
+	pongs *atomic.Uint64
 }
 
 const (
@@ -883,7 +920,7 @@ func (f *wsFramer) started() (bool, bool) { return f.began && f.partial(), f.dat
 
 // feed follows the frames and charges the shield for the ones its read
 // filter does not see. sipgo reads every frame of a fragmented message, and
-// answers control frames, inside one Read, so the filter's one token per
+// steps over control frames, inside one Read, so the filter's one token per
 // read covers a message's first frame only: each continuation frame and each
 // control frame (ping, pong, close) costs a token here, which rate-limits a
 // flood of either and gives a fragmented message a cost in proportion to its
@@ -961,6 +998,9 @@ func (f *wsFramer) feed(p []byte) (int, streamClose) {
 				f.data = true // the read filter charges a message's first frame
 			default:
 				charges++ // continuation or control frame
+				if op == 0xA && f.pongs != nil {
+					f.pongs.Add(1)
+				}
 			}
 			f.hn, f.need, f.left = 0, 2, n
 			f.state = wsPayload
