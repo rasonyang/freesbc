@@ -66,7 +66,8 @@ const (
 	// endMediaFault: the media session closed for another reason (a relay
 	// goroutine panicked).
 	endMediaFault
-	// endShutdown: the process is shutting down.
+	// endShutdown: the process is shutting down (byeOnShutdown sends both
+	// ends a BYE; closeAll ends the rest without one).
 	endShutdown
 	// endAckTimeout: the caller's ACK for the 2xx never arrived (ack.go).
 	// Either the callee gave up first and sent its BYE while the ACK was
@@ -636,16 +637,34 @@ func (t *dialogTable) calls() []CallRecord {
 }
 
 // close refuses every later begin and attach. Run calls it the moment
-// shutdown begins, before the listeners close; closeAll then ends what is
-// left.
+// shutdown begins, before the listeners close; byeOnShutdown then ends the
+// confirmed dialogs with a BYE, and closeAll ends what is left.
 func (t *dialogTable) close() {
 	t.mu.Lock()
 	t.closed = true
 	t.mu.Unlock()
 }
 
-// closeAll ends every dialog. Called at shutdown so no socket, port
-// reservation or relay goroutine outlives the process's SIP plane.
+// confirmedDialogs lists the dialogs that are up: the same set count
+// counts.
+func (t *dialogTable) confirmedDialogs() []*dialog {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out []*dialog
+	for _, ds := range t.byCallID {
+		for _, d := range ds {
+			if d.state == dialogConfirmed {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
+}
+
+// closeAll ends every dialog. Called at shutdown, after byeOnShutdown, so no
+// socket, port reservation or relay goroutine outlives the process's SIP
+// plane. What it ends gets no BYE: the early dialogs, and a call answered
+// during byeOnShutdown's wait.
 func (t *dialogTable) closeAll() {
 	t.mu.Lock()
 	var all []*dialog

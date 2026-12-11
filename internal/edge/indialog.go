@@ -917,16 +917,31 @@ func (s *Server) restoreToSwitch(req, out *sip.Request, from, to side, d *dialog
 // each one a BYE on behalf of the other, built from the identities and CSeqs
 // the dialog record kept. why is the reason end() recorded.
 func (s *Server) byeBothEnds(d *dialog, why endReason) {
+	s.byeBothEndsUntil(context.Background(), nil, d, why)
+}
+
+// byeBothEndsUntil is byeBothEnds with each BYE's transaction also bounded
+// by ctx, and counted in wg (when not nil) until it is answered, fails or
+// gives up: byeOnShutdown waits on it.
+func (s *Server) byeBothEndsUntil(ctx context.Context, wg *sync.WaitGroup, d *dialog, why endReason) {
 	s.log.Info("ending the call; sending BYE to both ends",
 		"sip_call_id", d.callID, "reason", why.String())
 	for _, b := range d.byes() {
-		go s.sendMiddleBye(b)
+		if wg == nil {
+			go s.sendMiddleBye(ctx, b)
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.sendMiddleBye(ctx, b)
+		}()
 	}
 }
 
 // sendMiddleBye sends one BYE FreeSBC originates in the middle of a
-// dialog.
-func (s *Server) sendMiddleBye(b byeInfo) {
+// dialog. Its transaction lasts at most 5 s, or until ctx ends.
+func (s *Server) sendMiddleBye(ctx context.Context, b byeInfo) {
 	var toward side
 	if b.toward == planePrivate {
 		toward = s.topo.private
@@ -977,7 +992,7 @@ func (s *Server) sendMiddleBye(b byeInfo) {
 		req.Laddr = toward.laddr
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	clTx, err := s.clientTx(ctx, req)
 	if err != nil {

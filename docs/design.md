@@ -210,7 +210,7 @@ after the first SIGINT/SIGTERM.
 | `ackThenBye` (a 2xx FreeSBC will not relay) / `ack2xx` (its retransmission) | `Server.refuse2xx` (`invite_leg.go`); `ack2xx` also from the re-INVITE relay, `Server.onReInvite` (`indialog.go`) | its 5 s BYE context / after one write |
 | background wait for a CANCELled INVITE's or abandoned re-INVITE's final (`lingerForFinal`; at most `maxCancelLingers`) | `drainCancelledInvite` and `abandonReInvite` after the inline `cancelDrain` (`invite_leg.go`) | a final, the transaction's `Done`, or `cancelLinger` (then `Terminate`) |
 | `sendCancel` (CANCEL toward a forwarded INVITE branch) | the INVITE paths, `Server.inviteToUpstream` and `Server.inviteToClient` (`invite.go`), `Server.cancelCall` and `Server.abandonAttempt` (`invite_leg.go`), `Server.inviteToCarrier` (`carrier.go`) | its 5 s CANCEL context |
-| `sendMiddleBye` (media ended a confirmed dialog; one per end) | `Server.byeBothEnds` (`indialog.go`) | its 5 s BYE context |
+| `sendMiddleBye` (FreeSBC ended a confirmed dialog: media, a timer, a refusal or shutdown; one per end) | `Server.byeBothEnds` (`indialog.go`); at shutdown `Server.byeOnShutdown` (`edge.go`), which waits for them | its 5 s BYE context; at shutdown also `shutdownByeWait` |
 | per request: sipgo transaction-layer goroutine running `Server.handleRequest` and the handler; `guard` grows its stack to 16 KiB once on entry (`growStack`, issue #173) | sipgo `sip/transaction_layer.go` | handler return (after the final response; `dialogTable` owns the dialog from then on); since sipgo v1.6.0 `TerminateGracefully` does not wait for the transaction's timers (#170) |
 | per INVITE server transaction: `drainAcks` (reads ACKs sipgo matches to it) | `guard` (`edge.go`) | after a 2xx, `ack2xxDrainWait` (8 s) or the transaction's `Done`, whichever is first; otherwise the transaction's `Done` (Timer H or I on UDP; at once on a reliable transport) |
 | shield prune loop | `shield.New` (`shield.go`) | `Shield.Close` |
@@ -476,19 +476,33 @@ SIGINT/SIGTERM gets Go's default action and ends the process even when the
 graceful shutdown hangs (audit P2-APP-008). There is no single deadline at
 the app level; each component bounds its own steps as below.
 
-**Edge** (`Server.Run`, `edge.go`): `s.dialogs.close()` → `listenCancel()` → each
-listener's closer closes its socket → `wg.Wait()` (which also waits for the
-prune ticker and the carrier directory goroutine) → `s.dialogs.closeAll()`,
-which ends every dialog and therefore closes every media session. Closing the
-dialog table first is what keeps an INVITE handler that is still in flight
-(sipgo runs handlers on their own goroutines, which `Run` does not wait for)
-from allocating media after shutdown began or leaking it (audit P2-EDG-027):
-`begin` refuses a new dialog (the INVITE is answered 503), the allocation
-paths check `dialog.open()` first, and `attach` closes a session it can no
-longer hand to a live dialog. There is no BYE-on-shutdown on this plane;
-calls are dropped, and the phones and the switch find out from their own
-session timers or media timeouts. `defer sh.Close()` on the shield (and the
-sipgo client and user agent) fires after all of this.
+**Edge** (`Server.Run`, `edge.go`): `s.dialogs.close()` → `s.byeOnShutdown()`
+→ `listenCancel()` → each listener's closer closes its socket → `wg.Wait()`
+(which also waits for the prune ticker and the carrier directory goroutine) →
+`s.dialogs.closeAll()`, which ends every dialog left and therefore closes
+every media session. Closing the dialog table first is what keeps an INVITE
+handler that is still in flight (sipgo runs handlers on their own goroutines,
+which `Run` does not wait for) from allocating media after shutdown began or
+leaking it (audit P2-EDG-027): `begin` refuses a new dialog (the INVITE is
+answered 503 + `Retry-After: 30`, `drainRetryAfter`, reason `shutting_down`),
+the allocation paths check `dialog.open()` first, and `attach` closes a
+session it can no longer hand to a live dialog.
+
+`byeOnShutdown` (`edge.go`) then ends every confirmed call with reason
+`shutdown` (`terminated_by=proxy`) and sends a BYE to both of its ends with
+`byeBothEnds` (`indialog.go`), the same proxy-originated BYE the media
+watchdog and `ack_timeout` send, while the listeners and stream connections
+are still open, so each BYE leaves by the socket or connection its end is
+reached on. It returns once every BYE is answered or has failed, or after
+`shutdownByeWait` (`edge.go`, 2 s), whichever comes first: a fixed bound, not
+scaled with the number of calls, since every BYE goes out at once. An end
+that has not answered by then is left to its own timers. Early dialogs get no
+CANCEL: `closeAll` ends them without a word to either end, as before, and
+also a call answered during the wait (it was early when the BYEs went out).
+Nothing waits for calls to finish (that is drain's job). A second
+SIGINT/SIGTERM during the wait ends the process at once, as above.
+`defer sh.Close()` on the shield (and the sipgo client and user agent) fires
+after all of this.
 
 **Admin**: on `ctx.Done()`, `srv.Shutdown` under a fresh **5 s** timeout
 (`Server.Run`, `admin/server.go`). In-flight HTTP requests are drained up to that
@@ -1649,8 +1663,9 @@ deliver.
    port, stamped `X-FreeSBC-Carrier` (§6).
 
 Every path opens its record with `beginDialog` (`invite.go`), which
-answers **503** while draining (§7.1), **482** for a merged request and **503**
-once shutdown has begun (the dialog table is closed).
+answers **503** while draining (§7.1), **482** for a merged request and
+**503** + `Retry-After` once shutdown has begun (the dialog table is closed,
+§4.5).
 
 An offerless INVITE (empty body) is forwarded as it is in every direction;
 the offer is the callee's first SDP (§7.9a).
@@ -1942,7 +1957,7 @@ included):
 | `ack_timeout` | `onInDialog` when the 2xx sender's BYE arrives while the caller's ACK is owed (terminated by the callee), or `ackExpired` (`ack.go`), the 32 s backstop (terminated by the proxy); see above |
 | `answer_timeout` | `owedExpired` (`offerless.go`), the 32 s backstop for an answer owed to a delayed offer (§7.9a) |
 | `answer_unusable` | the answer to a delayed offer in an ACK or PRACK, or the 2xx answer to an UPDATE, cannot be anchored |
-| `shutdown` | `closeAll` |
+| `shutdown` | `byeOnShutdown` (`edge.go`) for a confirmed call, which also sends both ends a BYE; `closeAll` for one answered during its wait (§4.5) |
 
 `internal/media` reports why a session closed without knowing about SIP:
 `Session.Cause()` and `WebRTCSession.Cause()` return a `media.CloseCause`
@@ -1969,7 +1984,7 @@ fixed and every label is exported from the start:
 |---|---|---|
 | `early_cap` | 503 | `maxEarlyPerSource` reached for a client source (§7.5) |
 | `draining` | 503 + `Retry-After: 30` | `beginDialog`: drain mode is on and the call is a carrier call (§7.1); sent by `rejectBusy`, before a slot, a rate token or a port is taken |
-| `shutting_down` | 503 | `beginDialog` once the table is closed; `rejectMedia` for `errShuttingDown` |
+| `shutting_down` | 503 + `Retry-After: 30` (`beginDialog`); 503 (`rejectMedia`) | `beginDialog` once the table is closed (§4.5), sent by `rejectBusy`; `rejectMedia` for `errShuttingDown` (a handler that began before the close) |
 | `loop_detected` | 482 | `beginDialog`, the INVITE merges with a call in progress |
 | `no_public_side` | 488, 480, 503 | no listener for the INVITE's transport, or for the client's or carrier's leg |
 | `webrtc_disabled` | 488 | a call to a ws/wss client with no DTLS identity |
@@ -3940,8 +3955,8 @@ spin.
 - **Edge handlers do not block for the call's duration.** Each INVITE
   handler returns once a final response is relayed; the dialog and its media
   are then owned by the table and reclaimed through `dialog.end()` — by a
-  tag-matched BYE, by the per-dialog media watcher goroutine, or by
-  `closeAll` at shutdown. This holds for carrier calls and client calls alike.
+  tag-matched BYE, by the per-dialog media watcher goroutine, or at
+  shutdown by `byeOnShutdown` and `closeAll`. This holds for carrier calls and client calls alike.
 - **A pre-answer INVITE handler holds one goroutine, a dialog record and a
   media session** until a final response, a CANCEL or the 5-minute backstop
   (`inviteTimeout`, `invite.go`).
@@ -5134,7 +5149,7 @@ be used to read an environment variable.
 
 | Entity | Cleanup trigger(s) | Bound |
 |---|---|---|
-| Edge dialog + media session + ports | a tag-matched BYE the far end accepted, the media watchdog (then BYE to both ends, `Server.byeBothEnds`, `indialog.go`), `dialog.endUnlessUp` on a failed INVITE (`dialog.go`), `dialogTable.closeAll` at shutdown (`dialog.go`) | early dialogs bounded by `inviteTimeout` (5 min, then CANCEL + 408); confirmed ones by `rtpSilenceTimeout` |
+| Edge dialog + media session + ports | a tag-matched BYE the far end accepted, the media watchdog (then BYE to both ends, `Server.byeBothEnds`, `indialog.go`), `dialog.endUnlessUp` on a failed INVITE (`dialog.go`), at shutdown `Server.byeOnShutdown` (`edge.go`; confirmed calls, BYE to both ends) then `dialogTable.closeAll` (`dialog.go`) | early dialogs bounded by `inviteTimeout` (5 min, then CANCEL + 408); confirmed ones by `rtpSilenceTimeout` |
 | Edge in-flight attempt | `untrack` on handler return, or `cancelSeries` on CANCEL / backstop | the series context |
 | Client binding | un-REGISTER, `granted <= 0`, WebSocket close, expiry + the 30 s prune ticker | the registrar's granted lifetime |
 | Subscription record | a terminated NOTIFY, a 481, a non-2xx final to the first SUBSCRIBE, removal of its registration binding (`Location` hook), `subTable.prune` on the 30 s ticker, `closeAll` at shutdown | 32 per binding, 20000 in all (503 + `Retry-After: 30` beyond); deadline granted `Expires` + 32 s |
@@ -5167,7 +5182,8 @@ code constant.
 | `registerTimeout` (`edge/register.go`) | 32 s | one whole REGISTER series, client or carrier |
 | `ackTimeout` (`edge.go`) | 32 s (Timer H) | an answer owed in an ACK that never arrived: the call is ended with a BYE to both sides (§7.9a) |
 | `sessionCapRetryAfter` (`invite.go`) | 5 s | `Retry-After` of a 503 for a full session cap |
-| `drainRetryAfter` (`invite.go`) | 30 s | `Retry-After` of a 503 refused because the edge is draining |
+| `drainRetryAfter` (`invite.go`) | 30 s | `Retry-After` of a 503 refused because the edge is draining or shutting down |
+| `shutdownByeWait` (`edge.go`) | 2 s | graceful shutdown: the wait for the BYEs `byeOnShutdown` sends to both ends of every confirmed call, before the listeners close (§4.5); each BYE's own transaction is still bounded at 5 s |
 | `capWarnEvery` | 10 s per reason (`invite.go`) | spacing of the session-cap / invite-rate WARN lines |
 | `inviteTimeout` (`invite.go`) | 5 min | one whole call setup (client, carrier and switch-originated paths, and re-INVITE) |
 | `cancelDrain` (`invite_leg.go`) | 300 ms | inline wait of the pump (or the re-INVITE relay) for the far end's final response after a CANCEL |
