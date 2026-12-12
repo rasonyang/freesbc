@@ -58,7 +58,7 @@ go mod tidy -diff
 go vet ./...
 go build -o freesbc ./cmd/freesbc && ./freesbc check -c freesbc.example.yaml
 go test -race ./...
-go test ./internal/doccheck -run '^TestDocCitations$'   # any change to README.md or docs/
+go test ./internal/doccheck -run '^TestDocCitations$'   # any change to README.md, AGENTS.md or docs/
 ```
 
 Many edge tests are timing-based over real loopback sockets. Re-run a failing

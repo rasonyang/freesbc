@@ -3,7 +3,7 @@ package edge
 // Phase 3 SDP leak property test. The edge must build every
 // SDP body from scratch: nothing learned from one leg's SDP (addresses,
 // ports, free text) may appear in the body it sends to the other leg
-// (docs/edge.md:65 "constructed, never derived"; CLAUDE.md topology
+// (docs/edge.md:65 "constructed, never derived"; AGENTS.md topology
 // hiding). Each leg's SDP is seeded with sentinel values in c=, o=, m= port,
 // a=rtcp, a=candidate, a=fmtp, a=tool and a video section, while codecs,
 // payload-type numbers, section order, direction and extra attributes are
