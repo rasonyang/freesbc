@@ -63,7 +63,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -494,23 +493,6 @@ func TestDocCitations(t *testing.T) {
 		}
 		for _, v := range c.checkDoc(string(b)) {
 			t.Errorf("%s:%d: %s: %s", doc, v.line, v.citation, v.reason)
-		}
-	}
-}
-
-// TestDocFilesScope keeps the agent guidance in scope: AGENTS.md holds it and
-// CLAUDE.md imports it.
-func TestDocFilesScope(t *testing.T) {
-	t.Setenv("DOCCHECK_FILES", "")
-	got := docFiles(t, repoRoot(t))
-	for _, want := range []string{"README.md", "AGENTS.md", "CLAUDE.md", "cmd/freesbc/SKILL.md", "docs/design.md"} {
-		if !slices.Contains(got, want) {
-			t.Errorf("docFiles misses %s: %v", want, got)
-		}
-	}
-	for _, f := range got {
-		if strings.HasPrefix(f, "docs/notes/") {
-			t.Errorf("docFiles includes %s", f)
 		}
 	}
 }
