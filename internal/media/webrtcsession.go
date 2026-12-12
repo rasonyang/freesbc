@@ -265,7 +265,11 @@ func (s *WebRTCSession) privateToPublic(conn net.Conn, out *SRTPContext, rtpKind
 			continue // oversize: forwarding it would forward a truncation
 		}
 		now := time.Now()
-		if !s.rep.observe(SideB, rtpKind, src, lat.decide(src, buf[:n], now, false)) {
+		v := lat.decide(src, buf[:n], now, false)
+		if !s.rep.observe(SideB, rtpKind, src, v) {
+			if v.own && s.leg.mediaVerified() {
+				s.lastRx[SideB].Store(now.UnixNano())
+			}
 			continue // not RTP/RTCP, pre-latch source mismatch, or post-latch hijack
 		}
 		if !s.leg.mediaVerified() {

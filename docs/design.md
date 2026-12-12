@@ -2871,11 +2871,11 @@ The per-packet loop, per direction and kind:
 read from the `from` side's socket        (up to maxPacketSize = 1508 bytes)
 larger than maxPacketSize? -> drop        // never forward a truncation
 SDES side:
-  inLatch.permit(src, pkt)?  no -> drop    // sanity gate + latch, no state change
+  inLatch.permit(src, pkt)?  no -> if own, lastRx[from] = now; drop    // sanity gate + latch, no state change
   unprotect in place; failure -> drop
   inLatch.decide(src, pkt, proven)? no -> drop
 plain side:
-  inLatch.decide(src, pkt)?  no -> drop    // sanity gate, probation, latch
+  inLatch.decide(src, pkt)?  no -> if own, lastRx[from] = now; drop    // sanity gate, probation, latch
 lastRx[from].Store(now)                    // T-22: only after proof
 counters.recordRx(from, rtpKind, len)
 srtpOut[to] != nil    -> protect in place; failure -> drop
@@ -2953,7 +2953,8 @@ No payload or user part is logged. `plane` is the pool's name
 (`NewPlanePool`), `public` for side A on the edge. A refusal while nothing is
 latched is counted, not logged, and so is an invalid datagram from the latched
 source itself (`latchVerdict.own`: a peer's own keep-alive, such as a STUN or
-empty UDP packet, is not a competing source).
+empty UDP packet, is not a competing source, and still refreshes `lastRx` for
+its side, §8.5).
 
 Both session kinds apply these to their RTP/RTCP latch pair through one rule,
 `seedPair` and `relatchPair` (`media/session.go`): RTCP goes to the RTP port
@@ -3024,8 +3025,13 @@ least the 12-byte fixed header with version 2, one on an RTCP socket at least
 SDES, BYE, APP, the feedback types and XR all lie in it). SRTP and SRTCP pass
 it, their headers being in the clear. A datagram that fails never reaches the
 latch: it is dropped and counted as a refusal (`evRefused`, reason
-`invalid`), whatever its source, so it latches nothing, moves nothing, is not
-relayed and does not feed the silence watchdog. The browser's ICE/DTLS leg has
+`invalid`), whatever its source, so it latches nothing, moves nothing and is
+not relayed. When it comes from the source the latch already holds
+(`latchVerdict.own`, e.g. a peer's STUN binding indication or empty UDP NAT
+keep-alive while on hold), it refreshes `lastRx` for its side (§8.5) without
+logging a Warn (on a `WebRTCSession`'s private side, once `mediaVerified`);
+from any other source, or before anything is latched, it changes nothing. The
+browser's ICE/DTLS leg has
 no latch and no gate; its demultiplexer classifies by first byte (§8.7).
 
 Acceptance rules in `latch.decide`. Every source is ranked by how well
@@ -3133,8 +3139,13 @@ reclaimed when one end has gone silent, even while the other keeps
 streaming (the switch playing music on hold to a phone that vanished with
 its BYE lost). RTP and RTCP both count, so a receive-only side that sends
 RTCP receiver reports (RFC 3550; RFC 3264 §5.1 keeps RTCP flowing on hold)
-stays alive. A held endpoint that sends **neither** RTP nor RTCP for the
-timeout is reclaimed.
+stays alive; a datagram that fails the sanity gate but comes from the source
+the latch already holds (`latchVerdict.own`: STUN binding indications or empty
+UDP NAT keep-alives, issue #432) refreshes `lastRx` for its side too, on
+plain, SDES and `WebRTCSession` private legs (once `mediaVerified` on the
+last), while staying dropped, unforwarded, and counted in `RTPRejected` /
+`RTCPRejected` without a Warn. A held endpoint that sends nothing at all from
+its latched source for the timeout is reclaimed.
 
 `timeout` is the constant `rtpSilenceTimeout` (`edge.go`), **5 minutes**,
 read through `Server.mediaTimeout` when the pool's params are read at
@@ -3143,10 +3154,11 @@ pools). A `WebRTCSession` tracks the browser (side A) and the switch (side B)
 the same way, with its default timeout taken from the private pool's params
 (`NewWebRTCSession`, `webrtcsession.go`). Only tests shorten it (`setRTPTimeout`, `edge.go`).
 
-`lastRx` is refreshed **only after a packet is proven genuine**: latch
-acceptance for a plain leg, and successful SRTP authentication on a browser
-leg. That gating is what stops a party who knows the latched source address
-from keeping a dead call alive with junk.
+Otherwise `lastRx` is refreshed **only after a packet is proven genuine**:
+latch acceptance for a plain leg, and successful SRTP authentication on an SDES
+or browser leg. A datagram from an unlatched or non-latched source, or an SDES
+packet that passes the sanity gate and fails authentication, never refreshes
+`lastRx`.
 
 The watchdog is the backstop for a half-dead call whose BYE was lost. It
 fires the per-dialog media watcher goroutine, which calls
@@ -3175,7 +3187,9 @@ again is a no-op and a new key replaces the context in place. As soon as
 either key is set the side is an SDES side and a direction without its key
 drops (counted in the leg stats), so it fails closed. There is no rtcp-mux:
 RTCP stays on RTP+1, and a packet that fails authentication neither latches the
-leg nor counts as activity for the silence watchdog (§8.5). The relay
+leg nor counts as activity for the silence watchdog (§8.5; non-RTP/RTCP
+keep-alives from the already-latched source fail the sanity gate in
+`latch.permit` and refresh `lastRx` without reaching SRTP). The relay
 authenticates before the latch may move (`latch.permit`, then unprotect, then
 `latch.decide` with `proven`, `Session.forward`), so a packet that does
 authenticate is proof of the key and latches even an unvouched source with its

@@ -65,7 +65,11 @@ func (s *Session) forward(from, to Side, rtpKind bool) {
 				// packet the sanity gate or the latch would refuse anyway.
 				// An authenticated packet is proven: an unvouched source
 				// takes an empty latch with it, without probation.
-				if !s.rep.observe(from, rtpKind, src, inLatch.permit(src, pkt, now)) {
+				v := inLatch.permit(src, pkt, now)
+				if !s.rep.observe(from, rtpKind, src, v) {
+					if v.own {
+						s.lastRx[from].Store(now.UnixNano())
+					}
 					continue
 				}
 				ctx := leg.in.ctx.Load()
@@ -82,15 +86,21 @@ func (s *Session) forward(from, to Side, rtpKind bool) {
 				if !s.rep.observe(from, rtpKind, src, inLatch.decide(src, pkt, now, true)) {
 					continue
 				}
-			} else if !s.rep.observe(from, rtpKind, src, inLatch.decide(src, pkt, now, false)) {
-				continue // not RTP/RTCP, on probation, pre-latch source mismatch, or post-latch hijack
+			} else {
+				v := inLatch.decide(src, pkt, now, false)
+				if !s.rep.observe(from, rtpKind, src, v) {
+					if v.own {
+						s.lastRx[from].Store(now.UnixNano())
+					}
+					continue // not RTP/RTCP, on probation, pre-latch source mismatch, or post-latch hijack
+				}
 			}
 			// Only NOW is the packet proven genuine: the latch accepted it
-			// (and, on an SDES side, it authenticated).
-			// Refresh the silence watchdog here, never on latch-accept alone:
-			// A party who knows the latched source address could
-			// feed garbage that failed auth yet renewed rtp_timeout
-			// indefinitely, keeping a dead call alive forever.
+			// (and, on an SDES side, it authenticated). Keep-alives that
+			// failed the sanity gate from the already-latched source (v.own)
+			// refreshed lastRx above without being forwarded; an SDES packet
+			// that passed the gate and failed auth never reaches here and
+			// never refreshes lastRx.
 			s.lastRx[from].Store(now.UnixNano())
 			s.counters.recordRx(from, rtpKind, len(pkt))
 			if dst := outLatch.dest(); dst.IsValid() {
@@ -124,7 +134,8 @@ func (s *Session) forward(from, to Side, rtpKind bool) {
 const relayBufSize = maxPacketSize + 1 + srtpMaxOverhead
 
 // watchdog closes a session once EITHER side has sent no genuine packet
-// for `timeout`, so a half-dead call never keeps its ports reserved (spec
+// (or non-RTP/RTCP keep-alive from its already-latched source) for
+// `timeout`, so a half-dead call never keeps its ports reserved (spec
 // §7: half-dead calls are reclaimed automatically). lastRx holds one
 // timestamp per sending side: a call whose one end has gone away (its BYE
 // lost) is reclaimed even while the other end — FreeSWITCH playing music
