@@ -109,7 +109,7 @@ Check the file, then run it:
 | `freesbc_webrtc_ice_failure_total` | browser legs that never completed ICE, including legs closed before they were established (CANCEL, tab closed). A call the switch places and cancels before the browser answers starts no leg and counts nothing |
 | `freesbc_webrtc_dtls_failure_total` | browser legs whose DTLS handshake failed, **including a fingerprint mismatch** |
 | `freesbc_rtp_packets_rx_total` / `_tx_total` | packets relayed, finished and live sessions: they rise during a call |
-| `freesbc_rtp_packets_rejected_total{plane}` | packets the media latch refused, and datagrams on a media port that are not RTP or RTCP (`private`: FreeSWITCH's side); stays 0 in a clean run |
+| `freesbc_rtp_packets_rejected_total{plane}` | packets the media latch refused on an RTP port, datagrams that are not RTP included (refusals on an RTCP port are not in it; `private`: FreeSWITCH's side); stays 0 in a clean run |
 | `freesbc_udp_receive_buffer_errors_total` / `freesbc_udp_in_errors_total` | Linux only: kernel UDP receive drops for the whole network namespace; rx/tx 1.0 does not exclude them |
 | `freesbc_media_ports_in_use` | RTP port pairs held across all pools: +2 per browser call |
 
