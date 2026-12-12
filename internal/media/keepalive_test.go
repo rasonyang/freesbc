@@ -13,9 +13,11 @@ import (
 	"github.com/pion/logging"
 )
 
-// Issue #432: non-RTP/RTCP keep-alives (STUN binding indications, empty UDP
-// datagrams) from an already-latched source refresh the silence watchdog for
-// their side without being forwarded, moving a latch, or logging a WARN.
+// Issue #432: on plain legs (and WebRTCSession's private side), non-RTP/RTCP
+// keep-alives (STUN binding indications, empty UDP datagrams) from an
+// already-latched source refresh the silence watchdog for their side without
+// being forwarded, moving a latch, or logging a WARN. On an SDES side, only
+// authenticated SRTP/SRTCP refreshes the silence watchdog.
 // Ports 21500-21799 belong to this file (inside the 20000-24999 media band).
 //
 // Timing-based over real UDP loopback: re-run once before treating a flake as
@@ -291,14 +293,14 @@ func newSDESRigWithTimeout(t *testing.T, base int, timeout time.Duration, log *s
 	return r
 }
 
-// On an SDES side, keep-alives from the already-latched source refresh the
-// watchdog without being forwarded, counted as SRTP drops, or logging a WARN;
-// keep-alives before latching, keep-alives from another source, and forged
-// SRTP packets from the latched source do not.
-func TestSDESKeepAliveFromLatchedSourceDefersSilenceTimeout(t *testing.T) {
+// On an SDES side, lastRx is refreshed only after SRTP authentication:
+// non-RTP/RTCP keep-alives from the already-latched source are counted in
+// RTPRejected without a WARN and without forwarding or counting as SRTP
+// drops, and do NOT defer the silence timeout.
+func TestSDESKeepAliveDoesNotDeferSilenceTimeout(t *testing.T) {
 	const timeout = 300 * time.Millisecond
 
-	t.Run("latched_keepalives_keep_alive_then_forged_srtp_does_not", func(t *testing.T) {
+	t.Run("latched_keepalives_do_not_keep_alive", func(t *testing.T) {
 		log := &capLog{}
 		r := newSDESRigWithTimeout(t, 21540, timeout, slog.New(log))
 		sa := dialSide(t, r.s, SideA)
@@ -314,35 +316,48 @@ func TestSDESKeepAliveFromLatchedSourceDefersSilenceTimeout(t *testing.T) {
 		}
 		eventually(t, "sdes A latched", func() bool { return r.s.Stats().A.RTPPacketsRx == 1 })
 
-		// ~3 timeout periods: B sends plain RTP, A sends only STUN/empty keep-alives.
-		stop := time.Now().Add(3 * timeout)
-		for i := 0; time.Now().Before(stop); i++ {
+		// A sends only STUN/empty keep-alives from its latched source while B
+		// streams plain RTP: unauthenticated datagrams must not keep an SDES
+		// call alive.
+		deadline := time.After(3 * time.Second)
+		for i := 0; ; i++ {
 			ka := stunKeepAlive()
 			if i%2 == 1 {
 				ka = nil
 			}
-			if _, err := sa.Write(ka); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := sb.Write(rtpWith("moh")); err != nil {
-				t.Fatal(err)
-			}
+			_, _ = sa.Write(ka)
+			_, _ = sb.Write(rtpWith("moh"))
 			select {
 			case <-r.s.Done():
-				t.Fatalf("SDES session closed (%v) despite latched keep-alives", r.s.Cause())
+				if r.s.Cause() != CloseSilence {
+					t.Fatalf("cause = %v, want CloseSilence", r.s.Cause())
+				}
+				st := r.s.Stats().A
+				if st.RTPPacketsRx != 1 || st.RTPRejected == 0 || st.SRTPRxDrops != 0 {
+					t.Fatalf("unexpected SDES A stats: %+v", st)
+				}
+				if recs := log.find(msgRejected); len(recs) != 0 {
+					t.Fatalf("SDES latched keep-alives logged WARN: %+v", recs)
+				}
+				return
+			case <-deadline:
+				t.Fatal("unauthenticated keep-alives kept SDES session alive")
 			case <-time.After(40 * time.Millisecond):
 			}
 		}
-		st := r.s.Stats().A
-		if st.RTPPacketsRx != 1 || st.RTPRejected == 0 || st.SRTPRxDrops != 0 {
-			t.Fatalf("unexpected SDES A stats: %+v", st)
-		}
-		if recs := log.find(msgRejected); len(recs) != 0 {
-			t.Fatalf("SDES latched keep-alives logged WARN: %+v", recs)
-		}
+	})
 
-		// Now A sends only forged SRTP packets (valid RTP header, bad auth tag):
-		// they pass the sanity gate, fail SRTP auth, and must NOT keep the session alive.
+	t.Run("latched_forged_srtp_does_not_keep_alive", func(t *testing.T) {
+		r := newSDESRigWithTimeout(t, 21550, timeout, nil)
+		sa := dialSide(t, r.s, SideA)
+		sb := dialSide(t, r.s, SideB)
+		latchPlainB(t, r.s, sb)
+
+		if _, err := sa.Write(r.srtpPacket(t, "hello")); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "sdes A latched", func() bool { return r.s.Stats().A.RTPPacketsRx == 1 })
+
 		deadline := time.After(3 * time.Second)
 		for {
 			_, _ = sa.Write(r.rtpPacket("forged"))
@@ -358,60 +373,6 @@ func TestSDESKeepAliveFromLatchedSourceDefersSilenceTimeout(t *testing.T) {
 				return
 			case <-deadline:
 				t.Fatal("forged SRTP packets from latched source kept SDES session alive")
-			case <-time.After(40 * time.Millisecond):
-			}
-		}
-	})
-
-	t.Run("unlatched_keepalives_do_not_keep_alive", func(t *testing.T) {
-		r := newSDESRigWithTimeout(t, 21550, timeout, nil)
-		sa := dialSide(t, r.s, SideA)
-		sb := dialSide(t, r.s, SideB)
-		latchPlainB(t, r.s, sb)
-
-		// SideA never authenticated, so it is not latched: keep-alives must not keep it alive.
-		deadline := time.After(3 * time.Second)
-		for {
-			_, _ = sa.Write(stunKeepAlive())
-			_, _ = sb.Write(rtpWith("moh"))
-			select {
-			case <-r.s.Done():
-				if r.s.Cause() != CloseSilence {
-					t.Fatalf("cause = %v, want CloseSilence", r.s.Cause())
-				}
-				return
-			case <-deadline:
-				t.Fatal("unlatched keep-alives kept SDES session alive")
-			case <-time.After(40 * time.Millisecond):
-			}
-		}
-	})
-
-	t.Run("stranger_keepalives_do_not_keep_alive", func(t *testing.T) {
-		r := newSDESRigWithTimeout(t, 21560, timeout, nil)
-		sa := dialSide(t, r.s, SideA)
-		sb := dialSide(t, r.s, SideB)
-		latchPlainB(t, r.s, sb)
-
-		// Latch SideA with an authenticated SRTP packet, then stop sending from sa.
-		if _, err := sa.Write(r.srtpPacket(t, "hello")); err != nil {
-			t.Fatal(err)
-		}
-		eventually(t, "sdes A latched", func() bool { return r.s.Stats().A.RTPPacketsRx == 1 })
-
-		stranger := dialSide(t, r.s, SideA)
-		deadline := time.After(3 * time.Second)
-		for {
-			_, _ = stranger.Write(stunKeepAlive())
-			_, _ = sb.Write(rtpWith("moh"))
-			select {
-			case <-r.s.Done():
-				if r.s.Cause() != CloseSilence {
-					t.Fatalf("cause = %v, want CloseSilence", r.s.Cause())
-				}
-				return
-			case <-deadline:
-				t.Fatal("stranger keep-alives kept SDES session alive")
 			case <-time.After(40 * time.Millisecond):
 			}
 		}

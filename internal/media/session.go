@@ -384,8 +384,8 @@ const (
 // none); rank is how well src is vouched for. fallback marks a move that
 // was not a rank upgrade: the held source had been silent for LatchFallback.
 // why refines a refusal, and own marks an invalid packet from the held
-// source itself (counted, never logged, still refreshes the silence
-// watchdog: a peer's own keep-alive).
+// source itself (counted, never logged; on a plain side, still refreshes
+// the silence watchdog: a peer's own keep-alive).
 type latchVerdict struct {
 	ev       latchEvent
 	why      refusal

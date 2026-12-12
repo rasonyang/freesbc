@@ -65,11 +65,7 @@ func (s *Session) forward(from, to Side, rtpKind bool) {
 				// packet the sanity gate or the latch would refuse anyway.
 				// An authenticated packet is proven: an unvouched source
 				// takes an empty latch with it, without probation.
-				v := inLatch.permit(src, pkt, now)
-				if !s.rep.observe(from, rtpKind, src, v) {
-					if v.own {
-						s.lastRx[from].Store(now.UnixNano())
-					}
+				if !s.rep.observe(from, rtpKind, src, inLatch.permit(src, pkt, now)) {
 					continue
 				}
 				ctx := leg.in.ctx.Load()
@@ -96,11 +92,14 @@ func (s *Session) forward(from, to Side, rtpKind bool) {
 				}
 			}
 			// Only NOW is the packet proven genuine: the latch accepted it
-			// (and, on an SDES side, it authenticated). Keep-alives that
-			// failed the sanity gate from the already-latched source (v.own)
-			// refreshed lastRx above without being forwarded; an SDES packet
-			// that passed the gate and failed auth never reaches here and
-			// never refreshes lastRx.
+			// (and, on an SDES side, it authenticated).
+			// On a plain side, keep-alives that failed the sanity gate from
+			// the already-latched source (v.own) refreshed lastRx above
+			// without being forwarded. On an SDES side, refresh lastRx ONLY
+			// here after authentication: otherwise a party who knows the
+			// latched source address could feed unauthenticated datagrams
+			// that renewed rtp_timeout indefinitely, keeping a dead call
+			// alive forever.
 			s.lastRx[from].Store(now.UnixNano())
 			s.counters.recordRx(from, rtpKind, len(pkt))
 			if dst := outLatch.dest(); dst.IsValid() {
@@ -134,8 +133,8 @@ func (s *Session) forward(from, to Side, rtpKind bool) {
 const relayBufSize = maxPacketSize + 1 + srtpMaxOverhead
 
 // watchdog closes a session once EITHER side has sent no genuine packet
-// (or non-RTP/RTCP keep-alive from its already-latched source) for
-// `timeout`, so a half-dead call never keeps its ports reserved (spec
+// (or, on a plain side, non-RTP/RTCP keep-alive from its already-latched
+// source) for `timeout`, so a half-dead call never keeps its ports reserved (spec
 // §7: half-dead calls are reclaimed automatically). lastRx holds one
 // timestamp per sending side: a call whose one end has gone away (its BYE
 // lost) is reclaimed even while the other end — FreeSWITCH playing music
