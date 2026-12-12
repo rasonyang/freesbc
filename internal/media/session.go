@@ -384,7 +384,8 @@ const (
 // none); rank is how well src is vouched for. fallback marks a move that
 // was not a rank upgrade: the held source had been silent for LatchFallback.
 // why refines a refusal, and own marks an invalid packet from the held
-// source itself (counted, never logged: a peer's own keep-alive).
+// source itself (counted, never logged; on a plain side, still refreshes
+// the silence watchdog: a peer's own keep-alive).
 type latchVerdict struct {
 	ev       latchEvent
 	why      refusal
@@ -634,7 +635,7 @@ type Session struct {
 	// sdes[side] is non-nil once the side is an SDES-SRTP side (sdes.go).
 	sdes [2]atomic.Pointer[sdesLeg]
 
-	lastRx   [2]atomic.Int64 // per sending side: unix nanos of its last genuine packet
+	lastRx   [2]atomic.Int64 // per sending side: unix nanos of its last genuine packet or latched-source keep-alive
 	counters counters
 	// rep counts and logs what the latches decide (latchlog.go).
 	rep  latchReporter
