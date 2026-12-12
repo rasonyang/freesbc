@@ -3162,7 +3162,9 @@ knows the latched source address from keeping a dead call alive with
 unauthenticated datagrams. On a plain leg, any datagram from an unlatched or
 non-latched source never refreshes `lastRx`, while a forged datagram naming
 the latched `IP:port` does (whether valid RTP or an invalid datagram that
-fails the gate and is counted in `freesbc_rtp_packets_rejected_total`); this
+fails the gate and is counted as rejected: on the RTP port in
+`freesbc_rtp_packets_rejected_total`, on the RTCP port only in
+`RTCPRejected`); this
 is accepted because a plain leg has no authentication and the same party
 could already send well-formed RTP to the same effect.
 
