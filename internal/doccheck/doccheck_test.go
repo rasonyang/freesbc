@@ -1,5 +1,6 @@
 // Package doccheck keeps the code citations in the Markdown docs valid. It
-// covers README.md, CLAUDE.md, docs/ and the SKILL.md embedded in the binary.
+// covers README.md, AGENTS.md, CLAUDE.md, docs/ and the SKILL.md embedded in
+// the binary.
 // It also keeps the Prometheus example rules in step with the exported
 // metrics (TestAlertRulesMetricNames).
 //
@@ -45,7 +46,8 @@
 // Lines inside fenced code blocks are not checked. Reports are doc:line,
 // the line of the path span (of the line-number text for rule 1).
 //
-// Scope: README.md, CLAUDE.md and every *.md under docs/ except docs/notes/.
+// Scope: README.md, AGENTS.md, CLAUDE.md, cmd/freesbc/SKILL.md and every *.md
+// under docs/ except docs/notes/.
 // The environment variable DOCCHECK_FILES (comma-separated paths, absolute or
 // relative to the repo root) replaces that list when set, for checking a
 // partial copy of a doc.
@@ -61,6 +63,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -417,7 +420,9 @@ func repoRoot(t testing.TB) string {
 }
 
 // docFiles lists the documents to check as repo-relative or given paths:
-// README.md, CLAUDE.md, the SKILL.md embedded in the binary and docs/*.md.
+// README.md, AGENTS.md (the agent guidance), CLAUDE.md (today only the line
+// "@AGENTS.md", kept in scope in case it gains Claude-only text), the SKILL.md
+// embedded in the binary and docs/*.md.
 func docFiles(t testing.TB, root string) []string {
 	t.Helper()
 	if env := os.Getenv("DOCCHECK_FILES"); env != "" {
@@ -429,7 +434,7 @@ func docFiles(t testing.TB, root string) []string {
 		}
 		return out
 	}
-	out := []string{"README.md", "CLAUDE.md", "cmd/freesbc/SKILL.md"}
+	out := []string{"README.md", "AGENTS.md", "CLAUDE.md", "cmd/freesbc/SKILL.md"}
 	err := filepath.WalkDir(filepath.Join(root, "docs"), func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -489,6 +494,23 @@ func TestDocCitations(t *testing.T) {
 		}
 		for _, v := range c.checkDoc(string(b)) {
 			t.Errorf("%s:%d: %s: %s", doc, v.line, v.citation, v.reason)
+		}
+	}
+}
+
+// TestDocFilesScope keeps the agent guidance in scope: AGENTS.md holds it and
+// CLAUDE.md imports it.
+func TestDocFilesScope(t *testing.T) {
+	t.Setenv("DOCCHECK_FILES", "")
+	got := docFiles(t, repoRoot(t))
+	for _, want := range []string{"README.md", "AGENTS.md", "CLAUDE.md", "cmd/freesbc/SKILL.md", "docs/design.md"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("docFiles misses %s: %v", want, got)
+		}
+	}
+	for _, f := range got {
+		if strings.HasPrefix(f, "docs/notes/") {
+			t.Errorf("docFiles includes %s", f)
 		}
 	}
 }
@@ -634,6 +656,10 @@ func TestCheckerPaths(t *testing.T) {
 	}
 	if vs := c.checkDoc("```\ninternal/edge/dialog.go:20\n```\n"); len(vs) != 0 {
 		t.Errorf("fenced block checked: %v", vs)
+	}
+	// CLAUDE.md is the import line "@AGENTS.md": not a citation.
+	if vs := c.checkDoc("@AGENTS.md\n"); len(vs) != 0 {
+		t.Errorf("import line checked: %v", vs)
 	}
 }
 

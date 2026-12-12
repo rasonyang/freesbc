@@ -415,7 +415,7 @@ R18。在 A 上以 `ecs-user` 身份，笔记和进度都已更新：
 * 密钥：DeepSeek 从环境变量 `DEEPSEEK_API_KEY` 读取。绝不能写进仓库或脚本。`sudo pi-set-key`（提示输入，不回显）把它写到 `~/.pi-env`，权限 600。做镜像前删除这个文件。
 * 启动：以 `ecs-user` 身份在要工作的主机上执行 `pi-start`，或直接 `cd /opt/freesbc/test/perf/hosts/agents/<role> && pi`
   （等价于 `cd /opt/freesbc/test/perf/hosts/agents/<role> && pi --provider deepseek --model deepseek-flash`）。
-  pi 会从 `~/.pi/agent`、当前目录及其父目录读取 `AGENTS.md`/`CLAUDE.md`，所以该主机的 `agents/<role>/AGENTS.md` 和仓库的 `CLAUDE.md` 都会被加载。
+  pi 会从 `~/.pi/agent`、当前目录及其父目录读取 `AGENTS.md`/`CLAUDE.md`，每个目录只取一个（`AGENTS.md` 优先），所以该主机的 `agents/<role>/AGENTS.md` 和仓库的 `AGENTS.md` 都会被加载；仓库的 `CLAUDE.md` 只是导入 `AGENTS.md` 的一行，pi 不读它。
   一次性调用：`pi -p --provider deepseek --model deepseek-flash "<prompt>"`；`pi --list-models deepseek` 列出已知模型。
 * 没有权限确认：pi 没有权限系统，它的 bash 工具以启动用户的权限运行，而 `ecs-user` 有免密 sudo。AGENTS.md 里的规则（不泄露密钥、只改列出的文件、
   不在 `provision.sh` 之外改 sysctl/防火墙、只 ssh 到计划里的主机、检查失败就停下并写证据）是**指令而不是强制**。真正的限制是安全组、一次性实例，

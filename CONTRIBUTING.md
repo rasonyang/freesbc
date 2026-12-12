@@ -58,10 +58,14 @@ go mod tidy -diff
 go vet ./...
 go build -o freesbc ./cmd/freesbc && ./freesbc check -c freesbc.example.yaml
 go test -race ./...
-go test ./internal/doccheck -run '^TestDocCitations$'   # any change to README.md or docs/
+go test ./internal/doccheck -run '^TestDocCitations$'   # any change to README.md, AGENTS.md or docs/
 ```
 
 Many edge tests are timing-based over real loopback sockets. Re-run a failing
 test once on its own (`-run '^TestName$' -count=1`) before reporting it.
+
+[AGENTS.md](AGENTS.md) has the build and test commands, a map of the
+architecture and notes on the test environment, for people as well as coding
+agents.
 
 Write code, comments and docs in English.

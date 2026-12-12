@@ -22,7 +22,7 @@ import (
 // 127.0.0.1, the switch at 127.0.0.1:upPort (never contacted before a call
 // arrives). private.ip is a non-local placeholder: tests override the fixed
 // private socket with edge.WithPrivateAddr (see setPrivate). The RTP range
-// sits in this package's slice of the test port map (CLAUDE.md, "Test
+// sits in this package's slice of the test port map (AGENTS.md, "Test
 // ports").
 func edgeRunYAML(pubPort, upPort int) string {
 	return fmt.Sprintf(`
