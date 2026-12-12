@@ -3159,8 +3159,12 @@ On an SDES or browser leg, `lastRx` is refreshed **only after successful SRTP
 authentication**; on a plain leg, only after latch acceptance or
 `latchVerdict.own`. On an SDES or browser leg that gating stops a party who
 knows the latched source address from keeping a dead call alive with
-unauthenticated datagrams; on a plain leg, any datagram from an unlatched or
-non-latched source never refreshes `lastRx`.
+unauthenticated datagrams. On a plain leg, any datagram from an unlatched or
+non-latched source never refreshes `lastRx`, while a forged datagram naming
+the latched `IP:port` does (whether valid RTP or an invalid datagram that
+fails the gate and is counted in `freesbc_rtp_packets_rejected_total`); this
+is accepted because a plain leg has no authentication and the same party
+could already send well-formed RTP to the same effect.
 
 The watchdog is the backstop for a half-dead call whose BYE was lost. It
 fires the per-dialog media watcher goroutine, which calls
