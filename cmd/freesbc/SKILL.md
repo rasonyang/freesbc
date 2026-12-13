@@ -17,20 +17,20 @@ FreeSBC is a stateful SIP proxy that sits between the public internet and one SI
 - `${VAR}` values (such as `admin.password_hash`) come from `/etc/freesbc/freesbc.env`, which `check` does not read; see "Environment file" in https://github.com/rasonyang/freesbc/blob/main/docs/install.md for how to check such a config.
 - There is no write API and no SIGHUP, and the watcher (it watches the parent directory) publishes the live file as soon as it is written or replaced, so writing it is itself the action. Stage the change first:
   1. Copy the live file to a candidate that the `freesbc` user can read, edit the candidate, and run both checks on it (`-c <candidate>`).
-  2. Show the person the diff and say what applying it does: a `shield.*` change applies as soon as the file is saved; any other key waits for a restart, which ends calls in progress.
+  2. Show the person the diff and say what applying it does: a `shield.*`, `edge.carriers` or `edge.carrier_sources` change applies as soon as the file is saved; any other key waits for a restart, which ends calls in progress.
   3. Only after they agree, write it to `/etc/freesbc/freesbc.yaml` (owner root:freesbc, mode 0640). For a restart-only change, write it together with the restart they agreed to.
   4. Remove the candidate and any scratch copies. Leave no backup next to the config unless the person asks.
 
 ## What a change needs
 
-- Only `shield.*` is hot: the file watcher validates and applies it when the file is saved. A bad edit leaves the previous config running and logs the error.
-- Every other key (`public`, `private`, `rtp`, `tls`, all of `edge`, `admin`, `hep`) is read at startup. A save that edits one is still logged as a warning listing the keys, and the running process keeps its old values until restart. The classes are in the "Reload classes" section of config.md.
+- `shield.*`, `edge.carriers` and `edge.carrier_sources` are hot: the file watcher validates and applies them when the file is saved. A bad edit leaves the previous config running and logs the error.
+- Every other key (`public`, `private`, `rtp`, `tls`, the rest of `edge`, `admin`, `hep`) is read at startup. A save that edits one is still logged as a warning listing the keys, and the running process keeps its old values until restart. The classes are in the "Reload classes" section of config.md.
 - A restart ends every call (both ends get a BYE; a call still ringing is dropped) and loses client bindings, carrier registrations, bans and the drain state. Restart sequence for one node: "Restart and upgrade on one node" in https://github.com/rasonyang/freesbc/blob/main/docs/install.md. In short: record the running version, check the config with `--deploy --local-addresses`, drain (`POST /api/drain`), wait for `active_calls` to reach 0 or a deadline, `systemctl restart freesbc`, verify the version and drain state, make a test call per path. The drain uses the admin API, so the config needs an `admin:` section. With two nodes see https://github.com/rasonyang/freesbc/blob/main/docs/two-node.md.
 - A drain refuses new carrier calls with 503 (and answers carrier OPTIONS 503) while client calls stay admitted. It is a short outage by design.
 
 ## Carriers
 
-- `edge.carriers` maps a name to `host[:port]` (or a mapping with `transport`, `ca_file`, `client_cert`, `client_key`) and is an allowlist: the switch's Request-URI must equal the entry. `edge.carrier_sources` adds inbound IPs or CIDRs. Both are restart-only. Reference: config.md.
+- `edge.carriers` maps a name to `host[:port]` (or a mapping with `transport`, `ca_file`, `client_cert`, `client_key`) and is an allowlist: the switch's Request-URI must equal the entry. `edge.carrier_sources` adds inbound IPs or CIDRs. Both are hot: new calls follow a saved change at once, calls in progress keep their carrier, and a removed carrier's address is an ordinary public source from then on. A save fails as a whole, leaving the previous config running, when a carrier does not fit the process as it started (a `udp` carrier needs a udp listener the process started with) or a TLS file does not load. Editing a PEM file alone loads nothing. Reference: the `edge.carriers` section of config.md.
 - The switch must use FreeSBC as outbound proxy for each carrier (FreeSWITCH gateway `proxy`, `outbound-proxy`, `register-proxy`; Asterisk `outbound_proxy` with `;lr`) and must not trust FreeSBC's IP on the client port. The normative list is "Switch-side requirements" in https://github.com/rasonyang/freesbc/blob/main/docs/edge.md. Single-IP layout behind a 1:1 NAT: https://github.com/rasonyang/freesbc/blob/main/docs/single-ip-carrier.md. Switch examples are in the repo's `examples/switch/`.
 - Carrier accounts, line selection and failover live on the switch, not in FreeSBC.
 

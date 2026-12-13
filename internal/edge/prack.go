@@ -32,7 +32,7 @@ func (s *Server) onPrackUpdate(req *sip.Request, tx sip.ServerTransaction, in in
 		s.reject(req, tx, 481, "Call/Transaction Does Not Exist")
 		return
 	}
-	from, _, _, d, ok := s.directionFor(req, in.private())
+	from, _, _, d, ok := s.directionFor(s.carriers.snapshot(), req, in.private())
 	if !ok || d == nil {
 		s.reject(req, tx, 481, "Call/Transaction Does Not Exist")
 		return

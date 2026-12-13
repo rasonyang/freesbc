@@ -247,6 +247,12 @@ type pumpResult struct {
 func (s *Server) pumpInvite(ctx context.Context, l *inviteLeg) pumpResult {
 	s.watch2xx(l)
 	d := l.dialog()
+	// The public end of the leg, for usesRemote while the call is early.
+	if l.fromPrivate {
+		d.setEarlyRemote(l.calleeRemote, l.transport)
+	} else {
+		d.setEarlyRemote(l.req.Source(), l.transport)
+	}
 	responded := false
 	seen := make(map[*sip.Response]struct{}) // responses already read from the channel
 	responses := l.clTx.Responses()

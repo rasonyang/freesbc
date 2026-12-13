@@ -116,7 +116,10 @@ func Run(ctx context.Context, opts Options) error {
 	g, gctx := errgroup.WithContext(ctx)
 
 	g.Go(func() error {
-		if err := config.Watch(gctx, opts.ConfigPath, store, log); err != nil && gctx.Err() == nil {
+		// The edge applies edge.carriers and edge.carrier_sources itself
+		// (issue #424): its hook can fail a reload, and is told when one is
+		// published.
+		if err := config.Watch(gctx, opts.ConfigPath, store, log, edgeSrv.PrepareReload); err != nil && gctx.Err() == nil {
 			log.Error("config watcher exited", "err", err)
 		}
 		// A dead watcher costs reloads, not calls: never fatal.

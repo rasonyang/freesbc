@@ -125,7 +125,7 @@ A client registers through one node at a time. The switch holds its Contact on t
 
 ## Rolling restart
 
-Use this for an upgrade, a config change that is restart-only (everything except `shield.*`), or a renewed TLS certificate.
+Use this for an upgrade, a config change that is restart-only (everything except `shield.*`, `edge.carriers` and `edge.carrier_sources`), or a renewed TLS certificate.
 
 1. Make sure node B is up and healthy (`GET /api/health` on B).
 2. `POST /api/drain` on A. New carrier calls move to B (`503` to the carrier and to the switch's gateway; FreeSWITCH also takes the gateway DOWN through its ping). Agents attached to A keep taking and placing calls, and registrations keep refreshing.

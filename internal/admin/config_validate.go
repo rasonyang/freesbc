@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -39,12 +40,16 @@ type validateResult struct {
 }
 
 // handleConfigValidate checks a candidate config file without writing
-// anything. It runs the same config.Parse as `freesbc check`, which expands
-// ${VAR} only after unmarshal and redacts expanded values from validation
-// messages, so no environment value reaches the response. restart_required
-// lists the restart-only keys the candidate changes relative to the config
-// the process started with (Deps.Running), the same comparison the config
-// watcher logs on a reload. It is empty when the candidate is invalid.
+// anything or opening any file it names. It runs the same config.Parse as
+// `freesbc check`, which expands ${VAR} only after unmarshal and redacts
+// expanded values from validation messages, so no environment value reaches
+// the response, and then config.ValidateCarriers against the config the
+// process started with (Deps.Running), the check the config watcher's reload
+// makes too: edge.carriers and edge.carrier_sources must fit the running
+// process's restart-only settings. restart_required lists the restart-only
+// keys the candidate changes relative to that config, the same comparison
+// the config watcher logs on a reload. It is empty when the candidate is
+// invalid.
 func (s *Server) handleConfigValidate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
@@ -61,15 +66,21 @@ func (s *Server) handleConfigValidate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res := validateResult{Errors: []string{}, RestartRequired: []string{}}
+	running := s.store.Current()
+	if s.deps.Running != nil {
+		running = s.deps.Running()
+	}
 	cand, err := config.Parse(body)
+	if err == nil {
+		if err = config.ValidateCarriers(running, cand); err != nil {
+			// One entry for its header, then one per problem (splitErrors).
+			err = fmt.Errorf("invalid config:\n%w", err)
+		}
+	}
 	if err != nil {
 		res.Errors = splitErrors(err)
 	} else {
 		res.Valid = true
-		running := s.store.Current()
-		if s.deps.Running != nil {
-			running = s.deps.Running()
-		}
 		if changed := config.RestartOnlyChanges(running, cand); len(changed) > 0 {
 			res.RestartRequired = changed
 		}

@@ -38,10 +38,11 @@ const (
 
 // carrierSide is the public side a request to this carrier leaves from and
 // names in its Via, Record-Route and Contact: the side of the carrier's own
-// transport. A udp carrier needs the udp listener (validated); a tcp or tls
-// one has a side even with no listener (buildTopology).
-func (s *Server) carrierSide(name string) (side, bool) {
-	c, ok := s.carrierByName[name]
+// transport, read from the snapshot the request took. A udp carrier needs
+// the udp listener (validated against the running process); a tcp or tls one
+// has a side even with no listener (topology.addCarrierSides).
+func (s *Server) carrierSide(snap *carrierSnapshot, name string) (side, bool) {
+	c, ok := snap.byName[name]
 	if !ok {
 		return side{}, false
 	}
@@ -60,15 +61,6 @@ func carrierKey(host string, port int) string {
 		port = config.DefaultCarrierPort
 	}
 	return net.JoinHostPort(host, strconv.Itoa(port))
-}
-
-// carrierURIsOf maps each edge.carriers entry's "host:port" to its name.
-func carrierURIsOf(cfg *config.Config) map[string]string {
-	m := map[string]string{}
-	for _, c := range cfg.CarrierList() {
-		m[carrierKey(c.Host, c.Port)] = c.Name
-	}
-	return m
 }
 
 // switchTarget is where a request from the switch is addressed.
@@ -100,7 +92,10 @@ const (
 //     targetCarrier, with the carrier's name;
 //  3. the Request-URI names FreeSBC → targetSelf;
 //  4. anything else → targetNotFound.
-func (s *Server) classifySwitchRequest(req *sip.Request) (switchTarget, string) {
+//
+// snap is the carrier snapshot the request took; a carrier handler goes on
+// with the same one.
+func (s *Server) classifySwitchRequest(snap *carrierSnapshot, req *sip.Request) (switchTarget, string) {
 	if _, ok := tokenOf(req.Recipient); ok {
 		return targetClient, ""
 	}
@@ -109,7 +104,7 @@ func (s *Server) classifySwitchRequest(req *sip.Request) (switchTarget, string) 
 			return targetClient, ""
 		}
 	}
-	if name, ok := s.carrierURIs[carrierKey(req.Recipient.Host, req.Recipient.Port)]; ok {
+	if name, ok := snap.uris[carrierKey(req.Recipient.Host, req.Recipient.Port)]; ok {
 		return targetCarrier, name
 	}
 	if s.topo.isSelf(req.Recipient) {
@@ -148,24 +143,25 @@ func carrierHashUser(req *sip.Request) string {
 // carrierFallback reports whether a public request that matches no dialog
 // record is a carrier's: its source is a carrier source and no live
 // registration owns that transport address (a registration wins, as in
-// admission).
-func (s *Server) carrierFallback(req *sip.Request) (name string, ok bool) {
+// admission). snap is the carrier snapshot the request took, once, so every
+// step of one request answers alike across a reload (issue #424).
+func (s *Server) carrierFallback(snap *carrierSnapshot, req *sip.Request) (name string, ok bool) {
 	src, ok := fsip.SourceAddrPort(req)
 	if !ok || s.loc.HasSource(sip.NetworkToLower(req.Transport()), src) {
 		return "", false
 	}
-	return s.carriers.snapshot().carrierFor(src, sip.NetworkToLower(req.Transport()))
+	return snap.carrierFor(src, sip.NetworkToLower(req.Transport()))
 }
 
 // stampCarrier adds X-FreeSBC-Carrier to a request forwarded from the
 // public side to the switch when it belongs to a carrier call: the
 // dialog's carrier when the dialog is on record, else the carrier whose
 // source it came from.
-func (s *Server) stampCarrier(out, req *sip.Request, d *dialog) {
+func (s *Server) stampCarrier(snap *carrierSnapshot, out, req *sip.Request, d *dialog) {
 	name := ""
 	if d != nil {
 		name = d.carrierName()
-	} else if n, ok := s.carrierFallback(req); ok {
+	} else if n, ok := s.carrierFallback(snap, req); ok {
 		name = n
 	}
 	if name == "" {
@@ -176,12 +172,12 @@ func (s *Server) stampCarrier(out, req *sip.Request, d *dialog) {
 }
 
 // invitePrivate routes an out-of-dialog INVITE from the switch.
-func (s *Server) invitePrivate(req *sip.Request, tx sip.ServerTransaction) {
-	switch kind, name := s.classifySwitchRequest(req); kind {
+func (s *Server) invitePrivate(req *sip.Request, tx sip.ServerTransaction, snap *carrierSnapshot) {
+	switch kind, name := s.classifySwitchRequest(snap, req); kind {
 	case targetClient:
 		s.inviteToClient(req, tx)
 	case targetCarrier:
-		s.inviteToCarrier(req, tx, name)
+		s.inviteToCarrier(req, tx, snap, name)
 	default:
 		// Nothing to route to: the far end it was heading for is unknown,
 		// so the failure is filed under the client leg (invitefail.go).
@@ -196,15 +192,15 @@ func (s *Server) invitePrivate(req *sip.Request, tx sip.ServerTransaction) {
 // toward the carrier is hidden (hide.go) and both SDPs are FreeSBC's own:
 // the carrier is offered a public anchor port, the switch is answered with
 // a private one.
-func (s *Server) inviteToCarrier(req *sip.Request, tx sip.ServerTransaction, carrier string) {
+func (s *Server) inviteToCarrier(req *sip.Request, tx sip.ServerTransaction, snap *carrierSnapshot, carrier string) {
 	fc := newInviteFlow(req, legCarrier, false, carrier)
-	dest, ok := s.carrierDest(carrier)
+	dest, ok := snap.carrierDest(carrier)
 	if !ok {
 		s.log.Warn("carrier has no resolved address", "carrier", carrier, "sip_call_id", fsip.CallID(req))
 		s.rejectInvite(fc, req, tx, 503, "Service Unavailable", rejectNoTarget)
 		return
 	}
-	to, ok := s.carrierSide(carrier)
+	to, ok := s.carrierSide(snap, carrier)
 	if !ok {
 		s.rejectInvite(fc, req, tx, 503, "Service Unavailable", rejectNoPublicSide)
 		return
@@ -221,7 +217,7 @@ func (s *Server) inviteToCarrier(req *sip.Request, tx sip.ServerTransaction, car
 	}
 	defer d.endUnlessUp()
 	d.setCarrier(carrier)
-	d.setSRTP(s.legSRTPPolicy(carrier, ""))
+	d.setSRTP(s.legSRTPPolicy(snap, carrier, ""))
 
 	// An offerless INVITE is forwarded as it is: the offer is the
 	// carrier's first SDP, built into a private one when it arrives
@@ -304,9 +300,9 @@ func (s *Server) inviteToCarrier(req *sip.Request, tx sip.ServerTransaction, car
 // optionsToCarrier proxies an OPTIONS the switch sends to a carrier (a
 // gateway keepalive): forwarded to the carrier's first resolved address
 // with the signaling hidden, and the carrier's answer relayed back.
-func (s *Server) optionsToCarrier(req *sip.Request, tx sip.ServerTransaction, carrier string) {
-	dest, ok := s.carrierDest(carrier)
-	pub, pubOK := s.carrierSide(carrier)
+func (s *Server) optionsToCarrier(req *sip.Request, tx sip.ServerTransaction, snap *carrierSnapshot, carrier string) {
+	dest, ok := snap.carrierDest(carrier)
+	pub, pubOK := s.carrierSide(snap, carrier)
 	if !ok || !pubOK {
 		s.reject(req, tx, 503, "Service Unavailable")
 		return

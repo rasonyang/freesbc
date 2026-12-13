@@ -47,10 +47,12 @@ const maxEarlyPerSource = 64
 func (s *Server) onInvite(req *sip.Request, tx sip.ServerTransaction, in inbound) {
 	src := in.src
 	inDialog := isInDialog(req)
+	// The carrier view this INVITE is routed by, taken once (issue #424).
+	snap := s.carriers.snapshot()
 	carrier := "" // the carrier a public out-of-dialog INVITE came from, if any
 	if !inDialog && !in.private() {
 		var kind inviteSource
-		if kind, carrier = s.admitPublicInvite(req, src); kind == srcDrop {
+		if kind, carrier = s.admitPublicInvite(snap, req, src); kind == srcDrop {
 			// Admission (issue #86; admission.go): a public out-of-dialog
 			// INVITE from a source that is neither a carrier source nor a
 			// registered transport address is dropped before anything
@@ -76,10 +78,10 @@ func (s *Server) onInvite(req *sip.Request, tx sip.ServerTransaction, in inbound
 		return
 	}
 	if in.private() {
-		s.invitePrivate(req, tx)
+		s.invitePrivate(req, tx, snap)
 		return
 	}
-	s.inviteToUpstream(req, tx, src, carrier)
+	s.inviteToUpstream(req, tx, src, snap, carrier)
 }
 
 // inviteReject is why the edge itself refused an out-of-dialog INVITE with a
@@ -355,7 +357,9 @@ func (s *Server) bridgeCancel(tx sip.ServerTransaction, d *dialog, fc *inviteFlo
 //     Request-URI is left alone, and the request is stamped
 //     X-FreeSBC-Carrier. Carriers are exempt from the per-source early-call
 //     cap; shield.carrier_rate_limit bounds them.
-func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, src netip.AddrPort, carrier string) {
+//
+// snap is the carrier snapshot admission named the carrier from.
+func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, src netip.AddrPort, snap *carrierSnapshot, carrier string) {
 	fc := newInviteFlow(req, legSwitch, true, carrier)
 	from, ok := s.publicSideFor(req)
 	if !ok {
@@ -394,7 +398,7 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 	if carrier != "" {
 		d.setCarrier(carrier)
 	}
-	d.setSRTP(s.legSRTPPolicy(carrier, from.transport))
+	d.setSRTP(s.legSRTPPolicy(snap, carrier, from.transport))
 
 	// An offerless INVITE is forwarded as it is: the offer is the
 	// switch's first SDP, built into a public one when it arrives
@@ -672,7 +676,7 @@ func (s *Server) inviteToClient(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	defer d.endUnlessUp()
-	d.setSRTP(s.legSRTPPolicy("", binding.Transport))
+	d.setSRTP(s.legSRTPPolicy(nil, "", binding.Transport))
 
 	// An offerless INVITE is forwarded as it is: the offer is the
 	// client's first SDP, built into a private one when it arrives

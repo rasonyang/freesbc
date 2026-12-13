@@ -54,8 +54,9 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 		// REGISTER from the switch is only ever a carrier registration, and
 		// it is classified by its Request-URI like everything else the
 		// switch originates.
-		if kind, name := s.classifySwitchRequest(req); kind == targetCarrier {
-			s.registerToCarrier(req, tx, arrived, name)
+		snap := s.carriers.snapshot()
+		if kind, name := s.classifySwitchRequest(snap, req); kind == targetCarrier {
+			s.registerToCarrier(req, tx, arrived, snap, name)
 			return
 		}
 		s.reject(req, tx, 404, "Not Found")

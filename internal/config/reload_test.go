@@ -2,9 +2,11 @@ package config
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -26,7 +28,7 @@ func startWatch(t *testing.T, path string, store *Store) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	go func() { _ = Watch(ctx, path, store, log) }()
+	go func() { _ = Watch(ctx, path, store, log, nil) }()
 	time.Sleep(100 * time.Millisecond) // let the watcher attach
 }
 
@@ -80,6 +82,45 @@ func TestWatchKeepsOldConfigOnBadReload(t *testing.T) {
 	waitFor(t, 3*time.Second, func() bool {
 		return store.Current().Shield.Ban.Std() == 42*time.Minute
 	})
+}
+
+// A panic in the pre-publish hook is a failed reload, like one in the
+// parser: the watcher lives on, the previous snapshot stays and the failure
+// is recorded.
+func TestWatchHookPanicIsFailedReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "freesbc.yaml")
+	if err := os.WriteFile(path, []byte(minimalYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(initial)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	prepare := func(next *Config) (func(), error) {
+		if next.Shield.Ban.Std() == 99*time.Minute {
+			panic("boom")
+		}
+		return nil, nil
+	}
+	go func() { _ = Watch(ctx, path, store, log, prepare) }()
+	time.Sleep(100 * time.Millisecond) // let the watcher attach
+
+	if err := os.WriteFile(path, []byte(minimalYAML+"shield: { ban: 99m }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, func() bool { return strings.Contains(store.ReloadStatus().LastError, "panicked") })
+	if store.Current() != initial {
+		t.Fatal("a reload whose hook panicked replaced the running config")
+	}
+	// The watcher survived: the next good write lands.
+	if err := os.WriteFile(path, []byte(minimalYAML+"shield: { ban: 42m }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, func() bool { return store.Current().Shield.Ban.Std() == 42*time.Minute })
 }
 
 func TestWatchSurvivesAtomicRename(t *testing.T) {

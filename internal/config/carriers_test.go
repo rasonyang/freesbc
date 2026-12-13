@@ -96,17 +96,34 @@ func TestCarrierStreamNeedsNoListener(t *testing.T) {
 	mustParse(t, carrierYAML(t, "ws: 8080", "    a: {host: sip.example, transport: tls}\n"))
 }
 
-func TestCarrierRestartOnly(t *testing.T) {
-	base := carrierYAML(t, "udp: 5060", "    a: {host: sip.example, transport: tls}\n")
+// A change of edge.carriers or edge.carrier_sources is hot (issue #424): it
+// is no restart-only change, and a reload applies it when it fits the
+// restart-only settings the process started with (ValidateCarriers), not
+// the ones the new file writes.
+func TestCarrierHot(t *testing.T) {
+	base := carrierYAML(t, "tcp: 5060", "    a: {host: sip.example, transport: tls}\n")
 	running := mustParse(t, base)
 	for name, next := range map[string]string{
-		"transport": strings.Replace(base, "transport: tls", "transport: tcp", 1),
-		"ca_file":   strings.Replace(base, "transport: tls", "transport: tls, ca_file: /ca.pem", 1),
+		"transport":       strings.Replace(base, "transport: tls", "transport: tcp", 1),
+		"ca_file":         strings.Replace(base, "transport: tls", "transport: tls, ca_file: /ca.pem", 1),
+		"carrier_sources": base + "  carrier_sources: [198.51.100.0/24]\n",
 	} {
-		got := RestartOnlyChanges(running, mustParse(t, next))
-		if !slices.Equal(got, []string{"edge.carriers"}) {
-			t.Errorf("%s: RestartOnlyChanges = %q, want [edge.carriers]", name, got)
+		n := mustParse(t, next)
+		if got := RestartOnlyChanges(running, n); len(got) != 0 {
+			t.Errorf("%s: RestartOnlyChanges = %q, want none", name, got)
 		}
+		if err := ValidateCarriers(running, n); err != nil {
+			t.Errorf("%s: ValidateCarriers = %v", name, err)
+		}
+	}
+	// The file adds the udp listener a new udp carrier needs; the process
+	// has none until it restarts.
+	n := mustParse(t, carrierYAML(t, "tcp: 5060, udp: 5060", "    a: {host: sip.example, transport: tls}\n    b: 198.51.100.4\n"))
+	if got := RestartOnlyChanges(running, n); !slices.Equal(got, []string{"edge.listen"}) {
+		t.Errorf("RestartOnlyChanges = %q, want [edge.listen]", got)
+	}
+	if err := ValidateCarriers(running, n); err == nil || !strings.Contains(err.Error(), "edge.carriers.b: a udp carrier requires edge.listen.udp") {
+		t.Errorf("ValidateCarriers = %v, want the missing udp listener of the running process", err)
 	}
 }
 

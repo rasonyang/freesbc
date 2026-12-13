@@ -490,19 +490,6 @@ func (c *Config) CarrierSourceNets() []netip.Prefix {
 	return append([]netip.Prefix(nil), c.Edge.carrierNets...)
 }
 
-// CarrierNets returns every address range that is an inbound carrier
-// source known without DNS: edge.carrier_sources plus the literal-IP
-// carriers as host prefixes.
-func (c *Config) CarrierNets() []netip.Prefix {
-	out := append([]netip.Prefix(nil), c.Edge.carrierNets...)
-	for _, k := range c.Edge.carriers {
-		if k.Literal() {
-			out = append(out, netip.PrefixFrom(k.Addr, k.Addr.BitLen()))
-		}
-	}
-	return out
-}
-
 // CarrierList returns the edge.carriers entries sorted by name.
 func (c *Config) CarrierList() []Carrier { return c.Edge.carriers }
 

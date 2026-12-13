@@ -401,8 +401,9 @@ func (s *Server) requireFlow(ctx context.Context, req *sip.Request) error {
 		_, _ = c.TryClose() // GetConnection took a reference; hand it back
 		return nil
 	}
-	if name, ok := s.carrierTarget(network, req.Destination()); ok {
-		return s.carrierConns.ensure(ctx, name, network, req.Destination())
+	snap := s.carriers.snapshot()
+	if name, ok := snap.carrierTarget(network, req.Destination()); ok {
+		return s.carrierConns.ensure(ctx, name, network, req.Destination(), snap.tls[name])
 	}
 	return errNoFlow
 }

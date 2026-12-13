@@ -107,9 +107,8 @@ shield: { rate_limit: 5/m per_ip, carrier_rate_limit: 9/s per_ip, ban: 30m }
 		cl[2].Name != "v6" || cl[2].Addr != netip.MustParseAddr("2001:db8::1") {
 		t.Errorf("carriers = %+v", cl)
 	}
-	// carrier_sources (2) plus the two literal-IP carriers.
-	if n := len(c.CarrierNets()); n != 4 {
-		t.Errorf("CarrierNets = %v", c.CarrierNets())
+	if n := len(c.CarrierSourceNets()); n != 2 {
+		t.Errorf("CarrierSourceNets = %v", c.CarrierSourceNets())
 	}
 	if c.Shield.Ban.Std() != 30*time.Minute {
 		t.Errorf("ban = %v", c.Shield.Ban.Std())

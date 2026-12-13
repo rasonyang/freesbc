@@ -28,8 +28,10 @@ type ReloadStatus struct {
 	// running process does not use yet. Never nil.
 	RestartRequired []string
 	// LastError and LastErrorAt describe the last reload that failed to load
-	// or validate; both are zero after the next successful reload. A failure
-	// leaves RestartRequired as it was, since the snapshot did not change.
+	// or validate, or that a pre-publish hook refused; both are zero after the
+	// next successful reload. A failure leaves RestartRequired as it was,
+	// since the snapshot did not change. A reload published whose hook's
+	// apply then panicked sets LastOK and RestartRequired, then these.
 	LastError   string
 	LastErrorAt time.Time
 }
