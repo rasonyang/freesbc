@@ -141,7 +141,7 @@ func TestCarrierClampGoodAddressLeadsWhateverTheOrder(t *testing.T) {
 		if got := d.snapshot().addrs[c.name]; len(got) != 1 || got[0] != ap(c.want) {
 			t.Errorf("%s: addrs = %v, want only %s", c.name, got, c.want)
 		}
-		if dest, ok := s.carrierDest(c.name); !ok || dest != c.want {
+		if dest, ok := s.carriers.snapshot().carrierDest(c.name); !ok || dest != c.want {
 			t.Errorf("%s: carrierDest = %q, %v; want %s", c.name, dest, ok, c.want)
 		}
 		if d.snapshot().isSource(netip.MustParseAddr(c.refused)) {
@@ -353,7 +353,7 @@ func TestCarrierClampLeavesLiteralCarriers(t *testing.T) {
 	if name, ok := d.snapshot().carrierFor(ap("10.0.0.9:5060"), "udp"); !ok || name != "lan" {
 		t.Errorf("carrierFor(10.0.0.9:5060) = %q, %v; want lan", name, ok)
 	}
-	if dest, ok := (&Server{carriers: d}).carrierDest("lan"); !ok || dest != "10.0.0.9:5060" {
+	if dest, ok := d.snapshot().carrierDest("lan"); !ok || dest != "10.0.0.9:5060" {
 		t.Errorf("carrierDest = %q, %v; want 10.0.0.9:5060", dest, ok)
 	}
 }

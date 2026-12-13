@@ -32,7 +32,7 @@ Writing a first file with `freesbc init` (prompts, flags, `FREESBC_*` variables)
 | `private` | yes | restart |
 | `rtp` | no (default `20000-29999`) | restart |
 | `tls` | when `edge.listen.tls` or `edge.listen.wss` is set, or `admin.allow_remote` is true | restart |
-| `edge` | yes | restart (every key) |
+| `edge` | yes | restart (every key except `carriers` and `carrier_sources`, which are hot) |
 | `shield` | no | hot |
 | `admin` | no | restart |
 | `hep` | no (off when absent) | restart |
@@ -208,10 +208,18 @@ An unknown key in the mapping is an error. `host` is required. Rules for the map
 - No two entries may share the same `host:port` (default port applied).
 - A literal-IP entry must not be FreeSBC's own public socket of the same transport (`public.bind` with that `edge.listen` port, or `public.ip` with its advertised port, `edge.advertise` or else the `edge.listen` port), nor an `edge.switch` node.
 - `transport` is `udp` (default), `tcp` or `tls`. A `udp` carrier requires `edge.listen.udp`. A `tcp` or `tls` carrier needs no listener to be called, because FreeSBC opens the connection; its own requests to FreeSBC (inbound calls, in-dialog requests) need the matching `edge.listen.tcp` or `edge.listen.tls`, or they can only use the connection FreeSBC opened. A `tls` carrier does not need the top-level `tls`, which is FreeSBC's server identity.
-- `srtp` is `off` (default), `optional` or `required`, the SDES-SRTP policy toward that carrier. The string form means `off`. A non-`off` value needs `transport: tls`, unless `edge.allow_insecure_sdes` is `true`; `check` fails otherwise. Unlike a client, a carrier's transport is fixed, so the rule is checked at load. Restart-only, with the rest of `edge.carriers`.
-- `ca_file`, `client_cert` and `client_key` are valid only with `transport: tls`, and `client_cert` and `client_key` come together. `ca_file` replaces the system roots for that carrier (it does not add to them); a file holding only the carrier's own certificate therefore pins that leaf exactly. The pin breaks at the carrier's next certificate renewal; the carrier then stays unreachable until the file is updated and FreeSBC is restarted. Updating the file alone is not enough because `newCarrierConns` builds each carrier TLS configuration once through `carrierTLSConfig` when `edge.New` runs, and editing the PEM file does not itself trigger a reload. Pin the carrier's issuing CA instead when the carrier rotates leaves. The server certificate is verified against `host` and fails closed; there is no option to skip verification, and no revocation check — Go consults no CRL or OCSP, and there is no key for one. Plain `check` does not open these files; `check --deploy` does, with the code `run` uses, and names the key and path of each failure. Startup (`run`) loads them and stops with a message naming the carrier if one is missing or malformed. All of `edge.carriers` is restart-only.
+- `srtp` is `off` (default), `optional` or `required`, the SDES-SRTP policy toward that carrier. The string form means `off`. A non-`off` value needs `transport: tls`, unless `edge.allow_insecure_sdes` is `true`; `check` fails otherwise. Unlike a client, a carrier's transport is fixed, so the rule is checked at load.
+- `ca_file`, `client_cert` and `client_key` are valid only with `transport: tls`, and `client_cert` and `client_key` come together. `ca_file` replaces the system roots for that carrier (it does not add to them); a file holding only the carrier's own certificate therefore pins that leaf exactly. The pin breaks at the carrier's next certificate renewal; the carrier then stays unreachable until a new file is loaded, and updating the file alone loads nothing (see the reload rules below). Pin the carrier's issuing CA instead when the carrier rotates leaves. The server certificate is verified against `host` and fails closed; there is no option to skip verification, and no revocation check — Go consults no CRL or OCSP, and there is no key for one. Plain `check` does not open these files; `check --deploy` does, with the code `run` uses, and names the key and path of each failure. Startup (`run`) loads them and stops with a message naming the carrier if one is missing or malformed; a reload that cannot load them fails (below).
 
 An entry must equal the `host[:port]` the switch puts in the Request-URI (FreeSWITCH gateway `proxy`, Asterisk aor `contact`). That equality is what makes a request a carrier request.
+
+`edge.carriers` and `edge.carrier_sources` are hot. When a reload changes either, the edge checks the new entries against the settings the process started with, not the ones the file now writes (a `udp` carrier needs the udp listener the process has; `config.ValidateCarriers`, `internal/config/restart.go`), and loads the files of every `tls` carrier again. If either step fails the reload fails as a whole, a `shield` edit in the same save with it: the previous config stays active and `config_reload_failed` is raised. A file that adds a listener together with a carrier that needs it is therefore a failed reload; a restart applies it. Plain `freesbc check` does not make this check (a restart reads the whole file); `POST /api/config/validate` does. A reload that passes applies at once to every new out-of-dialog request:
+
+- A new carrier is admitted and reachable at once; a DNS-named one is resolved at once, and until that lookup returns a switch request to it gets 503, as at startup. A switch request to a URI no entry names any more (a removed carrier's, a moved carrier's old `host`) gets 404.
+- A changed `host`, `transport` or `srtp` applies to new calls. A changed file set applies to the next connection FreeSBC dials to that carrier; an open one is kept. An unchanged DNS-named carrier keeps its cached addresses.
+- Nothing live is torn down. A call through a removed or changed carrier keeps the route, carrier name and SRTP policy it was set up with until it ends. A removed or moved carrier's `tcp` or `tls` connection is not dialed again and closes once idle, and its carrier registrations expire on their own.
+- An address the file no longer makes a carrier source (a removed or moved carrier's, a removed `carrier_sources` entry) is an ordinary public source at once: `shield.rate_limit`, strikes, bans and admission apply to it, so its new INVITEs are dropped as `invite_not_admitted`. Each such drop is an admission strike against the address (`admissionStrike`, `internal/edge/admission.go`), so a removed carrier that keeps sending new requests is banned once it passes `shield.admission_ban`, for `shield.ban`: on UDP only for strikes over UDP, on every transport for strikes over `tcp` or `tls`. The read filter drops every read from a banned address before parsing (`Shield.DropBanned`, `internal/shield/shield.go`), so the signaling of its calls still up (a BYE, a re-INVITE, its responses to the switch) is lost too, and a stream connection from it is closed. Stop the carrier's traffic, or let its calls drain, before removing it. An address a reload adds is a carrier source at once, and an existing IP ban no longer applies to it.
+- Editing a PEM file, or saving the file with these two keys unchanged, loads nothing. To apply a renewed `ca_file` or client pair without a restart, write it under a new path and point the key at it.
 
 #### `edge.srtp`
 
@@ -236,7 +244,7 @@ Extra inbound carrier IPs or CIDRs, on top of the resolved addresses of `carrier
 - An IPv4-mapped IPv6 entry (`::ffff:a.b.c.d/n`, n at least 96) is normalised to the IPv4 prefix; one that mixes mapped and native IPv6 space is rejected.
 - Entries are stored in masked form.
 
-A request from a `carrier_sources` address that matches no `carriers` entry gets `X-FreeSBC-Carrier: unknown`.
+A request from a `carrier_sources` address that matches no `carriers` entry gets `X-FreeSBC-Carrier: unknown`. Hot, with the reload rules of [`edge.carriers`](#edgecarriers).
 
 ### `shield`
 
@@ -331,7 +339,7 @@ Read-only live state (all `GET`, session or Basic, in memory, also shown in the 
 
 The config API is read-only. There is no write endpoint: edit the file, run `freesbc check -c freesbc.yaml`, and the watcher reloads it (see Reload classes). Any method other than GET on `/api/config` or `/api/config/raw` is `405` with an `Allow` header.
 
-`POST /api/config/validate` checks a candidate without writing anything. The body is the candidate YAML file (at most 1 MiB, else `413`); it runs the same `config.Parse` as `freesbc check`, so an expanded `${VAR}` value never appears in an error. The response is always `200` JSON:
+`POST /api/config/validate` checks a candidate without writing anything. The body is the candidate YAML file (at most 1 MiB, else `413`); it runs the same `config.Parse` as `freesbc check`, so an expanded `${VAR}` value never appears in an error, and then checks `edge.carriers` and `edge.carrier_sources` against the config the process started with, as a reload does (see [`edge.carriers`](#edgecarriers)). The response is always `200` JSON:
 
 ```json
 {"valid": true, "errors": [], "restart_required": ["edge.listen"]}
@@ -387,19 +395,20 @@ There is no password key: HOMER 11 ignores the HEP auth key. The sender dials on
 
 ## Reload classes
 
-`config.Watch` watches the file's parent directory (200 ms debounce, symlink-aware) and publishes each valid file as an immutable snapshot. An invalid file is logged and the previous snapshot stays. FreeSBC never writes the file: the operator edits it (run `freesbc check` first) and the watcher does the reload.
+`config.Watch` watches the file's parent directory (200 ms debounce, symlink-aware) and publishes each valid file as an immutable snapshot. An invalid file, or one whose carriers the running edge cannot take (see [`edge.carriers`](#edgecarriers)), is logged and the previous snapshot stays. FreeSBC never writes the file: the operator edits it (run `freesbc check` first) and the watcher does the reload.
 
 | Setting | Class |
 |---|---|
 | `shield.rate_limit`, `shield.carrier_rate_limit`, `shield.ban`, `shield.max_sessions`, `shield.invite_rate_limit`, `shield.register_ban`, `shield.register_ban_aor`, `shield.admission_ban`, `shield.register_ban_long`, `shield.register_ban_aor_long`, `shield.admission_ban_long` | hot |
+| `edge.carriers` (including each carrier's `srtp` and TLS files), `edge.carrier_sources` | hot, for new requests (see [`edge.carriers`](#edgecarriers)) |
 | `public`, `private`, `rtp`, `tls` | restart-only (moving between the separate and the single-IP layout edits `private.ip` or `public.bind`, so it needs a restart) |
-| `edge.switch`, `edge.switch_carrier_port`, `edge.listen`, `edge.advertise`, `edge.carriers` (including each carrier's `srtp`), `edge.carrier_sources`, `edge.srtp`, `edge.allow_insecure_sdes`, `edge.allow_register_auth_mismatch` | restart-only |
+| `edge.switch`, `edge.switch_carrier_port`, `edge.listen`, `edge.advertise`, `edge.srtp`, `edge.allow_insecure_sdes`, `edge.allow_register_auth_mismatch` | restart-only |
 | `admin` (every key, including `allowed_hosts` and `pprof`, and whether the section exists) | restart-only |
 | `hep` (every key, and whether the section exists) | restart-only |
 
 A reload that edits a restart-only setting is still published, so its hot settings apply, and logs a warning listing the changed keys (`config.RestartOnlyChanges`). The running process keeps its startup values for the restart-only settings until it restarts. The table in `restartOnly` (`internal/config/restart.go`) and `docs/design.md` §4.4 are the same list.
 
-The watcher keeps its last outcome in memory (lost on restart) and the admin surface shows it, so the running process and the file on disk can be compared without reading logs. `GET /api/status` has a `reload` object: `last_ok` (RFC 3339 UTC time of the last published reload, null before the first), `restart_required` (the restart-only keys the file changes compared with the startup values, `[]` for none; edit a key back and it leaves the list), and `last_error` with `last_error_at` (the last reload that failed to load or validate, null otherwise; the previous config stays active and `restart_required` is unchanged, and the next successful reload clears both). The web UI shows "Restart required: <keys>" and "Reload failed, previous config still active: <error>" banners on every tab, and `/metrics` exports `freesbc_config_restart_required` (count of pending keys) and `freesbc_config_reload_failed` (0 or 1).
+The watcher keeps its last outcome in memory (lost on restart) and the admin surface shows it, so the running process and the file on disk can be compared without reading logs. `GET /api/status` has a `reload` object: `last_ok` (RFC 3339 UTC time of the last published reload, null before the first), `restart_required` (the restart-only keys the file changes compared with the startup values, `[]` for none; edit a key back and it leaves the list), and `last_error` with `last_error_at` (the last reload that failed to load or validate, or whose carriers the edge refused, null otherwise; the previous config stays active and `restart_required` is unchanged, and the next successful reload clears both). The web UI shows "Restart required: <keys>" and "Reload failed, previous config still active: <error>" banners on every tab, and `/metrics` exports `freesbc_config_restart_required` (count of pending keys) and `freesbc_config_reload_failed` (0 or 1).
 
 ## Constants
 

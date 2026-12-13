@@ -70,18 +70,23 @@ type fakeClock struct{ t time.Time }
 func (c *fakeClock) now() time.Time          { return c.t }
 func (c *fakeClock) advance(d time.Duration) { c.t = c.t.Add(d) }
 
-func newTestDirectory(stub *dnsStub, clk *fakeClock, static []netip.Prefix, carriers ...config.Carrier) *carrierDirectory {
+// newTestDirectory is a directory over carriers and the edge.carrier_sources
+// prefixes sources.
+func newTestDirectory(stub *dnsStub, clk *fakeClock, sources []netip.Prefix, carriers ...config.Carrier) *carrierDirectory {
+	view, err := newCarrierView(carriers, sources)
+	if err != nil {
+		panic(err)
+	}
 	d := &carrierDirectory{
 		log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
-		carriers:  carriers,
-		static:    static,
 		lookupSRV: stub.lookupSRV,
 		lookupIP:  stub.lookupIP,
 		now:       clk.now,
 		entries:   map[string]*carrierEntry{},
 		rnd:       rand.New(rand.NewSource(1)),
+		kick:      make(chan struct{}, 1),
 	}
-	d.publish()
+	d.publish(view)
 	return d
 }
 
@@ -261,17 +266,23 @@ func TestCarrierDirectoryNegativeCache(t *testing.T) {
 }
 
 func TestCarrierSnapshotCarrierFor(t *testing.T) {
+	view, err := newCarrierView([]config.Carrier{
+		{Name: "tlsco", Host: "tls.example", Port: 5060, Transport: "tls"},
+		{Name: "beta", Host: "beta.example", Port: 5060},
+		{Name: "alpha", Host: "alpha.example", Port: 5060},
+	}, []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")})
+	if err != nil {
+		t.Fatal(err)
+	}
 	snap := &carrierSnapshot{
-		names: []string{"alpha", "beta", "tlsco"},
+		carrierView: view,
 		addrs: map[string][]netip.AddrPort{
 			"alpha": {ap("192.0.2.1:5060")},
 			"beta":  {ap("192.0.2.1:5070"), ap("192.0.2.2:5060")},
 			"tlsco": {ap("192.0.2.9:5061")},
 		},
-		transports: map[string]string{"alpha": "udp", "beta": "udp", "tlsco": "tls"},
 		nets: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32"), netip.MustParsePrefix("192.0.2.2/32"),
 			netip.MustParsePrefix("192.0.2.9/32"), netip.MustParsePrefix("198.51.100.0/24")},
-		extra: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
 	}
 	for _, c := range []struct {
 		src      string

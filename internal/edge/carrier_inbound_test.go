@@ -23,6 +23,10 @@ import (
 type carrierRig struct {
 	*harness
 	cs *fakeSwitch // the switch's carrier port
+	// yaml renders the rig's config with other edge.carriers and
+	// edge.carrier_sources (startCarrierRig's arguments): what a reload
+	// test writes (carrierreload_test.go). Nil in a stream rig.
+	yaml func(carriers, carrierSources string) string
 }
 
 // startCarrierRig starts the proxy with edge.carriers = carriers (a YAML
@@ -32,10 +36,12 @@ func startCarrierRig(t *testing.T, carriers, carrierSources string, tweak func(*
 	t.Helper()
 	pubUDP, priv, up, cp := freePort(t), freePort(t), freePort(t), freePort(t)
 	mediaBase := nextMediaBase(t)
-	yaml := harnessYAML(t, []string{fmt.Sprintf("127.0.0.1:%d", up)}, pubUDP, 0, 0, mediaBase, carrierSources)
-	yaml = strings.Replace(yaml, "edge:\n",
-		fmt.Sprintf("edge:\n  switch_carrier_port: %d\n  carriers: {%s}\n", cp, carriers), 1)
-	h := newHarness(t, yaml, priv)
+	render := func(carriers, carrierSources string) string {
+		yaml := harnessYAML(t, []string{fmt.Sprintf("127.0.0.1:%d", up)}, pubUDP, 0, 0, mediaBase, carrierSources)
+		return strings.Replace(yaml, "edge:\n",
+			fmt.Sprintf("edge:\n  switch_carrier_port: %d\n  carriers: {%s}\n", cp, carriers), 1)
+	}
+	h := newHarness(t, render(carriers, carrierSources), priv)
 	h.upstream = fmt.Sprintf("127.0.0.1:%d", up)
 	h.fs = startFakeSwitch(t, h.upstream)
 	cs := startFakeSwitch(t, fmt.Sprintf("127.0.0.1:%d", cp))
@@ -44,7 +50,7 @@ func startCarrierRig(t *testing.T, carriers, carrierSources string, tweak func(*
 		tweak(h.srv)
 	}
 	h.run()
-	return &carrierRig{harness: h, cs: cs}
+	return &carrierRig{harness: h, cs: cs, yaml: render}
 }
 
 // carrierHeaders returns the values of the X-FreeSBC-Carrier headers req

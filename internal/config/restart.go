@@ -1,6 +1,8 @@
 package config
 
 import (
+	"fmt"
+	"maps"
 	"reflect"
 	"sort"
 )
@@ -8,8 +10,10 @@ import (
 // restartOnly lists the settings a running process reads once, at startup,
 // and never again: addresses, listener sets, the edge topology, the
 // certificates loaded at bind and the admin listener. Every top-level
-// section is restart-only except shield. Each entry names the config keys
-// it covers and extracts a comparable value from a snapshot.
+// section is restart-only except shield, and so is every edge key except
+// carriers and carrier_sources, which a reload applies (issue #424;
+// ValidateCarriers). Each entry names the config keys it covers and
+// extracts a comparable value from a snapshot.
 // docs/design.md §4.4 "What is hot vs restart-only" is the same table in
 // prose; keep the two in step.
 var restartOnly = []struct {
@@ -24,11 +28,9 @@ var restartOnly = []struct {
 	{"edge.switch_carrier_port", func(c *Config) any { return c.Edge.SwitchCarrierPort }},
 	{"edge.listen", func(c *Config) any { return c.Edge.Listen }},
 	{"edge.advertise", func(c *Config) any { return c.Edge.Advertise }},
-	{"edge.carriers", func(c *Config) any { return c.Edge.Carriers }},
 	{"edge.srtp", func(c *Config) any { return c.Edge.SRTP }},
 	{"edge.allow_insecure_sdes", func(c *Config) any { return c.Edge.AllowInsecureSDES }},
 	{"edge.allow_register_auth_mismatch", func(c *Config) any { return c.Edge.AllowRegisterAuthMismatch }},
-	{"edge.carrier_sources", func(c *Config) any { return c.Edge.CarrierSources }},
 	{"admin", func(c *Config) any { return c.Admin }},
 	{"hep", func(c *Config) any { return c.HEP }},
 }
@@ -36,7 +38,7 @@ var restartOnly = []struct {
 // RestartOnlyChanges reports which restart-only settings differ between the
 // snapshot the process started with and next, as the config keys an
 // operator would edit, sorted. An empty result means next changes only hot
-// settings (shield).
+// settings (shield, edge.carriers, edge.carrier_sources).
 //
 // A reload that changes a restart-only setting is still published — its
 // hot settings apply at once — but the running planes keep acting on their
@@ -51,4 +53,28 @@ func RestartOnlyChanges(running, next *Config) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ValidateCarriers checks next's edge.carriers and edge.carrier_sources
+// against the restart-only settings of running, the snapshot the process
+// started with. A reload applies those two keys at once but leaves every
+// restart-only setting as it was, so next being valid on its own is not
+// enough: a udp carrier needs the udp listener the process has, not one next
+// adds, and the same holds for every check the carriers share with
+// listeners, addresses, edge.switch and edge.allow_insecure_sdes. It runs
+// validate on running with the two keys replaced; neither snapshot is
+// changed. It opens no file.
+func ValidateCarriers(running, next *Config) error {
+	m := *running
+	m.Edge.Carriers, m.Edge.CarrierSources = next.Edge.Carriers, next.Edge.CarrierSources
+	// A message may echo a value from either file; both were expanded.
+	m.envRedact = envRedaction{fields: map[string]string{}, values: map[string]string{}}
+	for _, r := range []envRedaction{running.envRedact, next.envRedact} {
+		maps.Copy(m.envRedact.fields, r.fields)
+		maps.Copy(m.envRedact.values, r.values)
+	}
+	if err := m.validate(); err != nil {
+		return fmt.Errorf("edge.carriers and edge.carrier_sources do not fit the settings this process started with, which a reload does not change:\n%w", err)
+	}
+	return nil
 }

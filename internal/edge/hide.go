@@ -539,7 +539,7 @@ func (s *Server) isPublicURI(u sip.Uri) bool {
 	if hasRecordRouteMarker(u) {
 		return true
 	}
-	for _, p := range s.topo.public {
+	for _, p := range s.topo.publicSides() {
 		if sideMatches(p, u) {
 			return true
 		}
@@ -565,12 +565,12 @@ func sideMatches(sd side, u sip.Uri) bool {
 // response gets. A request toward the switch is never hidden. A carrier
 // dialog (or a request from a carrier's source) takes the carrier rules, any
 // other the client rules.
-func (s *Server) hideLeg(req *sip.Request, d *dialog, from, to side) (kind hideKind, resp respHide) {
+func (s *Server) hideLeg(snap *carrierSnapshot, req *sip.Request, d *dialog, from, to side) (kind hideKind, resp respHide) {
 	name := ""
 	if d != nil {
 		name = d.carrierName()
 	} else if from.plane == planePublic {
-		name, _ = s.carrierFallback(req)
+		name, _ = s.carrierFallback(snap, req)
 	}
 	switch {
 	case to.plane == planePublic && name != "":
@@ -595,8 +595,8 @@ func (s *Server) noteOutbound(req *sip.Request, d *dialog, kind hideKind) {
 // restoreCarrierRURI puts a registered switch Contact back as the
 // Request-URI of a carrier's request that matches no dialog record and
 // names an outbound-registration token (see directionFor).
-func (s *Server) restoreCarrierRURI(req, out *sip.Request) {
-	if carrier, ok := s.carrierFallback(req); ok {
+func (s *Server) restoreCarrierRURI(snap *carrierSnapshot, req, out *sip.Request) {
+	if carrier, ok := s.carrierFallback(snap, req); ok {
 		if b, found := s.carrierRURI(req, carrier); found {
 			out.Recipient = b.contact
 		}

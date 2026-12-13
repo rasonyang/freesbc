@@ -25,7 +25,8 @@ import (
 // the session keeps the ports and, for a WebRTC leg, the ICE and DTLS
 // state it already holds, so a renegotiation never interrupts media.
 func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivate bool) {
-	from, to, dest, d, ok := s.directionFor(req, onPrivate)
+	snap := s.carriers.snapshot() // once per request (issue #424)
+	from, to, dest, d, ok := s.directionFor(snap, req, onPrivate)
 	if !ok || d == nil || d.session() == nil {
 		// No confirmed dialog with these tags, or no anchored session to
 		// renegotiate against. Forwarding the body as-is here would be the
@@ -62,7 +63,7 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 			return
 		}
 	}
-	hide, resp := s.hideLeg(req, d, from, to)
+	hide, resp := s.hideLeg(snap, req, d, from, to)
 	out, err := s.prepareForwardFor(req, from, to, dest, false, hide)
 	if err != nil {
 		s.reject(req, tx, 483, "Too Many Hops")
@@ -72,7 +73,7 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 	s.restoreToSwitch(req, out, from, to, d)
 	s.retargetInDialog(req, out, to, d)
 	if !onPrivate {
-		s.stampCarrier(out, req, d)
+		s.stampCarrier(snap, out, req, d)
 	}
 	fsip.SetContact(out, to.uri())
 	if offerless {
@@ -308,11 +309,12 @@ func (s *Server) applyReInvite(d *dialog, offerer plane, offer *sdp.Session, ans
 // transaction — sipgo enforces this by refusing an ACK in
 // TransactionRequest.
 func (s *Server) onAck(req *sip.Request, tx sip.ServerTransaction, in inbound) {
-	from, to, dest, d, ok := s.directionFor(req, in.private())
+	snap := s.carriers.snapshot() // once per request (issue #424)
+	from, to, dest, d, ok := s.directionFor(snap, req, in.private())
 	if !ok {
 		return // nothing to forward it to; an ACK gets no response
 	}
-	hide, _ := s.hideLeg(req, d, from, to)
+	hide, _ := s.hideLeg(snap, req, d, from, to)
 	out, err := s.prepareForwardFor(req, from, to, dest, false, hide)
 	if err != nil {
 		return
@@ -321,10 +323,10 @@ func (s *Server) onAck(req *sip.Request, tx sip.ServerTransaction, in inbound) {
 	s.restoreToSwitch(req, out, from, to, d)
 	s.retargetInDialog(req, out, to, d)
 	if d == nil && !in.private() {
-		s.restoreCarrierRURI(req, out)
+		s.restoreCarrierRURI(snap, req, out)
 	}
 	if !in.private() {
-		s.stampCarrier(out, req, d)
+		s.stampCarrier(snap, out, req, d)
 	}
 	// The ACK carries a body only as the answer to an offer FreeSBC owes
 	// the far end (offerless.go); that body is rebuilt, never passed on.
@@ -442,6 +444,7 @@ func (s *Server) onCancel(req *sip.Request, tx sip.ServerTransaction, _ inbound)
 // delivered to the client its token names, or answered 404 when the token
 // names no live binding (onMessage sends everything else here).
 func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbound) {
+	snap := s.carriers.snapshot() // once per request (issue #424)
 	if req.Method == sip.NOTIFY && fsip.ToTag(req) == "" && !in.private() {
 		s.reject(req, tx, 481, "Subscription Does Not Exist")
 		return
@@ -451,7 +454,7 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 		// Request-URI alone (classifySwitchRequest). Only a client token
 		// goes on to directionFor; a carrier accepts REGISTER, INVITE and
 		// OPTIONS only; anything else is nobody's.
-		switch kind, _ := s.classifySwitchRequest(req); kind {
+		switch kind, _ := s.classifySwitchRequest(snap, req); kind {
 		case targetClient:
 		case targetCarrier:
 			s.respond(req, tx, methodNotAllowed(req))
@@ -479,7 +482,7 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 			return
 		}
 	}
-	from, to, dest, d, ok := s.directionFor(req, in.private())
+	from, to, dest, d, ok := s.directionFor(snap, req, in.private())
 	if !ok && req.Method == sip.NOTIFY && fsip.ToTag(req) != "" && in.private() {
 		from, to, dest, d, ok = s.relaxedNotifyDirection(req)
 	}
@@ -556,7 +559,7 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 			return
 		}
 	}
-	hide, resp := s.hideLeg(req, d, from, to)
+	hide, resp := s.hideLeg(snap, req, d, from, to)
 	out, err := s.prepareForwardFor(req, from, to, dest, false, hide)
 	if err != nil {
 		s.reject(req, tx, 483, "Too Many Hops")
@@ -566,7 +569,7 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 	s.restoreToSwitch(req, out, from, to, d)
 	s.retargetInDialog(req, out, to, d)
 	if d == nil && !in.private() {
-		s.restoreCarrierRURI(req, out)
+		s.restoreCarrierRURI(snap, req, out)
 	}
 	if pk != nil {
 		fsip.SetSDPBody(out, pkBody)
@@ -577,7 +580,7 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 		fsip.SetContact(out, to.uri())
 	}
 	if !in.private() {
-		s.stampCarrier(out, req, d)
+		s.stampCarrier(snap, out, req, d)
 	}
 	var adapt func(*sip.Response) error
 	var answerErr error
@@ -780,7 +783,10 @@ func byeEndsDialog(final *sip.Response) bool {
 // that names no confirmed dialog is still routed — FreeSBC is a proxy, and
 // the endpoint itself answers 481 honestly — but d is nil, so nothing is
 // torn down on its account.
-func (s *Server) directionFor(req *sip.Request, onPrivate bool) (from, to side, dest string, d *dialog, ok bool) {
+//
+// snap is the carrier snapshot the request took, read only on the fallback
+// for a public request that names no dialog (carrierFallback).
+func (s *Server) directionFor(snap *carrierSnapshot, req *sip.Request, onPrivate bool) (from, to side, dest string, d *dialog, ok bool) {
 	dd, fromCaller, found := s.dialogs.lookup(fsip.CallID(req), fsip.FromTag(req), fsip.ToTag(req))
 	var r dialogRoute
 	switch {
@@ -849,7 +855,7 @@ func (s *Server) directionFor(req *sip.Request, onPrivate bool) (from, to side, 
 	//
 	// A carrier's request is hashed by the DID (as its INVITE was) and goes
 	// to the node's carrier port; stampCarrier names the carrier.
-	if _, isCarrier := s.carrierFallback(req); isCarrier {
+	if _, isCarrier := s.carrierFallback(snap, req); isCarrier {
 		if name, entry, found := s.selectUpstream(carrierHashUser(req)); found {
 			s.log.Debug("carrier in-dialog request without a dialog record; hashing upstream",
 				"sip_call_id", fsip.CallID(req), "upstream", name)

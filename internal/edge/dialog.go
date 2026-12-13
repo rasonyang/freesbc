@@ -272,6 +272,14 @@ type dialog struct {
 	state    dialogState
 	inFlight *inviteAttempt
 	route    dialogRoute
+	// earlyRemote is the public end of the INVITE leg while the record is
+	// early, an "IP:port" on earlyTransport: the caller's source for a
+	// public caller, the destination for a public callee, the same for
+	// every fork. usesRemote counts it, so the stream connection a ringing
+	// call rides is not closed as idle before the final response (a carrier
+	// a reload removed is no longer kept busy as a carrier source, issue
+	// #424). Set by pumpInvite (setEarlyRemote).
+	earlyRemote, earlyTransport string
 
 	// carrier names the carrier a carrier-originated call came from
 	// (edge.carriers name, or "unknown"); empty for every other call. Set
@@ -563,20 +571,31 @@ func (t *dialogTable) newestRoutedByCallID(callID string) (*dialog, dialogRoute,
 	return nil, dialogRoute{}, false
 }
 
-// usesRemote reports whether a live dialog is routed to the public remote
-// (an "IP:port") over transport: the stream connection to it carries a call
-// and must not be closed for being quiet.
+// usesRemote reports whether a live dialog, confirmed or still early, is
+// routed to the public remote (an "IP:port") over transport: the stream
+// connection to it carries a call and must not be closed for being quiet.
 func (t *dialogTable) usesRemote(transport, remote string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, ds := range t.byCallID {
 		for _, d := range ds {
-			if d.state != dialogEnded && d.route.publicRemote == remote && strings.EqualFold(d.route.transport, transport) {
+			r, tr := d.route.publicRemote, d.route.transport
+			if d.state == dialogEarly {
+				r, tr = d.earlyRemote, d.earlyTransport
+			}
+			if d.state != dialogEnded && r == remote && strings.EqualFold(tr, transport) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// setEarlyRemote records the public end of the INVITE leg (earlyRemote).
+func (d *dialog) setEarlyRemote(remote, transport string) {
+	d.tab.mu.Lock()
+	d.earlyRemote, d.earlyTransport = remote, transport
+	d.tab.mu.Unlock()
 }
 
 // count is the number of calls that are up — the same number the dialog

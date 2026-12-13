@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,8 +36,10 @@ type Server struct {
 
 	// boot is the snapshot the plane was built from (store.Current() in
 	// New). Restart-only settings are read from it and never from the
-	// store: the listener set, the WSS certificate, the media planes. Only
-	// shield is hot, and the shield reads it itself. Written once in New.
+	// store: the listener set, the WSS certificate, the media planes. The
+	// shield reads its hot settings from the store itself; edge.carriers and
+	// edge.carrier_sources are applied by a reload through PrepareReload.
+	// Written once in New.
 	boot *config.Config
 
 	// tlsLeaf is the leaf (Certificate[0]) of the top-level tls pair, kept
@@ -64,17 +68,13 @@ type Server struct {
 	// background for a late final (lingerForFinal, maxCancelLingers).
 	cancelLingers atomic.Int64
 
-	// carriers is the carrier directory: what edge.carriers resolves to and
-	// the carrier source set (carrierdns.go). carrierURIs maps the
-	// "host:port" a carrier is addressed by in a Request-URI to its name.
-	// Both are written once in New.
-	carriers    *carrierDirectory
-	carrierURIs map[string]string
-	// carrierByName holds each edge.carriers entry; carrierConns dials and
-	// pools the tcp and tls connections to them (carrierconn.go). Both are
-	// written once in New.
-	carrierByName map[string]config.Carrier
-	carrierConns  *carrierConns
+	// carriers is the carrier directory: what edge.carriers and
+	// edge.carrier_sources say (carrierView) and what they resolve to, one
+	// snapshot behind an atomic pointer that a reload swaps (carrierdns.go).
+	// carrierConns dials and pools the tcp and tls connections to carriers
+	// (carrierconn.go). Both are written once in New.
+	carriers     *carrierDirectory
+	carrierConns *carrierConns
 
 	// carrierRegs holds the switch's live registrations at carriers
 	// (carrierreg.go), by token. Separate from loc, the client table.
@@ -274,7 +274,8 @@ func raiseUDPSendLimit() {
 }
 
 // New builds the proxy from the current config. It binds nothing; Run
-// does that.
+// does that. It loads the tls carriers' certificate files, so a missing or
+// malformed one fails it, naming the carrier.
 func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error) {
 	cfg := store.Current()
 	var o options
@@ -284,6 +285,10 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 	priv := cfg.PrivateAddr()
 	if o.privateAddr.IsValid() {
 		priv = o.privateAddr
+	}
+	view, err := newCarrierView(cfg.CarrierList(), cfg.CarrierSourceNets())
+	if err != nil {
+		return nil, err
 	}
 	topo := buildTopology(cfg, priv)
 	shared := cfg.Edge.Listen.UDP != 0 &&
@@ -310,8 +315,7 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 		shared:           shared,
 		log:              slog.New(newRedactHandler(log.Handler())).With("component", "proxy"),
 		topo:             topo,
-		carriers:         newCarrierDirectory(cfg, priv.Addr(), log.With("component", "carriers")),
-		carrierURIs:      carrierURIsOf(cfg),
+		carriers:         newCarrierDirectory(cfg, view, priv.Addr(), log.With("component", "carriers")),
 		carrierRegs:      newCarrierRegTable(),
 		loc:              NewLocation(),
 		metrics:          NewMetrics(),
@@ -334,13 +338,7 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 	if s.isLocal == nil {
 		s.isLocal = snapshotLocalAddrs().isLocal
 	}
-	s.carrierByName = map[string]config.Carrier{}
-	for _, c := range cfg.CarrierList() {
-		s.carrierByName[c.Name] = c
-	}
-	if s.carrierConns, err = newCarrierConns(s, cfg); err != nil {
-		return nil, err
-	}
+	s.carrierConns = newCarrierConns(s, cfg.PublicBind())
 	s.rtpTimeout.Store(int64(rtpSilenceTimeout))
 	s.pubPool, s.privPool = newMediaPools(cfg, topo, priv, s.log, s.mediaTimeout)
 	s.dialogs = newDialogTable(s.metrics, s.log)
@@ -356,6 +354,40 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 		}
 	}
 	return s, nil
+}
+
+// PrepareReload is config.Watch's pre-publish hook, which app wires: it
+// readies the edge for a candidate config whose edge.carriers or
+// edge.carrier_sources differ from the ones it runs (issue #424). It checks
+// them against the restart-only settings the process started with
+// (config.ValidateCarriers) and builds their view, loading every tls
+// carrier's certificate files. It changes nothing: an error fails the reload
+// and the edge keeps its carriers. apply, called once the config is
+// published, adds the side a first tcp or tls carrier needs and then swaps
+// the view in, so a new out-of-dialog request follows it at once. Nothing
+// live is torn down: a dialog keeps what it was routed by, and a removed
+// carrier's connection and registrations end on their own. apply is nil when
+// neither key changed.
+func (s *Server) PrepareReload(next *config.Config) (apply func(), err error) {
+	cur := s.carriers.snapshot()
+	if slices.Equal(cur.carriers, next.CarrierList()) && slices.Equal(cur.extra, next.CarrierSourceNets()) {
+		return nil, nil
+	}
+	if err := config.ValidateCarriers(s.boot, next); err != nil {
+		return nil, err
+	}
+	view, err := newCarrierView(next.CarrierList(), next.CarrierSourceNets())
+	if err != nil {
+		// It names the files: a path written with ${VAR} must not echo its
+		// expanded value into the reload status (/api/status, the
+		// config_reload_failed condition).
+		return nil, errors.New(next.RedactEnv(err.Error()))
+	}
+	return func() {
+		s.topo.addCarrierSides(view.carriers)
+		s.carriers.swap(view)
+		s.log.Info("carriers reloaded", "carriers", len(view.carriers), "carrier_sources", len(view.extra))
+	}, nil
 }
 
 // mediaTimeout is the RTP silence timeout for a new media session.
@@ -1590,13 +1622,14 @@ func (s *Server) onOptions(req *sip.Request, tx sip.ServerTransaction, in inboun
 		return
 	}
 	if in.private() && outOfDialog {
-		switch kind, name := s.classifySwitchRequest(req); kind {
+		snap := s.carriers.snapshot()
+		switch kind, name := s.classifySwitchRequest(snap, req); kind {
 		case targetCarrier:
 			if draining {
 				s.rejectOptionsDraining(req, tx)
 				return
 			}
-			s.optionsToCarrier(req, tx, name)
+			s.optionsToCarrier(req, tx, snap, name)
 			return
 		case targetNotFound:
 			s.reject(req, tx, 404, "Not Found")
@@ -1613,7 +1646,7 @@ func (s *Server) onOptions(req *sip.Request, tx sip.ServerTransaction, in inboun
 			}
 		}
 	} else if draining && !in.private() {
-		if _, ok := s.carrierFallback(req); ok {
+		if _, ok := s.carrierFallback(s.carriers.snapshot(), req); ok {
 			s.rejectOptionsDraining(req, tx)
 			return
 		}

@@ -362,7 +362,7 @@ func startStreamRig(t *testing.T, o streamRigOpts) *streamRig {
 	h.run()
 	rig := &streamRig{carrierRig: &carrierRig{harness: h, cs: cs}, carrier: carrier}
 	waitFor(t, 5*time.Second, "the carrier to resolve", func() bool {
-		_, ok := h.srv.carrierDest("alpha")
+		_, ok := h.srv.carriers.snapshot().carrierDest("alpha")
 		return ok
 	})
 	return rig
@@ -686,23 +686,43 @@ func TestCarrierMutualTLS(t *testing.T) {
 	})
 }
 
-// A missing certificate file stops startup with a message naming the
-// carrier.
-func TestCarrierTLSFilesLoadedAtStartup(t *testing.T) {
+// A missing certificate file stops startup, and fails a reload that brings
+// it (issue #424), with a message naming the carrier. The reload's message
+// reaches /api/status, so a path written with ${VAR} shows the reference,
+// never the expanded value.
+func TestCarrierTLSFilesLoaded(t *testing.T) {
+	const secret = "/nonexistent-secret-dir"
+	t.Setenv("FREESBC_TEST_PKI", secret)
 	for name, extra := range map[string]string{
-		"ca_file":     `, ca_file: "/nonexistent/ca.pem"`,
-		"client pair": `, client_cert: "/nonexistent/c.pem", client_key: "/nonexistent/c.key"`,
+		"ca_file":     `, ca_file: "${FREESBC_TEST_PKI}/ca.pem"`,
+		"client pair": `, client_cert: "${FREESBC_TEST_PKI}/c.pem", client_key: "${FREESBC_TEST_PKI}/c.key"`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			yaml := harnessYAML(t, []string{"127.0.0.1:5090"}, freePort(t), 0, 0, nextMediaBase(t), "")
-			yaml = strings.Replace(yaml, "edge:\n", "edge:\n  carriers:\n    alpha: {host: \"127.0.0.1:5061\", transport: tls"+extra+"}\n", 1)
+			base := harnessYAML(t, []string{"127.0.0.1:5090"}, freePort(t), 0, 0, nextMediaBase(t), "")
+			yaml := strings.Replace(base, "edge:\n", "edge:\n  carriers:\n    alpha: {host: \"127.0.0.1:5061\", transport: tls"+extra+"}\n", 1)
 			cfg, err := config.Parse([]byte(yaml))
 			if err != nil {
 				t.Fatal(err) // check-time validation opens no file
 			}
-			_, err = New(config.NewStore(cfg), slog.New(slog.NewTextHandler(io.Discard, nil)))
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			_, err = New(config.NewStore(cfg), log)
 			if err == nil || !strings.Contains(err.Error(), "edge.carriers.alpha") {
 				t.Errorf("New with an unreadable %s = %v, want an error naming edge.carriers.alpha", name, err)
+			}
+			boot, err := config.Parse([]byte(base))
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv, err := New(config.NewStore(boot), log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			apply, err := srv.PrepareReload(cfg)
+			if apply != nil || err == nil || !strings.Contains(err.Error(), "edge.carriers.alpha") {
+				t.Fatalf("PrepareReload with an unreadable %s = %v, want an error naming edge.carriers.alpha", name, err)
+			}
+			if strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "${FREESBC_TEST_PKI}") {
+				t.Errorf("PrepareReload error %q echoes the expanded path, want the ${FREESBC_TEST_PKI} reference", err)
 			}
 		})
 	}

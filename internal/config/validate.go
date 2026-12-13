@@ -368,7 +368,7 @@ func finishCarrierHost(h string, port int) (string, int, netip.Addr, error) {
 
 // validateCarriers checks edge.carriers and compiles the carrier list. It
 // opens no file: ca_file, client_cert and client_key are loaded when the
-// edge starts.
+// edge starts and when it applies a reload of edge.carriers.
 func (c *Config) validateCarriers(fail failFunc) {
 	e := &c.Edge
 	e.carriers = nil

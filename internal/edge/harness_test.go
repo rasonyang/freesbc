@@ -719,7 +719,7 @@ func assertProxyServing(t *testing.T, srv *Server) {
 	t.Helper()
 	tl := srv.srv.TransportLayer()             // written before Ready closed
 	pins := []sip.Addr{srv.topo.private.laddr} // srv.topo is re-pinned before Ready too
-	for _, s := range srv.topo.public {
+	for _, s := range srv.topo.publicSides() {
 		if s.transport == "udp" {
 			pins = append(pins, s.laddr)
 		}

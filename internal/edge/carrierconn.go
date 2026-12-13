@@ -44,44 +44,29 @@ func (l dialListener) Addr() net.Addr          { return l.addr }
 // carrierConns dials and pools the stream connections to carriers.
 type carrierConns struct {
 	s *Server
-	// tls is the client config of each tls carrier, by name, loaded in New
-	// so a missing or malformed file fails startup.
-	tls map[string]*tls.Config
-	// lis hands a dialed connection to sipgo, one per stream transport that
-	// has a carrier ("tcp", "tls"). Run serves them beside the public
-	// listeners.
+	// lis hands a dialed connection to sipgo, one per stream transport
+	// ("tcp", "tls"). Both exist from New and Run serves them beside the
+	// public listeners whether or not a carrier uses them yet, so the first
+	// tcp or tls carrier a reload brings needs no new goroutine (issue
+	// #424).
 	lis map[string]*streamListener
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex // one dial at a time per destination
 }
 
-// newCarrierConns builds the TLS configs of the tls carriers and the
-// listeners for the tcp and tls ones.
-func newCarrierConns(s *Server, cfg *config.Config) (*carrierConns, error) {
-	cc := &carrierConns{s: s, tls: map[string]*tls.Config{}, lis: map[string]*streamListener{},
-		locks: map[string]*sync.Mutex{}}
-	for _, c := range cfg.CarrierList() {
-		if c.Transport == config.CarrierUDP {
-			continue
+// newCarrierConns builds the tcp and tls dial listeners. bind is
+// public.bind, the address every dial leaves from.
+func newCarrierConns(s *Server, bind netip.Addr) *carrierConns {
+	cc := &carrierConns{s: s, lis: map[string]*streamListener{}, locks: map[string]*sync.Mutex{}}
+	for _, tr := range []string{config.CarrierTCP, config.CarrierTLS} {
+		cc.lis[tr] = &streamListener{
+			Listener: dialListener{addr: &net.TCPAddr{IP: bind.AsSlice()}},
+			s:        s, transport: tr,
+			ready: make(chan net.Conn, 16), done: make(chan struct{}),
 		}
-		if cc.lis[c.Transport] == nil {
-			cc.lis[c.Transport] = &streamListener{
-				Listener: dialListener{addr: &net.TCPAddr{IP: cfg.PublicBind().AsSlice()}},
-				s:        s, transport: c.Transport,
-				ready: make(chan net.Conn, 16), done: make(chan struct{}),
-			}
-		}
-		if c.Transport != config.CarrierTLS {
-			continue
-		}
-		conf, err := carrierTLSConfig(c)
-		if err != nil {
-			return nil, fmt.Errorf("edge.carriers.%s: %w", c.Name, err)
-		}
-		cc.tls[c.Name] = conf
 	}
-	return cc, nil
+	return cc
 }
 
 // carrierTLSConfig is the client config toward one tls carrier: the server
@@ -112,9 +97,8 @@ func carrierTLSConfig(c config.Carrier) (*tls.Config, error) {
 func (cc *carrierConns) listeners() []listener {
 	var out []listener
 	for _, tr := range []string{config.CarrierTCP, config.CarrierTLS} {
-		if l := cc.lis[tr]; l != nil {
-			out = append(out, listener{transport: tr, addr: l.Addr().String(), stream: l})
-		}
+		l := cc.lis[tr]
+		out = append(out, listener{transport: tr, addr: l.Addr().String(), stream: l})
 	}
 	return out
 }
@@ -133,16 +117,17 @@ func (cc *carrierConns) destLock(dest string) *sync.Mutex {
 
 // carrierTarget names the tcp or tls carrier whose resolved address is dest,
 // for a request leaving over network. It is the only case FreeSBC dials a
-// stream connection: a client's flow is never dialed (requireFlow).
-func (s *Server) carrierTarget(network, dest string) (string, bool) {
-	snap := s.carriers.snapshot()
-	for _, name := range snap.names {
-		if snap.transports[name] != network {
+// stream connection: a client's flow is never dialed (requireFlow). A
+// carrier a reload removed is no target, so its lost connection is not
+// dialed again.
+func (c *carrierSnapshot) carrierTarget(network, dest string) (string, bool) {
+	for _, k := range c.carriers {
+		if k.Transport != network {
 			continue
 		}
-		for _, a := range snap.addrs[name] {
+		for _, a := range c.addrs[k.Name] {
 			if a.String() == dest {
-				return name, true
+				return k.Name, true
 			}
 		}
 	}
@@ -150,8 +135,10 @@ func (s *Server) carrierTarget(network, dest string) (string, bool) {
 }
 
 // ensure returns once sipgo's pool holds a connection to dest, dialing the
-// carrier when it holds none. It does not hold a reference to it.
-func (cc *carrierConns) ensure(ctx context.Context, name, network, dest string) error {
+// carrier when it holds none. conf is the carrier's TLS client config, from
+// the same snapshot that named it (nil for tcp). It does not hold a
+// reference to the connection.
+func (cc *carrierConns) ensure(ctx context.Context, name, network, dest string, conf *tls.Config) error {
 	m := cc.destLock(dest)
 	m.Lock()
 	defer m.Unlock()
@@ -160,7 +147,7 @@ func (cc *carrierConns) ensure(ctx context.Context, name, network, dest string) 
 		_, _ = c.TryClose()
 		return nil
 	}
-	err := cc.dial(ctx, name, network, dest)
+	err := cc.dial(ctx, network, dest, conf)
 	if err != nil {
 		cc.s.log.Warn("carrier connection failed",
 			"carrier", name, "transport", network, "dest", dest, "err", err)
@@ -188,7 +175,7 @@ func (cc *carrierConns) ensure(ctx context.Context, name, network, dest string) 
 }
 
 // dial opens, handshakes and hands over one connection to a carrier.
-func (cc *carrierConns) dial(ctx context.Context, name, network, dest string) error {
+func (cc *carrierConns) dial(ctx context.Context, network, dest string, conf *tls.Config) error {
 	s := cc.s
 	lim := s.streamLim
 	ap, err := netip.ParseAddrPort(dest)
@@ -196,9 +183,6 @@ func (cc *carrierConns) dial(ctx context.Context, name, network, dest string) er
 		return err
 	}
 	l := cc.lis[network]
-	if l == nil {
-		return fmt.Errorf("no %s carrier connections are configured", network)
-	}
 	dctx, cancel := context.WithTimeout(ctx, lim.handshake)
 	defer cancel()
 	d := net.Dialer{}
@@ -224,7 +208,7 @@ func (cc *carrierConns) dial(ctx context.Context, name, network, dest string) er
 	}
 	s.metrics.StreamConnOpened(network)
 	if network == config.CarrierTLS {
-		tc := tls.Client(raw, cc.tls[name])
+		tc := tls.Client(raw, conf)
 		c.Conn = tc
 		_ = raw.SetDeadline(time.Now().Add(lim.handshake))
 		if err := tc.HandshakeContext(dctx); err != nil {

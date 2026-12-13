@@ -125,9 +125,10 @@ func (t *carrierRegTable) counts(names []string) map[string]int {
 
 // publishCarrierRegistrations refreshes the per-carrier gauge.
 func (s *Server) publishCarrierRegistrations() {
-	names := make([]string, 0, len(s.carrierURIs))
-	for _, n := range s.carrierURIs {
-		names = append(names, n)
+	carriers := s.carriers.snapshot().carriers
+	names := make([]string, 0, len(carriers))
+	for _, c := range carriers {
+		names = append(names, c.Name)
 	}
 	s.metrics.SetCarrierRegistrations(s.carrierRegs.counts(names))
 }
@@ -147,8 +148,8 @@ func carrierToken(node, contact string) string {
 // carrierDest is where a request for a carrier is sent: the first resolved
 // address of its edge.carriers entry. There is no failover across a DNS
 // name's targets inside FreeSBC; the switch fails over between gateways.
-func (s *Server) carrierDest(name string) (string, bool) {
-	addrs := s.carriers.snapshot().addrs[name]
+func (c *carrierSnapshot) carrierDest(name string) (string, bool) {
+	addrs := c.addrs[name]
 	if len(addrs) == 0 {
 		return "", false
 	}
@@ -191,14 +192,14 @@ func (s *Server) carrierContactURI(pub side, user, token string) sip.Uri {
 }
 
 // registerToCarrier proxies a REGISTER the switch sent for a carrier.
-func (s *Server) registerToCarrier(req *sip.Request, tx sip.ServerTransaction, in inbound, carrier string) {
-	dest, ok := s.carrierDest(carrier)
+func (s *Server) registerToCarrier(req *sip.Request, tx sip.ServerTransaction, in inbound, snap *carrierSnapshot, carrier string) {
+	dest, ok := snap.carrierDest(carrier)
 	if !ok {
 		s.log.Warn("carrier has no resolved address", "carrier", carrier, "sip_call_id", fsip.CallID(req))
 		s.reject(req, tx, 503, "Service Unavailable")
 		return
 	}
-	pub, ok := s.carrierSide(carrier)
+	pub, ok := s.carrierSide(snap, carrier)
 	node, nodeOK := s.switchNodeFor(in.src)
 	if !ok || !nodeOK {
 		s.reject(req, tx, 503, "Service Unavailable")

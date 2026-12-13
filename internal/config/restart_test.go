@@ -15,8 +15,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// A reload that edits only hot settings (shield) reports no restart-only
-// change; every other section names its changed key.
+// A reload that edits only hot settings (shield, edge.carriers,
+// edge.carrier_sources) reports no restart-only change; every other section
+// names its changed key.
 func TestRestartOnlyChanges(t *testing.T) {
 	base := minimalYAML + "tls: { cert: a, key: b }\n"
 	cases := []struct {
@@ -35,12 +36,12 @@ func TestRestartOnlyChanges(t *testing.T) {
 		{"switch_carrier_port", strings.Replace(base, "edge:\n", "edge:\n  switch_carrier_port: 5080\n", 1), []string{"edge.switch_carrier_port"}},
 		{"listen", strings.Replace(base, "udp: 5060", "udp: 5070", 1), []string{"edge.listen"}},
 		{"advertise", strings.Replace(base, "listen: { udp: 5060 }", "listen: { udp: 5060 }\n  advertise: { udp: 16060 }", 1), []string{"edge.advertise"}},
-		{"carriers", strings.Replace(base, "listen: { udp: 5060 }", "listen: { udp: 5060 }\n  carriers: { a: 1.2.3.4 }", 1), []string{"edge.carriers"}},
-		{"carrier_sources", strings.Replace(base, "listen: { udp: 5060 }", "listen: { udp: 5060 }\n  carrier_sources: [1.2.3.4]", 1), []string{"edge.carrier_sources"}},
+		{"hot only: carriers", strings.Replace(base, "listen: { udp: 5060 }", "listen: { udp: 5060 }\n  carriers: { a: 1.2.3.4 }", 1), nil},
+		{"hot only: carrier_sources", strings.Replace(base, "listen: { udp: 5060 }", "listen: { udp: 5060 }\n  carrier_sources: [1.2.3.4]", 1), nil},
 		{"srtp", strings.Replace(base, "edge:\n", "edge:\n  srtp: optional\n", 1), []string{"edge.srtp"}},
 		{"allow_insecure_sdes", strings.Replace(base, "edge:\n", "edge:\n  allow_insecure_sdes: true\n", 1), []string{"edge.allow_insecure_sdes"}},
 		{"allow_register_auth_mismatch", strings.Replace(base, "edge:\n", "edge:\n  allow_register_auth_mismatch: true\n", 1), []string{"edge.allow_register_auth_mismatch"}},
-		{"carrier srtp", strings.Replace(base, "listen: { udp: 5060 }", "listen: { udp: 5060 }\n  carriers: { a: {host: 1.2.3.4, srtp: off} }", 1), []string{"edge.carriers"}},
+		{"hot only: carrier srtp", strings.Replace(base, "listen: { udp: 5060 }", "listen: { udp: 5060 }\n  carriers: { a: {host: 1.2.3.4, srtp: off} }", 1), nil},
 		{"admin", base + "admin: { listen: 127.0.0.1:8080, password_hash: \"" + testHash + "\" }\n", []string{"admin"}},
 		{"admin pprof", base + "admin: { listen: 127.0.0.1:8080, password_hash: \"" + testHash + "\", pprof: true }\n", []string{"admin"}},
 		{"admin allowed_hosts", base + "admin: { listen: 127.0.0.1:8080, password_hash: \"" + testHash + "\", allowed_hosts: [a.example] }\n", []string{"admin"}},
@@ -123,7 +124,7 @@ func TestWatchWarnsOnRestartOnlyChange(t *testing.T) {
 	var logs syncBuffer
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go func() { _ = Watch(ctx, path, store, slog.New(slog.NewTextHandler(&logs, nil))) }()
+	go func() { _ = Watch(ctx, path, store, slog.New(slog.NewTextHandler(&logs, nil)), nil) }()
 	time.Sleep(100 * time.Millisecond) // let the watcher attach
 
 	updated := strings.Replace(minimalYAML, "203.0.113.7", "203.0.113.8", 1) + "shield: { ban: 99m }\n"

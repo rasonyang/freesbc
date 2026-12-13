@@ -185,6 +185,32 @@ func TestConfigValidateUsesStartupSnapshot(t *testing.T) {
 	}
 }
 
+// edge.carriers are checked against the running process, as a reload checks
+// them (issue #424): a udp carrier that comes with a udp listener the
+// process lacks is invalid, though the candidate alone is valid.
+func TestConfigValidateCarriersAgainstRunning(t *testing.T) {
+	tcpOnly := strings.Replace(validCfg, "udp: 5060", "tcp: 5060", 1)
+	s, _ := newTestServerWithFile(t, tcpOnly)
+	cand := strings.Replace(tcpOnly, "tcp: 5060", "tcp: 5060, udp: 5060", 1) + "  carriers: { b: 198.51.100.4 }\n"
+	if _, err := config.Parse([]byte(cand)); err != nil {
+		t.Fatalf("the candidate alone: %v", err)
+	}
+	_, res, raw := validate(t, s, cand)
+	if res.Valid || len(res.Errors) < 2 {
+		t.Fatalf("validate = %s, want invalid with a header and a problem", raw)
+	}
+	found := false
+	for _, e := range res.Errors {
+		if strings.Contains(e, "\n") {
+			t.Errorf("error entry %q spans lines, want one problem per entry", e)
+		}
+		found = found || strings.HasPrefix(e, "edge.carriers.b: a udp carrier requires edge.listen.udp")
+	}
+	if !found {
+		t.Errorf("errors = %q, want one entry for edge.carriers.b", res.Errors)
+	}
+}
+
 func TestConfigValidateMethodAndSize(t *testing.T) {
 	s, _ := newTestServerWithFile(t, validCfg)
 	for _, m := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {

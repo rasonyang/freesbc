@@ -29,7 +29,20 @@ const reloadDebounce = 200 * time.Millisecond
 // still published, for its hot settings, with a warning naming the
 // settings that will only take effect on restart. The outcome of the last
 // reload is kept on the store (Store.ReloadStatus).
-func Watch(ctx context.Context, path string, store *Store, log *slog.Logger) error {
+//
+// prepare, when not nil, is the pre-publish hook of the planes that apply a
+// reload themselves rather than reading the store (app passes the edge's,
+// for edge.carriers and edge.carrier_sources, issue #424). It is called with
+// a config that parsed and validated, before anything is published, and
+// must change nothing: an error fails the reload like a bad file, so the
+// previous snapshot stays published and the failure is recorded. On success
+// the config is published and then apply, when not nil, is called from this
+// goroutine, one reload at a time. A panic in either is contained like one
+// in the parser (noPanic): in prepare it fails the reload; in apply, which
+// runs after the config is published, the reload is recorded as published
+// and then as failed, because the plane may hold only part of the change
+// until a restart.
+func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, prepare func(next *Config) (apply func(), err error)) error {
 	boot := store.Current()
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -82,6 +95,13 @@ func Watch(ctx context.Context, path string, store *Store, log *slog.Logger) err
 			log.Error("config watcher error", "err", err)
 		case <-fire:
 			cfg, err := loadNoPanic(abs)
+			var apply func()
+			if err == nil && prepare != nil {
+				err = noPanic("the config reload hook", func() (err error) {
+					apply, err = prepare(cfg)
+					return err
+				})
+			}
 			if err != nil {
 				log.Error("config reload failed, keeping previous config", "err", err)
 				store.reloadFailed(time.Now(), err)
@@ -93,7 +113,16 @@ func Watch(ctx context.Context, path string, store *Store, log *slog.Logger) err
 					"settings", changed)
 			}
 			store.Replace(cfg)
+			if apply != nil {
+				err = noPanic("applying the reload", func() error { apply(); return nil })
+			}
 			store.reloadOK(time.Now(), changed)
+			if err != nil {
+				// Published, so recorded as such, and failed on top.
+				log.Error("config reload published but not fully applied; restart to apply it", "err", err)
+				store.reloadFailed(time.Now(), err)
+				continue
+			}
 			log.Info("config reloaded", "path", abs)
 		}
 	}
@@ -160,10 +189,21 @@ func (t *linkTracker) affects(name string) bool {
 // the whole process on an operator's save, so a missed case still leaves the
 // previous snapshot in place and is logged as a failed reload.
 func loadNoPanic(path string) (cfg *Config, err error) {
+	err = noPanic("config parser", func() (err error) {
+		cfg, err = Load(path)
+		return err
+	})
+	return cfg, err
+}
+
+// noPanic runs f behind the same last-resort recover, so a panic in the
+// parser or a reload hook costs one reload, never the watcher or the
+// process.
+func noPanic(what string, f func() error) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			cfg, err = nil, fmt.Errorf("config parser panicked (this is a bug): %v", r)
+			err = fmt.Errorf("%s panicked (this is a bug): %v", what, r)
 		}
 	}()
-	return Load(path)
+	return f()
 }

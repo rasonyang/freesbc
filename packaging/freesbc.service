@@ -12,8 +12,9 @@ ExecStart=/usr/local/bin/freesbc run -c /etc/freesbc/freesbc.yaml
 # Optional file of KEY=value lines for ${VAR} values in the config, such as
 # the admin.password_hash. Keep it root:freesbc, mode 0640.
 EnvironmentFile=-/etc/freesbc/freesbc.env
-# No ExecReload: there is no SIGHUP handler. The shield.* keys reload by
-# themselves when the file changes; every other key needs a restart.
+# No ExecReload: there is no SIGHUP handler. The shield.*, edge.carriers and
+# edge.carrier_sources keys reload by themselves when the file changes; every
+# other key needs a restart.
 # SIGTERM (the default stop signal) starts a graceful shutdown.
 Restart=on-failure
 # A bad config or a bind error (such as an address not yet assigned at boot)

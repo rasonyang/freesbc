@@ -120,12 +120,13 @@ const (
 //   - anything else: srcDrop.
 //
 // The check keys on the transport source only, never on From or any
-// identity header, so it cannot be talked past by a spoofed header.
-func (s *Server) admitPublicInvite(req *sip.Request, src netip.AddrPort) (inviteSource, string) {
+// identity header, so it cannot be talked past by a spoofed header. snap is
+// the carrier snapshot the request took.
+func (s *Server) admitPublicInvite(snap *carrierSnapshot, req *sip.Request, src netip.AddrPort) (inviteSource, string) {
 	if s.loc.HasSource(sip.NetworkToLower(req.Transport()), src) {
 		return srcClient, ""
 	}
-	if name, ok := s.carriers.snapshot().carrierFor(src, sip.NetworkToLower(req.Transport())); ok {
+	if name, ok := snap.carrierFor(src, sip.NetworkToLower(req.Transport())); ok {
 		return srcCarrier, name
 	}
 	return srcDrop, ""
@@ -179,7 +180,7 @@ func (s *Server) admitPublicOutOfDialog(req *sip.Request, src netip.AddrPort, re
 // Anyone else is counted under dropDialogless and the handler answers 481,
 // the same answer a REFER, MESSAGE or NOTIFY naming no dialog gets.
 func (s *Server) admitDialogless(req *sip.Request, src netip.AddrPort) bool {
-	if kind, _ := s.admitPublicInvite(req, src); kind != srcDrop {
+	if kind, _ := s.admitPublicInvite(s.carriers.snapshot(), req, src); kind != srcDrop {
 		return true
 	}
 	// dropSilently counts, logs and strikes the source (admission_ban,
@@ -200,7 +201,7 @@ func (s *Server) admitPublicLocal(req *sip.Request, src netip.AddrPort, reason d
 			return true
 		}
 	}
-	if kind, _ := s.admitPublicInvite(req, src); kind != srcDrop {
+	if kind, _ := s.admitPublicInvite(s.carriers.snapshot(), req, src); kind != srcDrop {
 		return true
 	}
 	s.dropSilently(reason, req, src)

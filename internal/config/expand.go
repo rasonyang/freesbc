@@ -122,6 +122,11 @@ func (r envRedaction) apply(msg string) string {
 	return replaceLongestFirst(msg, r.values, func(name string) string { return "${" + name + "}" })
 }
 
+// RedactEnv rewrites msg, text built outside this package from c's values
+// (an error naming a file c points at), so it echoes no value ${VAR}
+// expansion put into c (envRedaction.apply).
+func (c *Config) RedactEnv(msg string) string { return c.envRedact.apply(msg) }
+
 func replaceLongestFirst(msg string, m map[string]string, repl func(string) string) string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

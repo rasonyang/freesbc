@@ -444,7 +444,7 @@ func (s *Server) onSubscribe(req *sip.Request, tx sip.ServerTransaction, in inbo
 // subscribeToClient handles a SUBSCRIBE from the switch that names a
 // client by its fsbc= token and delivers it there.
 func (s *Server) subscribeToClient(req *sip.Request, tx sip.ServerTransaction) {
-	switch kind, _ := s.classifySwitchRequest(req); kind {
+	switch kind, _ := s.classifySwitchRequest(s.carriers.snapshot(), req); kind {
 	case targetClient:
 	case targetCarrier:
 		s.respond(req, tx, methodNotAllowed(req))

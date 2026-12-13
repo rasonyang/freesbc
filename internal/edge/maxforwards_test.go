@@ -36,7 +36,7 @@ func maxForwardsOf(req *sip.Request) int {
 func TestPrepareForwardMaxForwards(t *testing.T) {
 	h := startHarness(t, false)
 	phone := newUDPClient(t)
-	from := h.srv.topo.public["udp"]
+	from := h.srv.topo.publicSides()["udp"]
 	to := h.srv.topo.private
 
 	build := func(n int) *sip.Request {

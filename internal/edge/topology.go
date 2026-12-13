@@ -14,10 +14,12 @@ package edge
 
 import (
 	"hash/fnv"
+	"maps"
 	"net"
 	"net/netip"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/emiago/sipgo/sip"
 
@@ -169,14 +171,18 @@ func (e endpoint) carrierAddr() netip.AddrPort {
 	return netip.AddrPortFrom(e.addr.Addr(), e.carrierPort)
 }
 
-// topology is the resolved network model the proxy runs with: an
-// IMMUTABLE snapshot, built once at startup from the config and never
-// written again. Listener addresses cannot be changed under a running
-// socket, so nothing is re-read per request, and nothing needs a lock —
-// it is fully constructed in New, before any goroutine that can read it exists.
+// topology is the resolved network model the proxy runs with, built once at
+// startup from the config. Listener addresses cannot be changed under a
+// running socket, so nothing is re-read per request, and nothing needs a
+// lock: it is fully constructed in New, before any goroutine that can read
+// it exists. The one thing that changes is the public side set, which only
+// grows (addCarrierSides).
 type topology struct {
-	// public holds one side per enabled public transport.
-	public map[string]side
+	// public holds one side per enabled public transport, plus the
+	// synthetic side of each tcp or tls carrier transport with no listener
+	// (addCarrierSides). The map behind the pointer is never written once
+	// stored: a side is added by storing a copy (publicSides reads it).
+	public atomic.Pointer[map[string]side]
 	// private is the single FreeSWITCH-facing side.
 	private side
 
@@ -254,7 +260,6 @@ func buildTopology(cfg *config.Config, priv netip.AddrPort) *topology {
 	sort.Strings(upstreamNames)
 
 	t := &topology{
-		public:        map[string]side{},
 		upstreams:     upstreams,
 		upstreamNames: upstreamNames,
 		private: side{
@@ -269,6 +274,7 @@ func buildTopology(cfg *config.Config, priv netip.AddrPort) *topology {
 		publicHost:     cfg.PublicIP().String(),
 	}
 	pubIP, bind := cfg.PublicIP(), cfg.PublicBind()
+	public := map[string]side{}
 	for _, tr := range config.Transports {
 		port := cfg.Edge.Listen.Port(tr)
 		if port == 0 {
@@ -283,24 +289,43 @@ func buildTopology(cfg *config.Config, priv netip.AddrPort) *topology {
 		if tr == "udp" {
 			s.laddr = sipAddr(bind, port)
 		}
-		t.public[tr] = s.withNames()
+		public[tr] = s.withNames()
 	}
-	// A tcp or tls carrier is dialed by FreeSBC, so it needs no listener. It
-	// still needs a side to name in Via, Record-Route and Contact; one
-	// without a listener advertises the transport's default port
-	// (edge.advertise cannot apply: it is valid only beside a listener).
-	for _, c := range cfg.CarrierList() {
-		if _, ok := t.public[c.Transport]; ok || c.Transport == config.CarrierUDP {
+	t.public.Store(&public)
+	t.addCarrierSides(cfg.CarrierList())
+	return t
+}
+
+// addCarrierSides adds a side for each tcp or tls carrier transport that has
+// none. Such a carrier is dialed by FreeSBC, so it needs no listener, but it
+// still needs a side to name in Via, Record-Route and Contact; one without a
+// listener advertises the transport's default port (edge.advertise cannot
+// apply: it is valid only beside a listener) and is marked outbound.
+// buildTopology adds the startup carriers' sides; a reload that brings the
+// first carrier of a transport adds its side before the carrier is published
+// (Server.PrepareReload). Those are its only callers, New and then the config
+// watcher one reload at a time, so it is the only writer. A side is never
+// removed while the process runs: a live dialog of a carrier a reload
+// removed resolves its side through it.
+func (t *topology) addCarrierSides(carriers []config.Carrier) {
+	next := maps.Clone(t.publicSides())
+	for _, c := range carriers {
+		if _, ok := next[c.Transport]; ok || c.Transport == config.CarrierUDP {
 			continue
 		}
 		port := 5060
 		if c.Transport == config.CarrierTLS {
 			port = config.DefaultCarrierTLSPort
 		}
-		t.public[c.Transport] = side{plane: planePublic, transport: c.Transport, advIP: pubIP, advPort: port, outbound: true}.withNames()
+		// publicMediaIP is public.ip, what every public side advertises.
+		next[c.Transport] = side{plane: planePublic, transport: c.Transport, advIP: t.publicMediaIP, advPort: port, outbound: true}.withNames()
 	}
-	return t
+	t.public.Store(&next)
 }
+
+// publicSides is the current public side set, by transport. It must not be
+// written.
+func (t *topology) publicSides() map[string]side { return *t.public.Load() }
 
 // sipAddr is the sipgo local-address pin for a bound UDP socket. Every bind
 // is a specific address (no wildcards), so the configured address is the
@@ -314,7 +339,7 @@ func sipAddr(ip netip.Addr, port int) sip.Addr {
 // UDP side when the exact transport is not configured.
 func (t *topology) publicSide(transport string) (side, bool) {
 	transport = strings.ToLower(transport)
-	if s, ok := t.public[transport]; ok {
+	if s, ok := t.publicSides()[transport]; ok {
 		return s, true
 	}
 	return side{}, false
@@ -370,7 +395,7 @@ func (t *topology) isSelf(u sip.Uri) bool {
 	if match(t.private) {
 		return true
 	}
-	for _, s := range t.public {
+	for _, s := range t.publicSides() {
 		if match(s) {
 			return true
 		}
@@ -400,7 +425,7 @@ func (t *topology) isSelfVia(v *sip.ViaHeader) bool {
 	if t.private.advIP == ip && t.private.advPort == port {
 		return true
 	}
-	for _, s := range t.public {
+	for _, s := range t.publicSides() {
 		if s.advIP == ip && s.advPort == port {
 			return true
 		}

@@ -2,6 +2,7 @@ package edge
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -44,6 +45,12 @@ import (
 // A background goroutine (Run) refreshes entries as they expire and
 // publishes an immutable snapshot through an atomic pointer, so the shield
 // and the admission check read it without locking.
+//
+// What edge.carriers and edge.carrier_sources say is a carrierView, built in
+// New and again by every reload that changes them (Server.PrepareReload,
+// issue #424). Each snapshot carries the view it was built from, so one
+// atomic load gives a request what the config says and what it resolved to,
+// always in step.
 
 const (
 	// carrierDNSTTL is how long a resolved carrier is cached.
@@ -58,18 +65,58 @@ const (
 	carrierUnknown = "unknown"
 )
 
-// carrierSnapshot is one immutable published view of the directory.
+// carrierView is the edge's compiled reading of edge.carriers and
+// edge.carrier_sources: built by newCarrierView from the startup snapshot in
+// New and from a candidate config on reload, and never written after.
+type carrierView struct {
+	// carriers are the edge.carriers entries sorted by name, each with its
+	// transport filled in; byName holds the same entries by name.
+	carriers []config.Carrier
+	byName   map[string]config.Carrier
+	// uris maps the carrierKey of each entry, the "host:port" a switch
+	// Request-URI names it by, to its name (classifySwitchRequest).
+	uris map[string]string
+	// extra is edge.carrier_sources alone: prefixes that match on any
+	// public transport. A carrier's own addresses match by IP for the shield
+	// but are admitted only on its transport (carrierFor).
+	extra []netip.Prefix
+	// tls is the client config of each tls carrier, by name
+	// (carrierTLSConfig).
+	tls map[string]*tls.Config
+}
+
+// newCarrierView compiles a carrier list and edge.carrier_sources into a
+// view. It loads every tls carrier's ca_file, client_cert and client_key, so
+// a missing or malformed file is an error naming the carrier: a failed start
+// in New, a failed reload in PrepareReload.
+func newCarrierView(carriers []config.Carrier, sources []netip.Prefix) (*carrierView, error) {
+	v := &carrierView{byName: map[string]config.Carrier{}, uris: map[string]string{},
+		extra: sources, tls: map[string]*tls.Config{}}
+	for _, c := range carriers {
+		if c.Transport == "" {
+			c.Transport = config.CarrierUDP
+		}
+		if c.Transport == config.CarrierTLS {
+			conf, err := carrierTLSConfig(c)
+			if err != nil {
+				return nil, fmt.Errorf("edge.carriers.%s: %w", c.Name, err)
+			}
+			v.tls[c.Name] = conf
+		}
+		v.carriers = append(v.carriers, c)
+		v.byName[c.Name] = c
+		v.uris[carrierKey(c.Host, c.Port)] = c.Name
+	}
+	sort.Slice(v.carriers, func(i, j int) bool { return v.carriers[i].Name < v.carriers[j].Name })
+	return v, nil
+}
+
+// carrierSnapshot is one immutable published view of the directory: the
+// carrierView it resolves and what it resolved to.
 type carrierSnapshot struct {
-	names []string                    // edge.carriers names, sorted
+	*carrierView
 	addrs map[string][]netip.AddrPort // name → resolved destinations, in preference order
 	nets  []netip.Prefix              // carrier source prefixes, sorted and deduplicated
-	// extra is edge.carrier_sources alone: prefixes that match on any
-	// public transport. nets also holds the carriers' own addresses, which
-	// match by IP for the shield but are admitted only on their carrier's
-	// transport (carrierFor).
-	extra []netip.Prefix
-	// transports is each carrier's transport by name.
-	transports map[string]string
 }
 
 // isSource reports whether ip is inside a carrier-source prefix.
@@ -90,11 +137,11 @@ func (c *carrierSnapshot) isSource(ip netip.Addr) bool {
 func (c *carrierSnapshot) isAddress(src netip.AddrPort, network string) bool {
 	src = netip.AddrPortFrom(src.Addr().Unmap().WithZone(""), src.Port())
 	network = strings.ToLower(network)
-	for _, n := range c.names {
-		if c.transports[n] != network {
+	for _, k := range c.carriers {
+		if k.Transport != network {
 			continue
 		}
-		for _, a := range c.addrs[n] {
+		for _, a := range c.addrs[k.Name] {
 			if a == src {
 				return true
 			}
@@ -115,16 +162,16 @@ func (c *carrierSnapshot) carrierFor(src netip.AddrPort, network string) (name s
 	ip := src.Addr().Unmap().WithZone("")
 	src = netip.AddrPortFrom(ip, src.Port())
 	byIP := ""
-	for _, n := range c.names {
-		if c.transports[n] != network {
+	for _, k := range c.carriers {
+		if k.Transport != network {
 			continue
 		}
-		for _, a := range c.addrs[n] {
+		for _, a := range c.addrs[k.Name] {
 			if a == src {
-				return n, true
+				return k.Name, true
 			}
 			if byIP == "" && a.Addr() == ip {
-				byIP = n
+				byIP = k.Name
 			}
 		}
 	}
@@ -175,10 +222,7 @@ const (
 
 // carrierDirectory resolves edge.carriers and publishes the result.
 type carrierDirectory struct {
-	log      *slog.Logger
-	carriers []config.Carrier // sorted by name
-	static   []netip.Prefix   // carrier_sources plus literal-IP carriers
-	extra    []netip.Prefix   // carrier_sources alone
+	log *slog.Logger
 	// policy is the clamp every resolved address passes (carrierclamp.go).
 	policy carrierAddrPolicy
 
@@ -187,23 +231,25 @@ type carrierDirectory struct {
 	lookupIP  func(ctx context.Context, host string) ([]netip.Addr, error)
 	now       func() time.Time
 
-	mu      sync.Mutex // serialises refresh; guards entries and rnd
+	// mu serialises a refresh's outcomes with swap; it guards entries and
+	// rnd, and every store to snap is made under it.
+	mu      sync.Mutex
 	entries map[string]*carrierEntry
 	rnd     *rand.Rand
 
 	snap atomic.Pointer[carrierSnapshot]
+	// kick asks Run to refresh now: a swap brought DNS-name carriers that
+	// have no cache entry.
+	kick chan struct{}
 }
 
-// newCarrierDirectory builds the directory from the startup snapshot. priv
-// is the effective private SIP socket's address, one of FreeSBC's own
-// addresses the clamp refuses.
-func newCarrierDirectory(cfg *config.Config, priv netip.Addr, log *slog.Logger) *carrierDirectory {
+// newCarrierDirectory builds the directory over view. cfg is the startup
+// snapshot and priv the effective private SIP socket's address, which the
+// clamp refuses with FreeSBC's other own addresses.
+func newCarrierDirectory(cfg *config.Config, view *carrierView, priv netip.Addr, log *slog.Logger) *carrierDirectory {
 	d := &carrierDirectory{
-		log:      log,
-		carriers: cfg.CarrierList(),
-		static:   cfg.CarrierNets(),
-		extra:    cfg.CarrierSourceNets(),
-		policy:   newCarrierAddrPolicy(cfg, priv),
+		log:    log,
+		policy: newCarrierAddrPolicy(cfg, priv),
 		lookupSRV: func(ctx context.Context, service, proto, name string) (string, []*net.SRV, error) {
 			return net.DefaultResolver.LookupSRV(ctx, service, proto, name)
 		},
@@ -213,19 +259,43 @@ func newCarrierDirectory(cfg *config.Config, priv netip.Addr, log *slog.Logger) 
 		now:     time.Now,
 		entries: map[string]*carrierEntry{},
 		rnd:     rand.New(rand.NewSource(time.Now().UnixNano())),
+		kick:    make(chan struct{}, 1),
 	}
-	d.publish()
+	d.publish(view)
 	return d
 }
 
 // snapshot is the current published view.
 func (d *carrierDirectory) snapshot() *carrierSnapshot { return d.snap.Load() }
 
-// publish builds and stores a snapshot from the literal carriers, the
-// static prefixes and the cached resolutions. The caller holds mu, or is
-// the constructor.
-func (d *carrierDirectory) publish() {
-	snap := &carrierSnapshot{addrs: map[string][]netip.AddrPort{}, transports: map[string]string{}, extra: d.extra}
+// swap makes view the directory's input: a published reload of
+// edge.carriers or edge.carrier_sources. The cache of a DNS-name carrier
+// whose whole entry is unchanged is kept; that of one that changed or left
+// is dropped, so its old addresses stop being a destination and a carrier
+// source at once, and a lookup for it still in flight is discarded when it
+// returns (apply). Run then resolves the carriers left without an entry at
+// once, not at its next tick.
+func (d *carrierDirectory) swap(view *carrierView) {
+	d.mu.Lock()
+	old := d.snapshot()
+	for name := range d.entries {
+		if c, ok := view.byName[name]; !ok || c != old.byName[name] {
+			delete(d.entries, name)
+		}
+	}
+	d.publish(view)
+	d.mu.Unlock()
+	select {
+	case d.kick <- struct{}{}:
+	default:
+	}
+}
+
+// publish builds and stores a snapshot of view from its literal carriers,
+// edge.carrier_sources and the cached resolutions. The caller holds mu, or
+// is the constructor.
+func (d *carrierDirectory) publish(view *carrierView) {
+	snap := &carrierSnapshot{carrierView: view, addrs: map[string][]netip.AddrPort{}}
 	seen := map[netip.Prefix]bool{}
 	add := func(p netip.Prefix) {
 		if !seen[p] {
@@ -233,15 +303,10 @@ func (d *carrierDirectory) publish() {
 			snap.nets = append(snap.nets, p)
 		}
 	}
-	for _, p := range d.static {
+	for _, p := range view.extra {
 		add(p)
 	}
-	for _, c := range d.carriers {
-		snap.names = append(snap.names, c.Name)
-		snap.transports[c.Name] = config.CarrierUDP
-		if c.Transport != "" {
-			snap.transports[c.Name] = c.Transport
-		}
+	for _, c := range view.carriers {
 		if c.Literal() {
 			add(netip.PrefixFrom(c.Addr, c.Addr.BitLen()))
 			snap.addrs[c.Name] = []netip.AddrPort{netip.AddrPortFrom(c.Addr, uint16(c.DialPort()))}
@@ -254,7 +319,6 @@ func (d *carrierDirectory) publish() {
 			}
 		}
 	}
-	sort.Strings(snap.names)
 	sort.Slice(snap.nets, func(i, j int) bool {
 		if c := snap.nets[i].Addr().Compare(snap.nets[j].Addr()); c != 0 {
 			return c < 0
@@ -270,9 +334,11 @@ func (d *carrierDirectory) publish() {
 // mu is held only to read and to apply an outcome, never across a lookup, so
 // the operator views (snapshotInfo, and the health conditions built on it)
 // never wait on a slow resolver. refresh itself is called from one goroutine.
+// It resolves the carriers of the view current when it starts; a swap while
+// it runs is honoured by apply and by publishing the view current then.
 func (d *carrierDirectory) refresh(ctx context.Context) {
 	changed := false
-	for _, c := range d.carriers {
+	for _, c := range d.snapshot().carriers {
 		if c.Literal() {
 			continue
 		}
@@ -291,17 +357,22 @@ func (d *carrierDirectory) refresh(ctx context.Context) {
 	}
 	if changed {
 		d.mu.Lock()
-		d.publish()
+		d.publish(d.snapshot().carrierView)
 		d.mu.Unlock()
 	}
 }
 
 // apply records one lookup outcome and reports whether the resolved set
 // changed state (a success). refused is what the clamp took out of the
-// answer; addrs is what is left. It takes mu.
+// answer; addrs is what is left. An outcome for a carrier that a swap removed
+// or changed while the lookup ran is dropped: it answers for an entry the
+// config no longer has. It takes mu.
 func (d *carrierDirectory) apply(c config.Carrier, now time.Time, addrs []netip.AddrPort, refused []refusedAddr, mode string, err error) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if cur, ok := d.snapshot().byName[c.Name]; !ok || cur != c {
+		return false
+	}
 	e := d.entries[c.Name]
 	if e == nil {
 		e = &carrierEntry{}
@@ -360,7 +431,8 @@ func (d *carrierDirectory) logRefused(c config.Carrier, e *carrierEntry, addrs [
 }
 
 // Run refreshes the directory until ctx ends: once at once, then whenever
-// an entry's cache window has passed (checked at half the negative TTL).
+// an entry's cache window has passed (checked at half the negative TTL) and
+// whenever a swap asks (kick).
 func (d *carrierDirectory) Run(ctx context.Context) {
 	d.refresh(ctx)
 	t := time.NewTicker(carrierDNSNegTTL / 2)
@@ -370,6 +442,8 @@ func (d *carrierDirectory) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			d.refresh(ctx)
+		case <-d.kick:
 			d.refresh(ctx)
 		}
 	}
@@ -572,16 +646,14 @@ type CarrierAddress struct {
 func (d *carrierDirectory) snapshotInfo() []CarrierInfo {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	out := make([]CarrierInfo, 0, len(d.carriers))
-	for _, c := range d.carriers {
+	carriers := d.snapshot().carriers
+	out := make([]CarrierInfo, 0, len(carriers))
+	for _, c := range carriers {
 		host := c.Host
 		if c.ExplicitPort {
 			host = net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 		}
 		info := CarrierInfo{Name: c.Name, Host: host, Transport: c.Transport, Addresses: []CarrierAddress{}}
-		if info.Transport == "" {
-			info.Transport = config.CarrierUDP
-		}
 		var addrs []netip.AddrPort
 		if c.Literal() {
 			info.Mode = carrierModeLiteral
