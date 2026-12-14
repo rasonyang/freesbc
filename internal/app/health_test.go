@@ -85,6 +85,26 @@ func TestHealthSwitchCooldown(t *testing.T) {
 	if got := h.derive(one); len(got) != 0 {
 		t.Errorf("single node recovered = %v", ids(got))
 	}
+
+	// A retiring node (issue #425) that cools is reported, marked, and is
+	// not counted among the nodes new requests use: the live node alone
+	// cooling is every node, and the retiring one stays degraded.
+	retiring := nodeInfo("10.0.0.9:5060", true)
+	retiring.Retiring = true
+	pool := healthInputs{Switch: []edge.SwitchNodeInfo{nodeInfo("10.0.0.1:5060", false), retiring}}
+	got = h.derive(pool)
+	if c, ok := find(t, got, "switch_cooldown:10.0.0.9:5060"); !ok || len(got) != 1 || c.Severity != admin.HealthDegraded ||
+		!strings.Contains(c.Message, "retiring switch node 10.0.0.9:5060") {
+		t.Fatalf("retiring node cooling = %+v, want one degraded condition naming it retiring", got)
+	}
+	pool.Switch[0] = nodeInfo("10.0.0.1:5060", true)
+	got = h.derive(pool)
+	if c, ok := find(t, got, "switch_cooldown:10.0.0.1:5060"); !ok || len(got) != 2 || c.Severity != admin.HealthCritical {
+		t.Errorf("the one live node cooling beside a retiring one = %+v, want it critical", got)
+	}
+	if c, ok := find(t, got, "switch_cooldown:10.0.0.9:5060"); !ok || c.Severity != admin.HealthDegraded {
+		t.Errorf("retiring node = %+v, want degraded", c)
+	}
 }
 
 func TestHealthCarrierDNS(t *testing.T) {
@@ -138,10 +158,10 @@ func TestHealthConfigReloadFailed(t *testing.T) {
 // once none is pending.
 func TestHealthConfigRestartRequired(t *testing.T) {
 	h, _ := newTestHealth()
-	got := h.derive(healthInputs{Reload: config.ReloadStatus{RestartRequired: []string{"edge.switch", "rtp"}}})
+	got := h.derive(healthInputs{Reload: config.ReloadStatus{RestartRequired: []string{"edge.listen", "rtp"}}})
 	c, ok := find(t, got, "config_restart_required")
 	if !ok || len(got) != 1 || c.Severity != admin.HealthDegraded ||
-		!strings.Contains(c.Detail, "edge.switch") || !strings.Contains(c.Detail, "rtp") {
+		!strings.Contains(c.Detail, "edge.listen") || !strings.Contains(c.Detail, "rtp") {
 		t.Fatalf("pending keys = %+v", got)
 	}
 	if got := h.derive(healthInputs{Reload: config.ReloadStatus{RestartRequired: []string{}}}); len(got) != 0 {

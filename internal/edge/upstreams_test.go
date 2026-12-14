@@ -21,18 +21,18 @@ import (
 )
 
 // userForNode returns a user whose hash names the pool node at idx
-// (upstreamNames is sorted, so idx 0 is the alphabetically first node).
+// (names is sorted, so idx 0 is the alphabetically first node).
 // skip names users to avoid, which is how a test gets two DISTINCT users
 // that share a node.
 //
 // The search is a scan, not a magic constant: it stays correct if the hash
 // or the pool ever changes, and the bound is generous — with two or three
 // nodes a hit arrives within a couple of tries.
-func userForNode(t *testing.T, topo *topology, idx int, skip ...string) string {
+func userForNode(t *testing.T, topo *switchPool, idx int, skip ...string) string {
 	t.Helper()
 	for i := 0; i < 10000; i++ {
 		u := fmt.Sprintf("user%d", i)
-		if int(hashUpstreamUser(u)%uint64(len(topo.upstreamNames))) != idx {
+		if int(hashUpstreamUser(u)%uint64(len(topo.names))) != idx {
 			continue
 		}
 		skipThis := false
@@ -46,20 +46,20 @@ func userForNode(t *testing.T, topo *topology, idx int, skip ...string) string {
 			return u
 		}
 	}
-	t.Fatalf("no user hashing to node index %d of %v", idx, topo.upstreamNames)
+	t.Fatalf("no user hashing to node index %d of %v", idx, topo.names)
 	return ""
 }
 
 // nodeIndex is the position of a node in the sorted pool, which is the
 // index userForNode's hash test uses.
-func nodeIndex(t *testing.T, topo *topology, name string) int {
+func nodeIndex(t *testing.T, topo *switchPool, name string) int {
 	t.Helper()
-	for i, n := range topo.upstreamNames {
+	for i, n := range topo.names {
 		if n == name {
 			return i
 		}
 	}
-	t.Fatalf("node %q is not in the pool %v", name, topo.upstreamNames)
+	t.Fatalf("node %q is not in the pool %v", name, topo.names)
 	return -1
 }
 
@@ -118,7 +118,7 @@ func TestUpstreamHashPlacement(t *testing.T) {
 	addrB := fmt.Sprintf("127.0.0.1:%d", freePort(t))
 	h, switches := startHarnessSwitches(t, []string{addrA, addrB})
 	fsA, fsB := switches[addrA], switches[addrB]
-	topo := h.srv.topo
+	topo := h.srv.switches()
 
 	user := userForNode(t, topo, nodeIndex(t, topo, addrA))
 	phone := newUDPClient(t)
@@ -199,7 +199,7 @@ func TestUpstreamDialogStickiness(t *testing.T) {
 	addrB := fmt.Sprintf("127.0.0.1:%d", freePort(t))
 	h, switches := startHarnessSwitches(t, []string{addrA, addrB})
 	fsA, fsB := switches[addrA], switches[addrB]
-	topo := h.srv.topo
+	topo := h.srv.switches()
 
 	user := userForNode(t, topo, nodeIndex(t, topo, addrA))
 	phone := newUDPClient(t)
@@ -338,10 +338,10 @@ func TestUpstreamRegisterCooldownFailsOver(t *testing.T) {
 	const addrA = "10.255.255.1:5060" // dead: the send fails at once
 	h, switches := startHarnessSwitches(t, []string{addrA, addrB})
 	fsB := switches[addrB]
-	topo := h.srv.topo
+	topo := h.srv.switches()
 	// Sorted pool: fs-a is index 0, the dead node.
-	if topo.upstreamNames[0] != addrA {
-		t.Fatalf("pool %v: fs-a must sort first for this test", topo.upstreamNames)
+	if topo.names[0] != addrA {
+		t.Fatalf("pool %v: fs-a must sort first for this test", topo.names)
 	}
 	dead := userForNode(t, topo, 0)
 	other := userForNode(t, topo, 0, dead)
@@ -363,7 +363,7 @@ func TestUpstreamRegisterCooldownFailsOver(t *testing.T) {
 	// The next user hashing to fs-a never even dials it: the cooled node is
 	// out of the hash pool, so it sorts last, and a two-node pool hashes
 	// entirely on the live node.
-	order := h.srv.upstreamOrder(other)
+	order := h.srv.upstreamOrder(topo, other)
 	if len(order) != 2 || order[0] != addrB || order[1] != addrA {
 		t.Fatalf("dial order for %s = %v, want [fs-b fs-a] while fs-a cools", other, order)
 	}
@@ -387,9 +387,9 @@ func TestUpstreamInviteFailsOverToLiveNode(t *testing.T) {
 	const addrA = "10.255.255.1:5060" // dead: the send fails at once
 	h, switches := startHarnessSwitches(t, []string{addrA, addrB})
 	fsB := switches[addrB]
-	topo := h.srv.topo
-	if topo.upstreamNames[0] != addrA {
-		t.Fatalf("pool %v: fs-a must sort first for this test", topo.upstreamNames)
+	topo := h.srv.switches()
+	if topo.names[0] != addrA {
+		t.Fatalf("pool %v: fs-a must sort first for this test", topo.names)
 	}
 	user := userForNode(t, topo, 0)
 

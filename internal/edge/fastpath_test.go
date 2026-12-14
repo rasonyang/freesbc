@@ -135,13 +135,13 @@ func TestParseIPHostMatchesParseAddr(t *testing.T) {
 }
 
 func TestIsSwitchHostForms(t *testing.T) {
-	s := &Server{topo: buildTestTopology(t, `
+	s := topoServer(t, `
 public: {ip: 203.0.113.7, bind: 172.31.5.10}
 private: {ip: "fd00::2"}
 edge:
   switch: ["[fd00::10]:5060", "10.77.0.10:5060"]
   listen: {udp: 16060}
-`)}
+`)
 	for host, want := range map[string]bool{
 		"[fd00::10]":        true,
 		"fd00::10":          true,
@@ -292,7 +292,8 @@ func TestHeadersNamedMatchesGetHeaders(t *testing.T) {
 func TestSignalingHelpersDoNotAllocate(t *testing.T) {
 	m := mustMarker(t)
 	req := parseReq(t, []byte(strings.Replace(arrOptions, "\r\nVia:", "\r\nUser-Agent: phone\r\nAllow: INVITE\r\nP-Charge-Info: x\r\nVia:", 1)))
-	s := &Server{topo: testTopology(t), metrics: NewMetrics()}
+	s := topoServer(t, topoYAML)
+	s.metrics = NewMetrics()
 	s.metrics.ResponseOut(200)
 	for name, fn := range map[string]func(){
 		"take, no internal header": func() { m.take(req) },

@@ -57,9 +57,20 @@ func startHarnessShared(t *testing.T, carrierSources string, extra ...string) *h
 	t.Helper()
 	requireLoopbackAlias(t, sharedSwitchIP)
 	pubUDP := freePort(t)
-	up := freePort(t)
-	mediaBase := nextMediaBase(t)
-	yaml := harnessYAML(t, []string{fmt.Sprintf("%s:%d", sharedSwitchIP, up)}, pubUDP, 0, 0, mediaBase, carrierSources, extra...)
+	up := fmt.Sprintf("%s:%d", sharedSwitchIP, freePort(t))
+	h := newHarnessShared(t, []string{up}, pubUDP, carrierSources, extra...)
+	h.upstream = up
+	h.fs = startFakeSwitch(t, h.upstream)
+	h.run()
+	return h
+}
+
+// newHarnessShared builds, without starting it, a single-IP harness whose
+// private socket is the public udp listener on pubUDP, with the switch
+// nodes switches. The caller starts the fake switches and runs it.
+func newHarnessShared(t *testing.T, switches []string, pubUDP int, carrierSources string, extra ...string) *harness {
+	t.Helper()
+	yaml := harnessYAML(t, switches, pubUDP, 0, 0, nextMediaBase(t), carrierSources, extra...)
 	const old = "public: {ip: 127.0.0.1}"
 	if !strings.Contains(yaml, old) {
 		t.Fatal("harness yaml changed")
@@ -69,9 +80,6 @@ func startHarnessShared(t *testing.T, carrierSources string, extra ...string) *h
 	if !h.srv.shared {
 		t.Fatal("the private socket is the public listener but the server is not in shared mode")
 	}
-	h.upstream = fmt.Sprintf("%s:%d", sharedSwitchIP, up)
-	h.fs = startFakeSwitch(t, h.upstream)
-	h.run()
 	return h
 }
 

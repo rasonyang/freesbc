@@ -89,6 +89,20 @@ func (t *carrierRegTable) lookup(token string) (carrierBinding, bool) {
 	return b, true
 }
 
+// nodes is the set of switch node names the bindings live at now name: the
+// nodes the table refers to (sweepRetiring).
+func (t *carrierRegTable) nodes(now time.Time) map[string]struct{} {
+	out := map[string]struct{}{}
+	t.mu.Lock()
+	for _, b := range t.byToken {
+		if now.Before(b.expires) {
+			out[b.node] = struct{}{}
+		}
+	}
+	t.mu.Unlock()
+	return out
+}
+
 // prune drops expired bindings and reports how many.
 func (t *carrierRegTable) prune() int {
 	now := time.Now()
@@ -157,12 +171,13 @@ func (c *carrierSnapshot) carrierDest(name string) (string, bool) {
 }
 
 // switchNodeFor names the edge.switch node a request from the private
-// socket came from: the entry with the source's IP, preferring an equal
-// port, else the first (by name).
-func (s *Server) switchNodeFor(src netip.AddrPort) (string, bool) {
+// socket came from: the live node of p with the source's IP, preferring an
+// equal port, else the first (by name). A retiring node is never named, so
+// a node a reload removed makes no new carrier registration.
+func (p *switchPool) switchNodeFor(src netip.AddrPort) (string, bool) {
 	first := ""
-	for _, name := range s.topo.upstreamNames {
-		a := s.topo.upstreams[name].addr
+	for _, name := range p.names {
+		a := p.nodes[name].addr
 		if a.Addr().Unmap() != src.Addr().Unmap() {
 			continue
 		}
@@ -200,7 +215,7 @@ func (s *Server) registerToCarrier(req *sip.Request, tx sip.ServerTransaction, i
 		return
 	}
 	pub, ok := s.carrierSide(snap, carrier)
-	node, nodeOK := s.switchNodeFor(in.src)
+	node, nodeOK := s.switches().switchNodeFor(in.src)
 	if !ok || !nodeOK {
 		s.reject(req, tx, 503, "Service Unavailable")
 		return
@@ -279,17 +294,19 @@ func (s *Server) registerToCarrier(req *sip.Request, tx sip.ServerTransaction, i
 }
 
 // carrierRURI resolves the outbound-registration token in a carrier's
-// Request-URI. found is false for no token, or an unknown or expired one
-// (logged: the request then falls back to the hash pool, Request-URI
-// unchanged). A node that is no longer in the topology is treated the same.
-func (s *Server) carrierRURI(req *sip.Request, carrier string) (carrierBinding, bool) {
+// Request-URI against the switch pool p. found is false for no token, or an
+// unknown or expired one (logged: the request then falls back to the hash
+// pool, Request-URI unchanged). A node that is not in p is treated the
+// same; a retiring one is still found, so a registration made through a
+// node a reload removed keeps its calls on that node until it expires.
+func (s *Server) carrierRURI(p *switchPool, req *sip.Request, carrier string) (carrierBinding, bool) {
 	tok, ok := tokenOf(req.Recipient)
 	if !ok {
 		return carrierBinding{}, false
 	}
 	b, found := s.carrierRegs.lookup(tok)
 	if found {
-		if _, inPool := s.topo.upstreams[b.node]; inPool {
+		if _, inPool := p.node(b.node); inPool {
 			return b, true
 		}
 	}

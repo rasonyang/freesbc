@@ -2,6 +2,7 @@ package edge
 
 import (
 	"context"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -152,6 +153,20 @@ func (t *subTable) begin(callID, subTag, event, token string, subscriber plane, 
 	t.total++
 	t.metrics.SetSubscriptions(t.total)
 	return sub, subBeginOK
+}
+
+// privateIPs adds to into the IP of the private end of every live
+// subscription: the switch nodes the table refers to (sweepRetiring).
+func (t *subTable) privateIPs(into map[netip.Addr]struct{}) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, subs := range t.byCallID {
+		for _, sub := range subs {
+			if ap, err := netip.ParseAddrPort(sub.route.privateRemote); err == nil && !sub.ended {
+				into[ap.Addr().Unmap()] = struct{}{}
+			}
+		}
+	}
 }
 
 // confirm makes a pending record active once its 2xx is relayed: it learns
@@ -395,7 +410,7 @@ func (s *Server) onSubscribe(req *sip.Request, tx sip.ServerTransaction, in inbo
 		return
 	}
 	if in.private() {
-		s.subscribeToClient(req, tx)
+		s.subscribeToClient(req, tx, in.src)
 		return
 	}
 	b, verdict := s.admitPublicOutOfDialog(req, in.src, dropSubscribeNotAdmitted)
@@ -416,7 +431,7 @@ func (s *Server) onSubscribe(req *sip.Request, tx sip.ServerTransaction, in inbo
 		return
 	}
 	pub, ok := s.publicSideFor(req)
-	name, entry, found := s.selectUpstream(hashUserFor(req))
+	name, entry, found := s.selectUpstream(s.switches(), hashUserFor(req))
 	if !ok || !found {
 		s.reject(req, tx, 503, "Service Unavailable")
 		return
@@ -442,8 +457,13 @@ func (s *Server) onSubscribe(req *sip.Request, tx sip.ServerTransaction, in inbo
 }
 
 // subscribeToClient handles a SUBSCRIBE from the switch that names a
-// client by its fsbc= token and delivers it there.
-func (s *Server) subscribeToClient(req *sip.Request, tx sip.ServerTransaction) {
+// client by its fsbc= token and delivers it there. One from a node a reload
+// removed is refused 503 (fromRetiringNode).
+func (s *Server) subscribeToClient(req *sip.Request, tx sip.ServerTransaction, src netip.AddrPort) {
+	if s.fromRetiringNode(src) {
+		s.reject(req, tx, 503, "Service Unavailable")
+		return
+	}
 	switch kind, _ := s.classifySwitchRequest(s.carriers.snapshot(), req); kind {
 	case targetClient:
 	case targetCarrier:

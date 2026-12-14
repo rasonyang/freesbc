@@ -206,8 +206,8 @@ func TestRegisterBreakerPoolFailoverAndRecovery(t *testing.T) {
 	addrB := fmt.Sprintf("127.0.0.1:%d", freePort(t))
 	h, switches := startHarnessSwitches(t, []string{addrA, addrB})
 	fsA, fsB := switches[addrA], switches[addrB]
-	idxA := nodeIndex(t, h.srv.topo, addrA)
-	userA := userForNode(t, h.srv.topo, idxA)
+	idxA := nodeIndex(t, h.srv.switches(), addrA)
+	userA := userForNode(t, h.srv.switches(), idxA)
 
 	// Open A's breaker as a run of silent attempts would.
 	for i := 0; i < registerBreakerThreshold; i++ {

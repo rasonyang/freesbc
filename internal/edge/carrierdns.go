@@ -245,11 +245,12 @@ type carrierDirectory struct {
 
 // newCarrierDirectory builds the directory over view. cfg is the startup
 // snapshot and priv the effective private SIP socket's address, which the
-// clamp refuses with FreeSBC's other own addresses.
-func newCarrierDirectory(cfg *config.Config, view *carrierView, priv netip.Addr, log *slog.Logger) *carrierDirectory {
+// clamp refuses with FreeSBC's other own addresses; isSwitch is the clamp's
+// switch test (Server.isSwitchIP).
+func newCarrierDirectory(cfg *config.Config, view *carrierView, priv netip.Addr, isSwitch func(netip.Addr) bool, log *slog.Logger) *carrierDirectory {
 	d := &carrierDirectory{
 		log:    log,
-		policy: newCarrierAddrPolicy(cfg, priv),
+		policy: newCarrierAddrPolicy(cfg, priv, isSwitch),
 		lookupSRV: func(ctx context.Context, service, proto, name string) (string, []*net.SRV, error) {
 			return net.DefaultResolver.LookupSRV(ctx, service, proto, name)
 		},
@@ -289,6 +290,60 @@ func (d *carrierDirectory) swap(view *carrierView) {
 	case d.kick <- struct{}{}:
 	default:
 	}
+}
+
+// reclamp passes every cached DNS answer through the clamp again: a reload
+// changed the switch nodes (Server.swapSwitches), and an address that is now
+// a node's must stop being a carrier destination and source at once, not at
+// the entry's next lookup. A refused address is warned about as one refused
+// in an answer is, and then counts as refused for logRefused. An entry left
+// with no address is failing, as a lookup the clamp empties is, and is
+// looked up again after carrierDNSNegTTL.
+func (d *carrierDirectory) reclamp() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	view := d.snapshot().carrierView
+	now, changed := d.now(), false
+	for name, e := range d.entries {
+		c := view.byName[name]
+		keep, refused := d.clampAgain(c.Host, e.addrs)
+		if len(refused) == 0 {
+			continue
+		}
+		changed = true
+		if e.refused == nil {
+			e.refused = map[netip.Addr]bool{}
+		}
+		for _, r := range refused {
+			if !e.refused[r.addr] {
+				e.refused[r.addr] = true
+				d.log.Warn("carrier address refused after a reload: address not allowed for a DNS-name carrier",
+					"carrier", name, "host", r.host, "addr", r.addr.String(), "reason", r.reason)
+			}
+		}
+		e.addrs = keep
+		if len(keep) == 0 {
+			e.failing, e.lastErr = true, refusedError(c.Host, refused).Error()
+			e.expiry = now.Add(carrierDNSNegTTL)
+		}
+	}
+	if changed {
+		d.publish(view)
+	}
+}
+
+// clampAgain passes addresses that already passed the clamp through it
+// again, with the switch nodes current now, and returns what it keeps and
+// what it refuses. The caller holds mu, which serialises it with reclamp.
+func (d *carrierDirectory) clampAgain(host string, addrs []netip.AddrPort) (keep []netip.AddrPort, refused []refusedAddr) {
+	for _, a := range addrs {
+		if reason := d.policy.refuses(a.Addr()); reason != "" {
+			refused = append(refused, refusedAddr{host: host, addr: a.Addr(), reason: reason})
+			continue
+		}
+		keep = append(keep, a)
+	}
+	return keep, refused
 }
 
 // publish builds and stores a snapshot of view from its literal carriers,
@@ -364,7 +419,7 @@ func (d *carrierDirectory) refresh(ctx context.Context) {
 
 // apply records one lookup outcome and reports whether the resolved set
 // changed state (a success). refused is what the clamp took out of the
-// answer; addrs is what is left. An outcome for a carrier that a swap removed
+// answer; addrs is what is left, which is clamped again (clampAgain). An outcome for a carrier that a swap removed
 // or changed while the lookup ran is dropped: it answers for an entry the
 // config no longer has. It takes mu.
 func (d *carrierDirectory) apply(c config.Carrier, now time.Time, addrs []netip.AddrPort, refused []refusedAddr, mode string, err error) bool {
@@ -372,6 +427,16 @@ func (d *carrierDirectory) apply(c config.Carrier, now time.Time, addrs []netip.
 	defer d.mu.Unlock()
 	if cur, ok := d.snapshot().byName[c.Name]; !ok || cur != c {
 		return false
+	}
+	if err == nil {
+		// hostAddrs clamped the answer outside mu. A reload that made one of
+		// its addresses a switch node's meanwhile has run reclamp already,
+		// or runs it after this, so the address is refused either way.
+		var late []refusedAddr
+		addrs, late = d.clampAgain(c.Host, addrs)
+		if refused = append(refused, late...); len(addrs) == 0 {
+			err = refusedError(c.Host, refused)
+		}
 	}
 	e := d.entries[c.Name]
 	if e == nil {

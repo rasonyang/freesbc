@@ -30,6 +30,15 @@ func buildTestTopology(t *testing.T, yaml string) *topology {
 
 func testTopology(t *testing.T) *topology { return buildTestTopology(t, topoYAML) }
 
+// topoServer is a Server with nothing but the topology and the switch pool
+// of yaml, for the code that reads nothing else.
+func topoServer(t *testing.T, yaml string) *Server {
+	t.Helper()
+	s := &Server{topo: buildTestTopology(t, yaml)}
+	s.pool.Store(buildTestPool(t, yaml))
+	return s
+}
+
 func TestTopologySides(t *testing.T) {
 	topo := testTopology(t)
 	udp, ok := topo.publicSide("udp")
@@ -126,10 +135,21 @@ const (
 	nodeC = "10.77.0.12:5060"
 )
 
-func testMultiTopology(t *testing.T) *topology { return buildTestTopology(t, multiSwitchYAML) }
+// buildTestPool is the switch pool of yaml.
+func buildTestPool(t *testing.T, yaml string) *switchPool {
+	t.Helper()
+	cfg, err := config.Parse([]byte(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newSwitchPool(switchEndpoints(cfg), nil)
+}
+
+func testPool(t *testing.T) *switchPool      { return buildTestPool(t, topoYAML) }
+func testMultiPool(t *testing.T) *switchPool { return buildTestPool(t, multiSwitchYAML) }
 
 func TestTopologyFromUpstream(t *testing.T) {
-	topo := testTopology(t)
+	topo := testPool(t)
 	if !topo.fromUpstream(netip.MustParseAddr("10.77.0.10")) {
 		t.Error("upstream address not recognised")
 	}
@@ -144,7 +164,7 @@ func TestTopologyFromUpstream(t *testing.T) {
 
 	// The trust decision is a set over the WHOLE pool: any switch in it may
 	// source a request, and a node that is not in it is not trusted.
-	multi := testMultiTopology(t)
+	multi := testMultiPool(t)
 	for _, ip := range []string{"10.77.0.10", "10.77.0.11", "10.77.0.12", "::ffff:10.77.0.12"} {
 		if !multi.fromUpstream(netip.MustParseAddr(ip)) {
 			t.Errorf("pool address %s not recognised", ip)
@@ -158,11 +178,11 @@ func TestTopologyFromUpstream(t *testing.T) {
 // A single edge.switch entry is a one-node pool named by its "IP:port": the
 // hash degenerates trivially (one node is always index 0).
 func TestTopologySingleSwitch(t *testing.T) {
-	topo := testTopology(t)
-	if len(topo.upstreams) != 1 || len(topo.upstreamNames) != 1 || topo.upstreamNames[0] != nodeA {
-		t.Fatalf("upstreams = %+v names = %v, want exactly [%s]", topo.upstreams, topo.upstreamNames, nodeA)
+	topo := testPool(t)
+	if len(topo.nodes) != 1 || len(topo.names) != 1 || topo.names[0] != nodeA {
+		t.Fatalf("nodes = %+v names = %v, want exactly [%s]", topo.nodes, topo.names, nodeA)
 	}
-	entry := topo.upstreamEntryFor(nodeA)
+	entry := topo.nodes[nodeA]
 	if got := entry.addr.String(); got != nodeA {
 		t.Errorf("entry addr = %s", got)
 	}
@@ -181,13 +201,13 @@ func TestTopologySingleSwitch(t *testing.T) {
 // — the hash pool and the failover order must never depend on Go's map
 // iteration order.
 func TestTopologyMultiSwitch(t *testing.T) {
-	topo := testMultiTopology(t)
+	topo := testMultiPool(t)
 	want := []string{nodeA, nodeB, nodeC}
-	if !equalStrings(topo.upstreamNames, want) {
-		t.Fatalf("names = %v, want %v", topo.upstreamNames, want)
+	if !equalStrings(topo.names, want) {
+		t.Fatalf("names = %v, want %v", topo.names, want)
 	}
 	for _, name := range want {
-		if entry := topo.upstreamEntryFor(name); entry.host != name || entry.addr.String() != name {
+		if entry := topo.nodes[name]; entry.host != name || entry.addr.String() != name {
 			t.Errorf("node %s = %+v", name, entry)
 		}
 	}
@@ -196,15 +216,15 @@ func TestTopologyMultiSwitch(t *testing.T) {
 // Each node carries the port carrier traffic is delivered to: the node's
 // own switch port, or edge.switch_carrier_port when set.
 func TestTopologyCarrierPort(t *testing.T) {
-	topo := testMultiTopology(t)
-	for _, name := range topo.upstreamNames {
-		if got := topo.upstreamEntryFor(name).carrierAddr().String(); got != name {
+	topo := testMultiPool(t)
+	for _, name := range topo.names {
+		if got := topo.nodes[name].carrierAddr().String(); got != name {
 			t.Errorf("default carrier address of %s = %s, want its own switch port", name, got)
 		}
 	}
-	topo = buildTestTopology(t, strings.Replace(multiSwitchYAML, "edge:\n", "edge:\n  switch_carrier_port: 5080\n", 1))
-	for _, name := range topo.upstreamNames {
-		e := topo.upstreamEntryFor(name)
+	topo = buildTestPool(t, strings.Replace(multiSwitchYAML, "edge:\n", "edge:\n  switch_carrier_port: 5080\n", 1))
+	for _, name := range topo.names {
+		e := topo.nodes[name]
 		if got := e.carrierAddr().String(); got != e.addr.Addr().String()+":5080" {
 			t.Errorf("carrier address of %s = %s, want port 5080", name, got)
 		}
@@ -246,7 +266,7 @@ func TestHashUpstreamUser(t *testing.T) {
 // after every available one — and excluded from the hash pool entirely
 // (D6), so a sick node stops receiving its share of the users.
 func TestUpstreamDialOrder(t *testing.T) {
-	topo := testMultiTopology(t)
+	topo := testMultiPool(t)
 	all := func(string) bool { return true }
 
 	// Determinism: the same user always yields the same order, and the
@@ -267,13 +287,13 @@ func TestUpstreamDialOrder(t *testing.T) {
 	}
 	// The head is the pure hash of the user modulo the pool, exactly as
 	// selectUpstream promises.
-	wantHead := topo.upstreamNames[hashUpstreamUser("1001")%3]
+	wantHead := topo.names[hashUpstreamUser("1001")%3]
 	if first[0] != wantHead {
 		t.Errorf("head = %s, want %s", first[0], wantHead)
 	}
 	// Rotation: the order is the sorted pool rotated to start at the head.
-	wantOrder := append(append([]string{}, topo.upstreamNames[hashUpstreamUser("1001")%3:]...),
-		topo.upstreamNames[:hashUpstreamUser("1001")%3]...)
+	wantOrder := append(append([]string{}, topo.names[hashUpstreamUser("1001")%3:]...),
+		topo.names[:hashUpstreamUser("1001")%3]...)
 	if !equalStrings(first, wantOrder) {
 		t.Errorf("order = %v, want rotation %v", first, wantOrder)
 	}
@@ -318,13 +338,13 @@ func TestUpstreamDialOrder(t *testing.T) {
 }
 
 func TestSelectUpstream(t *testing.T) {
-	topo := testMultiTopology(t)
+	topo := testMultiPool(t)
 	all := func(string) bool { return true }
 	name, entry, ok := topo.selectUpstream("1001", all)
 	if !ok {
 		t.Fatal("selectUpstream found no node")
 	}
-	if name != topo.upstreamNames[hashUpstreamUser("1001")%3] {
+	if name != topo.names[hashUpstreamUser("1001")%3] {
 		t.Errorf("selected %s, want the hash head", name)
 	}
 	if entry.host == "" || entry.addr.Addr().String() == "" {
@@ -339,9 +359,9 @@ func TestSelectUpstream(t *testing.T) {
 	}
 	// An empty pool is the only failure mode (impossible on a validated
 	// config, but the caller must not panic on it).
-	empty := &topology{}
+	empty := newSwitchPool(nil, nil)
 	if _, _, ok := empty.selectUpstream("1001", all); ok {
-		t.Error("empty topology reported a selection")
+		t.Error("empty pool reported a selection")
 	}
 }
 

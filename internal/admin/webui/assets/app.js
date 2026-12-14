@@ -992,7 +992,17 @@
     items = items || [];
     fillTable("nodes", items, items.length, function (n) {
       var cooling = n.state === "cooling_down";
-      return [monoCell(n.address), badgeCell(cooling ? "cooling down" : n.state, cooling ? "warning" : "success"),
+      var state = badgeCell(cooling ? "cooling down" : n.state, cooling ? "warning" : "success");
+      if (n.retiring) {
+        // Removed from edge.switch by a reload; listed while a call, a
+        // subscription or a carrier registration still uses it.
+        var r = el("span", "badge", "retiring");
+        r.setAttribute("data-variant", "outline");
+        r.title = "Removed from edge.switch; kept while a call, subscription or carrier registration uses it";
+        state.appendChild(document.createTextNode(" "));
+        state.appendChild(r);
+      }
+      return [monoCell(n.address), state,
         cooling ? secCell(n.cooldown_remaining) : el("td", "num", "—"), timeCell(n.last_failure)];
     });
   }

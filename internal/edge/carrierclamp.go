@@ -49,27 +49,28 @@ type carrierAddrPolicy struct {
 	// public.ip reachable from anywhere else never sets it.
 	allowLoopback bool
 	// own is public.ip, public.bind and the private SIP socket's address;
-	// switches is every edge.switch IP. Both are refused whatever the lift.
+	// isSwitch reports a switch node's IP, live or retiring, in the pool
+	// current when it is asked (Server.isSwitchIP), so a reload of
+	// edge.switch moves it (carrierDirectory.reclamp). Both are refused
+	// whatever the lift; a nil isSwitch knows no switch.
 	own      []netip.Addr
-	switches []netip.Addr
+	isSwitch func(netip.Addr) bool
 }
 
-// newCarrierAddrPolicy builds the clamp from the startup snapshot. priv is
-// the effective private SIP socket (Config.PrivateAddr, or the
-// WithPrivateAddr test seam).
-func newCarrierAddrPolicy(cfg *config.Config, priv netip.Addr) carrierAddrPolicy {
+// newCarrierAddrPolicy builds the clamp from the startup snapshot and the
+// switch test. priv is the effective private SIP socket (Config.PrivateAddr,
+// or the WithPrivateAddr test seam).
+func newCarrierAddrPolicy(cfg *config.Config, priv netip.Addr, isSwitch func(netip.Addr) bool) carrierAddrPolicy {
 	pub, bind := cfg.PublicIP(), cfg.PublicBind()
 	p := carrierAddrPolicy{
 		allowPrivate:  config.PrivateOrCGNAT(pub),
 		allowLoopback: pub.IsLoopback() || bind.IsLoopback(),
+		isSwitch:      isSwitch,
 	}
 	for _, a := range []netip.Addr{pub, bind, priv} {
 		if a.IsValid() {
 			p.own = append(p.own, a.Unmap())
 		}
-	}
-	for _, s := range cfg.Switches() {
-		p.switches = append(p.switches, s.Addr().Unmap())
 	}
 	return p
 }
@@ -95,10 +96,8 @@ func (p carrierAddrPolicy) refuses(ip netip.Addr) string {
 			return clampOwn
 		}
 	}
-	for _, s := range p.switches {
-		if s == ip {
-			return clampSwitch
-		}
+	if p.isSwitch != nil && p.isSwitch(ip) {
+		return clampSwitch
 	}
 	if !p.allowPrivate && config.PrivateOrCGNAT(ip) {
 		return clampPrivate

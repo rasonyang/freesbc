@@ -338,7 +338,7 @@ func (r *twoNodeRig) carrierCall(t *testing.T, ruri sip.Uri) {
 
 // hashedNode is the node the hash pool picks for user.
 func (r *twoNodeRig) hashedNode(user string) string {
-	name, _, _ := r.srv.selectUpstream(user)
+	name, _, _ := r.srv.selectUpstream(r.srv.switches(), user)
 	return name
 }
 

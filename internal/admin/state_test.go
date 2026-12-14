@@ -40,6 +40,7 @@ func stateDeps() Deps {
 		return []SwitchNode{
 			{Address: "10.0.0.5:5060", State: "cooling_down", CooldownRemaining: 20 * time.Second, LastFailure: now.Add(-10 * time.Second)},
 			{Address: "10.0.0.6:5060", State: "healthy"},
+			{Address: "10.0.0.7:5060", State: "healthy", Retiring: true},
 		}
 	}
 	d.Carriers = func() []Carrier {
@@ -159,8 +160,11 @@ func TestStateEndpointsData(t *testing.T) {
 	if n0["state"] != "cooling_down" || n0["cooldown_remaining"].(float64) != 20 || n0["last_failure"] == nil {
 		t.Errorf("cooling node = %v", n0)
 	}
-	if n1["state"] != "healthy" || n1["cooldown_remaining"].(float64) != 0 || n1["last_failure"] != nil {
-		t.Errorf("healthy node = %v, want last_failure null", n1)
+	if n1["state"] != "healthy" || n1["cooldown_remaining"].(float64) != 0 || n1["last_failure"] != nil || n1["retiring"] != false {
+		t.Errorf("healthy node = %v, want last_failure null and not retiring", n1)
+	}
+	if n2 := nodes[2].(map[string]any); n2["address"] != "10.0.0.7:5060" || n2["retiring"] != true {
+		t.Errorf("retiring node = %v, want retiring true", n2)
 	}
 
 	car := first(get("/api/carriers"))

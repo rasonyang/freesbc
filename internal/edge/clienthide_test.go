@@ -513,7 +513,7 @@ func TestClientLegHidesSubscription(t *testing.T) {
 // maskURI, maskIdentity and restoreURI on a topology whose addresses differ:
 // public 203.0.113.7, private 10.77.0.2, switch 10.77.0.10:5060.
 func TestMaskAndRestoreDistinctTopology(t *testing.T) {
-	s := &Server{topo: testTopology(t)}
+	s := topoServer(t, topoYAML)
 	pub := netip.MustParseAddr("203.0.113.7")
 
 	for _, host := range []string{"10.77.0.10", "10.77.0.2"} {
@@ -570,13 +570,13 @@ func TestMaskAndRestoreDistinctTopology(t *testing.T) {
 	}
 
 	// A bracketed IPv6 switch or private address is recognised and masked.
-	s6 := &Server{topo: buildTestTopology(t, `
+	s6 := topoServer(t, `
 public: {ip: 203.0.113.7, bind: 172.31.5.10}
 private: {ip: "fd00::2"}
 edge:
   switch: ["[fd00::10]:5060"]
   listen: {udp: 16060}
-`)}
+`)
 	if !s6.isSwitchHost("[fd00::10]") || !s6.isSwitchHost("fd00::2") || s6.isSwitchHost("[2001:db8::1]") {
 		t.Error("isSwitchHost does not handle IPv6 literals")
 	}

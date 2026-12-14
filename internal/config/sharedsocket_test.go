@@ -204,3 +204,36 @@ func TestSIPPortInsideRTPRange(t *testing.T) {
 		t.Errorf("single-IP with one usable pair: %s", msg)
 	}
 }
+
+// A reload's switch nodes are checked against the restart-only settings the
+// process started with (ValidateReload, issue #425): a node at the running
+// private socket fails, and so does one the running single-IP layout cannot
+// trust by source IP, though each candidate is valid on its own.
+func TestValidateReloadSwitches(t *testing.T) {
+	running := mustParse(t, minimalYAML)
+	// The candidate moves private.ip (restart-only) and puts a node where
+	// the running private socket is.
+	n := mustParse(t, strings.NewReplacer("ip: 10.77.0.2", "ip: 10.77.0.9", "[10.77.0.10:5060]", "[10.77.0.10:5060, 10.77.0.2:5060]").Replace(minimalYAML))
+	if err := ValidateReload(running, n); err == nil || !strings.Contains(err.Error(), `edge.switch[1]: "10.77.0.2:5060" is FreeSBC's own private socket`) {
+		t.Errorf("node at the running private socket: ValidateReload = %v", err)
+	}
+	if err := ValidateReload(running, mustParse(t, strings.Replace(minimalYAML, "[10.77.0.10:5060]", "[10.77.0.10:5060, 10.77.0.11:5060]", 1))); err != nil {
+		t.Errorf("a node added: ValidateReload = %v", err)
+	}
+
+	// The process runs the single-IP layout; the candidate gives it up, so a
+	// public switch address is valid in the candidate alone.
+	shared := mustParse(t, sharedYAML)
+	apart := strings.NewReplacer("bind: 10.77.0.2", "bind: 10.77.0.4", "10.77.0.3:5080", "10.77.0.3:5080, 198.51.100.20:5080").Replace(sharedYAML)
+	if err := ValidateReload(shared, mustParse(t, apart)); err == nil || !strings.Contains(err.Error(), `edge.switch[1]: "198.51.100.20:5080" is not a private or CGNAT address`) {
+		t.Errorf("public node on the running shared socket: ValidateReload = %v", err)
+	}
+	// A carrier source the candidate keeps that covers a new node.
+	withSources := strings.Replace(sharedYAML, "listen: { udp: 5060 }", "listen: { udp: 5060 }\n  carrier_sources: [10.77.1.0/24]", 1)
+	running = mustParse(t, withSources)
+	cand := strings.NewReplacer("bind: 10.77.0.2", "bind: 10.77.0.4", "10.77.0.3:5080", "10.77.0.3:5080, 10.77.1.7:5080").Replace(withSources)
+	if err := ValidateReload(running, mustParse(t, cand)); err == nil ||
+		!strings.Contains(err.Error(), "edge.carrier_sources: 10.77.1.0/24 covers 10.77.1.7") {
+		t.Errorf("new node inside carrier_sources: ValidateReload = %v", err)
+	}
+}

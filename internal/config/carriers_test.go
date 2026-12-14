@@ -98,7 +98,7 @@ func TestCarrierStreamNeedsNoListener(t *testing.T) {
 
 // A change of edge.carriers or edge.carrier_sources is hot (issue #424): it
 // is no restart-only change, and a reload applies it when it fits the
-// restart-only settings the process started with (ValidateCarriers), not
+// restart-only settings the process started with (ValidateReload), not
 // the ones the new file writes.
 func TestCarrierHot(t *testing.T) {
 	base := carrierYAML(t, "tcp: 5060", "    a: {host: sip.example, transport: tls}\n")
@@ -112,8 +112,8 @@ func TestCarrierHot(t *testing.T) {
 		if got := RestartOnlyChanges(running, n); len(got) != 0 {
 			t.Errorf("%s: RestartOnlyChanges = %q, want none", name, got)
 		}
-		if err := ValidateCarriers(running, n); err != nil {
-			t.Errorf("%s: ValidateCarriers = %v", name, err)
+		if err := ValidateReload(running, n); err != nil {
+			t.Errorf("%s: ValidateReload = %v", name, err)
 		}
 	}
 	// The file adds the udp listener a new udp carrier needs; the process
@@ -122,8 +122,8 @@ func TestCarrierHot(t *testing.T) {
 	if got := RestartOnlyChanges(running, n); !slices.Equal(got, []string{"edge.listen"}) {
 		t.Errorf("RestartOnlyChanges = %q, want [edge.listen]", got)
 	}
-	if err := ValidateCarriers(running, n); err == nil || !strings.Contains(err.Error(), "edge.carriers.b: a udp carrier requires edge.listen.udp") {
-		t.Errorf("ValidateCarriers = %v, want the missing udp listener of the running process", err)
+	if err := ValidateReload(running, n); err == nil || !strings.Contains(err.Error(), "edge.carriers.b: a udp carrier requires edge.listen.udp") {
+		t.Errorf("ValidateReload = %v, want the missing udp listener of the running process", err)
 	}
 }
 

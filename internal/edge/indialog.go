@@ -453,7 +453,12 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 		// An out-of-dialog request from the switch is classified by its
 		// Request-URI alone (classifySwitchRequest). Only a client token
 		// goes on to directionFor; a carrier accepts REGISTER, INVITE and
-		// OPTIONS only; anything else is nobody's.
+		// OPTIONS only; anything else is nobody's. A node a reload removed
+		// sends none but a NOTIFY (fromRetiringNode).
+		if req.Method != sip.NOTIFY && s.fromRetiringNode(in.src) {
+			s.reject(req, tx, 503, "Service Unavailable")
+			return
+		}
 		switch kind, _ := s.classifySwitchRequest(snap, req); kind {
 		case targetClient:
 		case targetCarrier:
@@ -855,15 +860,16 @@ func (s *Server) directionFor(snap *carrierSnapshot, req *sip.Request, onPrivate
 	//
 	// A carrier's request is hashed by the DID (as its INVITE was) and goes
 	// to the node's carrier port; stampCarrier names the carrier.
+	pool := s.switches()
 	if _, isCarrier := s.carrierFallback(snap, req); isCarrier {
-		if name, entry, found := s.selectUpstream(carrierHashUser(req)); found {
+		if name, entry, found := s.selectUpstream(pool, carrierHashUser(req)); found {
 			s.log.Debug("carrier in-dialog request without a dialog record; hashing upstream",
 				"sip_call_id", fsip.CallID(req), "upstream", name)
 			return from, s.topo.private, entry.carrierAddr().String(), nil, true
 		}
 		return side{}, side{}, "", nil, false
 	}
-	if name, entry, found := s.selectUpstream(hashUserFor(req)); found {
+	if name, entry, found := s.selectUpstream(pool, hashUserFor(req)); found {
 		s.log.Debug("in-dialog request without a dialog record; hashing upstream",
 			"sip_call_id", fsip.CallID(req), "upstream", name)
 		return from, s.topo.private, entry.host, nil, true
