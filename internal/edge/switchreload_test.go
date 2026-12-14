@@ -790,3 +790,214 @@ func TestSwitchReloadRejectsPrivateSocket(t *testing.T) {
 		t.Error("the edge swapped its switch pool after a failed reload")
 	}
 }
+
+// subDeadline is the deadline of the one subscription record of callID.
+func subDeadline(t *testing.T, h *harness, callID string) time.Time {
+	t.Helper()
+	h.srv.subs.mu.Lock()
+	defer h.srv.subs.mu.Unlock()
+	subs := h.srv.subs.byCallID[callID]
+	if len(subs) != 1 {
+		t.Fatalf("%d subscription records for %s, want 1", len(subs), callID)
+	}
+	return subs[0].deadline
+}
+
+// A subscription on a node a reload removed is never extended, whichever end
+// holds it: a refresh is answered 481 and not relayed, the node's NOTIFY is
+// relayed but does not push the record's deadline, and an unsubscribe still
+// goes through. Once the records have expired the node is dropped.
+func TestSwitchReloadSubscriptionNotExtended(t *testing.T) {
+	const stays = "10.255.255.1:5060"
+	gone := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	h, switches := startHarnessSwitches(t, []string{stays, gone})
+	fs := switches[gone]
+	subscribeAccepted(fs, "notifier-tag")
+	w := watchConfig(t, h, h.yaml)
+	pool := h.srv.switches()
+	user := userForNode(t, pool, nodeIndex(t, pool, gone))
+	phone := newUDPClient(t)
+	registerUser(t, phone, user, h.publicUDP)
+	contacts := fs.contacts()
+	var ruri sip.Uri
+	if err := sip.ParseUri(contacts[len(contacts)-1], &ruri); err != nil {
+		t.Fatal(err)
+	}
+	phone.setAnswer(func(req *sip.Request, tx sip.ServerTransaction) {
+		res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+		if req.Method == sip.SUBSCRIBE {
+			res.To().Params.Remove("tag")
+			res.To().Params.Add("tag", "phone-tag")
+			res.AppendHeader(sip.NewHeader("Expires", "600"))
+			res.AppendHeader(&sip.ContactHeader{Address: phone.contactURI(user)})
+		}
+		_ = tx.Respond(res)
+	})
+
+	// The phone subscribes to the node, and the node to the phone.
+	up := establish(t, phone, fs, h.publicUDP, user, "dialog", 600)
+	down := fs.callRequest(ruri, h.privateSIP, "")
+	down.Method = sip.SUBSCRIBE
+	down.CSeq().MethodName = sip.SUBSCRIBE
+	down.RemoveHeader("Content-Type")
+	down.AppendHeader(sip.NewHeader("Event", "presence"))
+	down.AppendHeader(sip.NewHeader("Expires", "600"))
+	downRes := sendFS(t, fs, down)
+	if downRes.StatusCode != 200 {
+		t.Fatalf("SUBSCRIBE from the node: got %d, want 200", downRes.StatusCode)
+	}
+	waitSubs(t, h, 2)
+
+	w.mustReload(t, withSwitches(t, h.yaml, stays))
+	deadline := subDeadline(t, h, fsip.CallID(up.sub))
+	drain(phone.inbound)
+
+	// A refresh from either end: 481, and nothing relayed.
+	refresh := inDialogRequest(phone, sip.SUBSCRIBE, 2, up.sub, up.res)
+	refresh.AppendHeader(sip.NewHeader("Event", "dialog"))
+	refresh.AppendHeader(sip.NewHeader("Expires", "600"))
+	if r := phone.do(t, refresh, h.publicUDP); r.StatusCode != 481 {
+		t.Fatalf("the phone's refresh: got %d, want 481", r.StatusCode)
+	}
+	nodeRefresh := uacRequestFrom(sip.SUBSCRIBE, downRes, 2, fs)
+	nodeRefresh.AppendHeader(sip.NewHeader("Event", "presence"))
+	nodeRefresh.AppendHeader(sip.NewHeader("Expires", "600"))
+	if r := sendFS(t, fs, nodeRefresh); r.StatusCode != 481 {
+		t.Fatalf("the node's refresh: got %d, want 481", r.StatusCode)
+	}
+	if n := len(fs.received(sip.SUBSCRIBE)); n != 1 {
+		t.Errorf("the node saw %d SUBSCRIBEs, want only the first", n)
+	}
+	if got := waitInbound(phone, sip.SUBSCRIBE, 500*time.Millisecond); got != nil {
+		t.Error("the node's refresh reached the phone")
+	}
+
+	// The node's NOTIFY is relayed but does not push the deadline.
+	if r := sendFS(t, fs, fsSubNotify(t, fs, up.seen, up.tag, 1, "dialog", "active;expires=3600", "", "")); r.StatusCode != 200 {
+		t.Fatalf("the node's NOTIFY: got %d, want the phone's 200", r.StatusCode)
+	}
+	if got := subDeadline(t, h, fsip.CallID(up.sub)); got.After(deadline) {
+		t.Errorf("the node's NOTIFY moved the deadline from %v to %v", deadline, got)
+	}
+
+	// An unsubscribe still goes through.
+	unsub := inDialogRequest(phone, sip.SUBSCRIBE, 3, up.sub, up.res)
+	unsub.AppendHeader(sip.NewHeader("Event", "dialog"))
+	unsub.AppendHeader(sip.NewHeader("Expires", "0"))
+	if r := phone.do(t, unsub, h.publicUDP); r.StatusCode != 200 {
+		t.Fatalf("the phone's unsubscribe: got %d, want the node's 200", r.StatusCode)
+	}
+	if n := len(fs.waitFor(sip.SUBSCRIBE, 2, 3*time.Second)); n != 2 {
+		t.Errorf("the node saw %d SUBSCRIBEs, want the unsubscribe as the second", n)
+	}
+
+	// The records hold the node until they expire; then it is dropped once
+	// it has been unused for cancelLinger.
+	later := time.Now().Add(switchRetireGrace + 10*time.Minute) // past both deadlines
+	h.srv.sweepRetiring(later)
+	if _, ok := h.srv.switches().retiring[gone]; !ok {
+		t.Fatal("the node was dropped under its subscriptions")
+	}
+	if n := h.srv.subs.prune(later); n != 2 {
+		t.Fatalf("pruned %d records at their expiry, want 2", n)
+	}
+	h.srv.sweepRetiring(later)
+	h.srv.sweepRetiring(later.Add(cancelLinger))
+	if got := nodeNames(h.srv); !equalStrings(got, []string{stays}) {
+		t.Errorf("SwitchNodes after the records expired = %v, want [%s]", got, stays)
+	}
+}
+
+// A save that moves the private socket (here private.ip) and changes the
+// switch nodes fails as a whole: the new nodes would be reached from the old
+// socket until a restart. The store and the pool keep what they had and a
+// new call still reaches the running node; the move alone publishes, with
+// its restart-only warning.
+func TestSwitchReloadRefusesPrivateMove(t *testing.T) {
+	h := startHarness(t, false) // 127.0.0.1 is a carrier source
+	w := watchConfig(t, h, h.yaml)
+	running, pool := h.store.Current(), h.srv.switches()
+	moved := strings.Replace(h.yaml, "private: {ip: "+harnessPrivatePlaceholder+"}", "private: {ip: 192.0.2.251}", 1)
+	if moved == h.yaml {
+		t.Fatal("the harness config has no private.ip line")
+	}
+	if w.reload(t, withSwitches(t, moved, h.upstream, fmt.Sprintf("127.0.0.1:%d", freePort(t)))) {
+		t.Fatal("new switch nodes and a moved private.ip were published together")
+	}
+	if e := h.store.ReloadStatus().LastError; !strings.Contains(e, "cannot change while private differs") {
+		t.Errorf("reload error = %q, want the private.ip move named", e)
+	}
+	if h.store.Current() != running || h.srv.switches() != pool {
+		t.Fatal("a failed reload replaced the snapshot or the pool")
+	}
+	phone := newUDPClient(t)
+	invite := phone.buildInvite("1001", "2002", "example.com", phoneOfferSDP(freePort(t)))
+	res := phone.do(t, invite, h.publicUDP)
+	if res.StatusCode != 200 || requestByCallID(h.fs.waitFor(sip.INVITE, 1, 3*time.Second), invite.CallID().Value()) == nil {
+		t.Fatalf("a new call after the failed reload: got %d, want 200 from the running node", res.StatusCode)
+	}
+	sendAck(t, phone, invite, res, h.publicUDP)
+	if bye := phone.do(t, buildBye(phone, invite, res), h.publicUDP); bye.StatusCode != 200 {
+		t.Fatalf("BYE: got %d, want 200", bye.StatusCode)
+	}
+	waitForRelease(t, h)
+
+	w.mustReload(t, moved)
+	if got := h.store.ReloadStatus().RestartRequired; !equalStrings(got, []string{"private"}) {
+		t.Errorf("restart required = %v, want [private]", got)
+	}
+	if h.srv.switches() != pool {
+		t.Error("a reload that kept the switch nodes swapped the pool")
+	}
+}
+
+// In the single-IP layout a literal carrier or a carrier source may not cover
+// the IP of a retiring node, which is still trusted as the switch's: not in
+// the save that removes the node, nor in a later one while it retires. The
+// same candidate passes once the node is dropped.
+func TestSharedSocketSwitchReloadRetiringCarrier(t *testing.T) {
+	requireLoopbackAlias(t, sharedSwitchIP)
+	requireLoopbackAlias(t, "127.0.0.3")
+	pubUDP := freePort(t)
+	stays := fmt.Sprintf("%s:%d", sharedSwitchIP, freePort(t))
+	gone := fmt.Sprintf("127.0.0.3:%d", freePort(t))
+	h := newHarnessShared(t, []string{stays, gone}, pubUDP, harnessCarrierSources)
+	h.upstreams[stays], h.upstreams[gone] = startFakeSwitch(t, stays), startFakeSwitch(t, gone)
+	h.run()
+	w := watchConfig(t, h, h.yaml)
+	removed := withSwitches(t, h.yaml, stays)
+	withSource := strings.Replace(removed, "carrier_sources: [127.0.0.1]", "carrier_sources: [127.0.0.1, 127.0.0.3]", 1)
+	withCarrier := strings.Replace(removed, "  switch: [", "  carriers: {gw: \"127.0.0.3:5060\"}\n  switch: [", 1)
+	if withSource == removed || withCarrier == removed {
+		t.Fatal("the harness config changed shape")
+	}
+	failed := func(yaml, want string) {
+		t.Helper()
+		running, pool := h.store.Current(), h.srv.switches()
+		if w.reload(t, yaml) {
+			t.Fatalf("a carrier at a retiring node's IP was published (%s)", want)
+		}
+		if e := h.store.ReloadStatus().LastError; !strings.Contains(e, want) || !strings.Contains(e, gone) {
+			t.Errorf("reload error = %q, want %q and the node", e, want)
+		}
+		if h.store.Current() != running || h.srv.switches() != pool {
+			t.Error("a failed reload replaced the snapshot or the pool")
+		}
+	}
+
+	// In the save that removes the node.
+	failed(withSource, "edge.carrier_sources: 127.0.0.3/32 covers 127.0.0.3")
+	// In a later save, while the node retires.
+	w.mustReload(t, removed)
+	failed(withSource, "edge.carrier_sources: 127.0.0.3/32 covers 127.0.0.3")
+	failed(withCarrier, "edge.carriers.gw: 127.0.0.3")
+
+	// Once the node is dropped, the same candidate passes.
+	past := time.Now().Add(switchRetireGrace)
+	h.srv.sweepRetiring(past)
+	h.srv.sweepRetiring(past.Add(cancelLinger))
+	if got := nodeNames(h.srv); !equalStrings(got, []string{stays}) {
+		t.Fatalf("SwitchNodes after the sweep = %v, want [%s]", got, stays)
+	}
+	w.mustReload(t, withSource)
+}

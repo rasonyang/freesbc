@@ -376,10 +376,13 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 // edge.switch_carrier_port, edge.carriers or edge.carrier_sources differ from
 // the ones it runs (issues #424, #425). It checks the four keys together
 // against the restart-only settings the process started with
-// (config.ValidateReload: a node at the private socket fails there), and
-// builds the new carrier view, loading every tls carrier's certificate
-// files. It changes nothing: an error fails the reload and the
-// edge keeps its switches and carriers. apply, called once the config is
+// (config.ValidateReload: a node at the private socket fails there), fails
+// new switch nodes saved together with a move of the private socket
+// (config.ValidateSwitchSocket) and, in the single-IP layout, a literal
+// carrier or carrier source at a retiring node's IP (checkRetiringCarriers),
+// and builds the new carrier view, loading every tls carrier's certificate
+// files. It changes nothing: an error fails the reload and the edge keeps
+// its switches and carriers. apply, called once the config is
 // published, swaps the switch pool (swapSwitches), adds the side a first tcp
 // or tls carrier needs and swaps the carrier view in, so a new out-of-dialog
 // request follows them at once. Nothing live is torn down: a dialog keeps
@@ -397,6 +400,14 @@ func (s *Server) PrepareReload(next *config.Config) (apply func(), err error) {
 		return nil, nil
 	}
 	if err := config.ValidateReload(s.boot, next); err != nil {
+		return nil, err
+	}
+	if switches {
+		if err := config.ValidateSwitchSocket(s.boot, next); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.checkRetiringCarriers(nodes, next); err != nil {
 		return nil, err
 	}
 	var view *carrierView

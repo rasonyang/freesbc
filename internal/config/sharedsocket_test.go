@@ -237,3 +237,44 @@ func TestValidateReloadSwitches(t *testing.T) {
 		t.Errorf("new node inside carrier_sources: ValidateReload = %v", err)
 	}
 }
+
+// ValidateSwitchSocket fails only a candidate whose private SIP socket moves,
+// and names the address keys that move it: private.ip in either layout, and
+// edge.listen.udp in the single-IP one, where it is the socket's port.
+func TestValidateSwitchSocket(t *testing.T) {
+	running := mustParse(t, minimalYAML)
+	moved := mustParse(t, strings.Replace(minimalYAML, "ip: 10.77.0.2", "ip: 10.88.0.2", 1))
+	if err := ValidateSwitchSocket(running, moved); err == nil ||
+		!strings.Contains(err.Error(), "while private differs") || !strings.Contains(err.Error(), "from 10.77.0.2:5060 to 10.88.0.2:5060") {
+		t.Errorf("private.ip moved: ValidateSwitchSocket = %v", err)
+	}
+	for _, next := range []string{
+		strings.Replace(minimalYAML, "ip: 203.0.113.7", "ip: 203.0.113.8", 1), // public.ip
+		strings.Replace(minimalYAML, "udp: 5060", "udp: 5070", 1),             // the public listener only
+	} {
+		if err := ValidateSwitchSocket(running, mustParse(t, next)); err != nil {
+			t.Errorf("the private socket stays: ValidateSwitchSocket = %v", err)
+		}
+	}
+	shared := mustParse(t, sharedYAML)
+	if err := ValidateSwitchSocket(shared, mustParse(t, strings.Replace(sharedYAML, "udp: 5060", "udp: 5070", 1))); err == nil ||
+		!strings.Contains(err.Error(), "while edge.listen differs") {
+		t.Errorf("shared socket's port moved: ValidateSwitchSocket = %v", err)
+	}
+
+	// SameSwitches: order does not matter, the effective carrier port does.
+	two := strings.Replace(minimalYAML, "[10.77.0.10:5060]", "[10.77.0.10:5060, 10.77.0.11:5060]", 1)
+	for _, tc := range []struct {
+		next string
+		want bool
+	}{
+		{strings.Replace(minimalYAML, "[10.77.0.10:5060]", "[10.77.0.11:5060, 10.77.0.10:5060]", 1), true},
+		{strings.Replace(two, "listen:", "switch_carrier_port: 5060\n  listen:", 1), true},
+		{strings.Replace(two, "listen:", "switch_carrier_port: 5080\n  listen:", 1), false},
+		{minimalYAML, false},
+	} {
+		if got := SameSwitches(mustParse(t, two), mustParse(t, tc.next)); got != tc.want {
+			t.Errorf("SameSwitches(%q) = %v, want %v", tc.next, got, tc.want)
+		}
+	}
+}

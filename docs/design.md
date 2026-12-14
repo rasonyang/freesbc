@@ -433,7 +433,7 @@ Every top-level section is restart-only except `shield`, and so is every
 | `shield.max_sessions`, `shield.invite_rate_limit`: `beginDialog` reads `store.Current()` once per out-of-dialog INVITE (`Server.beginDialog`, `invite.go`); the effective session limit is `max_sessions` clamped to the boot `rtp` usable pairs (SIP-socket pairs left out), or half of them in the single-IP layout (`Server.sessionLimit`, `invite.go`) | |
 | `shield.rate_limit`, `shield.carrier_rate_limit`, `shield.ban`: the shield reads `store.Current()` on every check (`Shield.AllowRate`, `shield.go`), re-parsing a rate-limit string only when it changes (`Shield.rateLimit`, `shield.go`) | `public` (`ip`, `bind`) |
 | `shield.register_ban`, `shield.register_ban_aor`, `shield.admission_ban` and their long stages `shield.register_ban_long`, `shield.register_ban_aor_long`, `shield.admission_ban_long`: `Shield.Strike` and `Shield.StrikeAOR` read `store.Current()` per strike, re-parsing each string only when it changes (`strikeLimits`, `cachedStrikeLimit`, `offenders.go`) | |
-| `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` (each carrier's `srtp`, transport and TLS files included) and `edge.carrier_sources`: applied by the watcher's hook, not read from the store. `Server.PrepareReload` (`edge.go`) has nothing to do when neither the switch nodes (`switchEndpoints`, `topology.go`) nor the carrier view differ from the running ones; otherwise it checks the candidate's four keys against `boot` (`config.ValidateReload`, `restart.go`; `validate` on the startup snapshot with those four keys replaced, so a node must not be the private socket and must fit the single-IP rules of the process, and a carrier must fit the listeners and addresses the process has) and, when the carriers changed, builds the new view (`newCarrierView`, `carrierdns.go`; it loads every tls carrier's files). Any failure fails the reload. Its `apply` swaps the switch pool first (`Server.swapSwitches`, `switchreload.go`, §7.6), so new carrier names resolve against the new nodes, then adds a missing tcp or tls side (`topology.addCarrierSides`, §7.2) and swaps the carrier view in (`carrierDirectory.swap`, §6.4) | `private` (`ip`) |
+| `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` (each carrier's `srtp`, transport and TLS files included) and `edge.carrier_sources`: applied by the watcher's hook, not read from the store. `Server.PrepareReload` (`edge.go`) has nothing to do when neither the switch nodes (`switchEndpoints`, `topology.go`) nor the carrier view differ from the running ones; otherwise it checks the candidate's four keys against `boot` (`config.ValidateReload`, `restart.go`; `validate` on the startup snapshot with those four keys replaced, so a node must not be the private socket and must fit the single-IP rules of the process, and a carrier must fit the listeners and addresses the process has); when the switch nodes change, fails a candidate that also moves the private socket (`config.ValidateSwitchSocket`, `restart.go`: `Config.PrivateAddr` differs from `boot`'s, so the new nodes would be reached from the old socket until a restart); in the single-IP layout fails a literal carrier or a carrier source covering the IP of a node that is retiring once the candidate applies (`Server.checkRetiringCarriers`, `switchreload.go`; the rule `validateSharedSocket` applies to the live nodes, which `ValidateReload` checks); and, when the carriers changed, builds the new view (`newCarrierView`, `carrierdns.go`; it loads every tls carrier's files). Any failure fails the reload. Its `apply` swaps the switch pool first (`Server.swapSwitches`, `switchreload.go`, §7.6), so new carrier names resolve against the new nodes, then adds a missing tcp or tls side (`topology.addCarrierSides`, §7.2) and swaps the carrier view in (`carrierDirectory.swap`, §6.4) | `private` (`ip`) |
 | | `rtp` (the media pools read the range from `boot` in `newMediaPools`, `mediapool.go`) |
 | | `tls` (certificates are loaded at bind: TLS and WSS in `openListener`; the admin in `admin.Server.Run`) |
 | | `edge.listen` |
@@ -1791,7 +1791,16 @@ node's (`Server.fromRetiringNode`, `switchreload.go`) is answered 503 by
 (`subscribe.go`) and `onInDialog` (`indialog.go`, a request with no To tag
 other than a NOTIFY), and a carrier REGISTER by `switchNodeFor`
 (`carrierreg.go`); its in-dialog requests, responses, ACK, CANCEL and
-OPTIONS keep-alive are unchanged. `Server.sweepRetiring`
+OPTIONS keep-alive are unchanged, except that a subscription on it is never
+extended: `forwardInSubscription` (`subscribe.go`) answers a refresh from
+either end 481 without relaying it, so the subscriber subscribes afresh
+over the live nodes, and an unsubscribe or a NOTIFY is relayed but moves
+the record's deadline only earlier (`subTable.refresh`). What holds the
+node therefore ends: a call when it ends, a subscription at its deadline, a
+carrier binding at its expiry, since only a REGISTER that `switchNodeFor`
+admits refreshes one. In the single-IP layout a reload that puts a literal
+carrier or a carrier source on its IP fails while it retires
+(`Server.checkRetiringCarriers`, §4.4). `Server.sweepRetiring`
 (`switchreload.go`), on `Run`'s 30 s prune tick and only while a node
 retires, drops a retiring node once `switchRetireGrace` (`inviteTimeout`,
 5 min: the longest an INVITE series that took the old pool can dial it) has
@@ -4424,7 +4433,10 @@ the exact file on disk (and the Download button's source).
 in order: read at most **1 MiB** + 1 (413 above that); `config.Parse(body)`,
 the same function `freesbc check` runs; then
 `config.ValidateReload(running, candidate)`, the check a reload makes
-(§4.4), which opens no file. The response is always 200 JSON
+(§4.4), which opens no file, and, when the candidate's switch nodes differ
+from `store.Current()`'s (`config.SameSwitches`), `config.ValidateSwitchSocket`;
+the hook's check of a carrier at a retiring node's IP needs the edge's pool
+and is not made here. The response is always 200 JSON
 `{"valid": bool, "errors": [string], "restart_required": [string]}`; both
 lists encode as `[]`, never `null`. `errors` has one entry per validation
 problem (`splitErrors`, `config_validate.go`; a YAML syntax error stays one

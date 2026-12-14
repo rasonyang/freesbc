@@ -3,8 +3,11 @@ package config
 import (
 	"fmt"
 	"maps"
+	"net/netip"
 	"reflect"
+	"slices"
 	"sort"
+	"strings"
 )
 
 // restartOnly lists the settings a running process reads once, at startup,
@@ -81,4 +84,41 @@ func ValidateReload(running, next *Config) error {
 		return fmt.Errorf("edge.switch, edge.switch_carrier_port, edge.carriers and edge.carrier_sources do not fit the settings this process started with, which a reload does not change:\n%w", err)
 	}
 	return nil
+}
+
+// ValidateSwitchSocket fails a reload that changes the switch nodes while
+// the restart-only keys that move the private SIP socket differ from the
+// ones the process started with (Config.PrivateAddr: private.ip, and in the
+// single-IP layout public.bind and edge.listen.udp), in the same save or
+// an earlier one. The new nodes would apply at once while the process
+// goes on reaching them from the socket it started with, until a restart.
+// running is the snapshot the process started with; the caller decides
+// whether the switch nodes change (Server.PrepareReload against its pool,
+// the admin's validate against the published snapshot, SameSwitches).
+func ValidateSwitchSocket(running, next *Config) error {
+	if running.PrivateAddr() == next.PrivateAddr() {
+		return nil
+	}
+	keys := slices.DeleteFunc(RestartOnlyChanges(running, next), func(k string) bool {
+		return k != "private" && k != "public" && k != "edge.listen"
+	})
+	return fmt.Errorf("the switch nodes (edge.switch, edge.switch_carrier_port) cannot change while %s differs from what the process started with: FreeSBC's private SIP socket moves from %s to %s only at a restart, and the new nodes would apply at once and be reached from the old socket; change the switch nodes first, or restart to apply both",
+		strings.Join(keys, ", "), running.PrivateAddr(), next.PrivateAddr())
+}
+
+// SameSwitches reports whether a and b give the same switch nodes, in any
+// order, each with the same carrier port (edge.switch_carrier_port, else the
+// node's own port): whether a reload from a to b leaves the edge's switch
+// pool as it is.
+func SameSwitches(a, b *Config) bool {
+	nodes := func(c *Config) map[netip.AddrPort]int {
+		m := map[netip.AddrPort]int{}
+		for _, ap := range c.Switches() {
+			if m[ap] = c.Edge.SwitchCarrierPort; m[ap] == 0 {
+				m[ap] = int(ap.Port())
+			}
+		}
+		return m
+	}
+	return maps.Equal(nodes(a), nodes(b))
 }

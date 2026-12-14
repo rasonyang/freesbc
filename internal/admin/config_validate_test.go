@@ -232,6 +232,19 @@ func TestConfigValidateSwitchAgainstRunning(t *testing.T) {
 	if !res.Valid || len(res.RestartRequired) != 0 {
 		t.Errorf("validate = %s, want valid with nothing to restart", raw)
 	}
+	// New nodes with a move of private.ip in the same save are refused, as
+	// the watcher refuses them; the move alone only needs a restart.
+	moved := strings.Replace(validCfg, "ip: 10.77.0.2", "ip: 10.77.0.9", 1)
+	_, res, raw = validate(t, s, strings.Replace(moved, "[10.77.0.10:5060]", "[10.77.0.11:5060]", 1))
+	if res.Valid || !slices.ContainsFunc(res.Errors, func(e string) bool {
+		return strings.Contains(e, "cannot change while private differs")
+	}) {
+		t.Errorf("validate = %s, want new nodes with a moved private.ip refused", raw)
+	}
+	_, res, raw = validate(t, s, moved)
+	if !res.Valid || !slices.Equal(res.RestartRequired, []string{"private"}) {
+		t.Errorf("validate = %s, want the move alone valid, private to restart", raw)
+	}
 }
 
 func TestConfigValidateMethodAndSize(t *testing.T) {

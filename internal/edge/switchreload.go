@@ -1,10 +1,14 @@
 package edge
 
 import (
+	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/freesbc/freesbc/internal/config"
 )
 
 // This file applies a reload of edge.switch and edge.switch_carrier_port
@@ -19,14 +23,17 @@ import (
 // (no admission strike, no ban). It starts nothing new: an out-of-dialog
 // request from it other than an OPTIONS or a NOTIFY is answered 503
 // (fromRetiringNode; a carrier REGISTER by switchNodeFor), or every call it
-// placed would keep it in use. It is dropped once nothing has referred to it
-// for cancelLinger: no dialog (confirmed or early) or subscription whose
-// private end has its IP, unless that IP is a live node's too, and no live
-// carrier registration that names it. The disuse is that long because a
-// call's transactions can outlast its dialog: a cancelled INVITE held for
-// its final (lingerForFinal), a BYE retransmitted after a lost 200, the ACK
-// of a 487. The tables are not refcounted: sweepRetiring reads them on the
-// prune tick, and only while a node is retiring.
+// placed would keep it in use, and a subscription on it is never extended
+// (forwardInSubscription), so what holds it ends. In the single-IP layout no
+// reload may put a carrier on its IP (checkRetiringCarriers). It is dropped
+// once nothing has referred to it for cancelLinger: no dialog (confirmed or
+// early) or subscription whose private end has its IP, unless that IP is a
+// live node's too, and no live carrier registration that names it. The
+// disuse is that long because a call's transactions can outlast its dialog:
+// a cancelled INVITE held for its final (lingerForFinal), a BYE
+// retransmitted after a lost 200, the ACK of a 487. The tables are not
+// refcounted: sweepRetiring reads them on the prune tick, and only while a
+// node is retiring.
 //
 // A request that took the pool just before the swap may still dial a removed
 // node, or wait for its answer, before the dialog that would refer to it
@@ -47,6 +54,40 @@ const switchRetireGrace = inviteTimeout
 // request from it is refused 503.
 func (s *Server) fromRetiringNode(src netip.AddrPort) bool {
 	return !s.switches().liveIP(src.Addr().Unmap())
+}
+
+// checkRetiringCarriers fails a reload, in the single-IP layout, whose
+// literal edge.carriers address or edge.carrier_sources entry covers the IP
+// of a switch node that is retiring once nodes apply (one already retiring
+// and not re-added, or one nodes removes). Config validation refuses the
+// same for a live node (validateSharedSocket), and a retiring node's IP is
+// still trusted as the switch's (readFilter), so such a carrier's requests
+// would take the private path and skip the shield. A DNS-named carrier is
+// left to the clamp, which refuses a retiring node's IP too. The reload
+// passes once the node is dropped.
+func (s *Server) checkRetiringCarriers(nodes map[string]endpoint, next *config.Config) error {
+	if !s.shared {
+		return nil
+	}
+	after := s.switches().replace(nodes, time.Now())
+	var errs []error
+	for _, name := range after.retiringNames() {
+		ip := after.retiring[name].addr.Addr().Unmap()
+		if after.liveIP(ip) {
+			continue // a live node's IP: config validation checks it
+		}
+		for _, pfx := range next.CarrierSourceNets() {
+			if pfx.Contains(ip) {
+				errs = append(errs, fmt.Errorf("edge.carrier_sources: %s covers %s, the switch node %s a reload removed, which is still trusted by its source IP while it retires; the reload passes once /api/switch-nodes no longer lists it", pfx, ip, name))
+			}
+		}
+		for _, k := range next.CarrierList() {
+			if k.Literal() && k.Addr.Unmap() == ip {
+				errs = append(errs, fmt.Errorf("edge.carriers.%s: %s is the address of the switch node %s a reload removed, which is still trusted by its source IP while it retires; the reload passes once /api/switch-nodes no longer lists it", k.Name, k.Addr, name))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // swapSwitches makes nodes the hash pool, on a published reload that changed
