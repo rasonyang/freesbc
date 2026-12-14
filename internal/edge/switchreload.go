@@ -14,26 +14,25 @@ import (
 // This file applies a reload of edge.switch and edge.switch_carrier_port
 // (issue #425) and retires the nodes it removes.
 //
-// A removed node leaves the hash pool at once, so it is no longer hashed to
-// (only the calls of a carrier registration it holds still reach it), but
+// A removed node leaves the hash pool at once, so it is no longer hashed to,
+// nor does a carrier registration it made pin calls to it (carrierRURI), but
 // it stays in the pool as retiring: its IP is still trusted by the read
 // filter, masked by topology hiding and refused by the carrier clamp, so the
 // calls it carries keep their in-dialog requests, responses and BYEs in both
 // directions, and in the single-IP layout its datagrams take no public path
 // (no admission strike, no ban). It starts nothing new: an out-of-dialog
-// request from it other than an OPTIONS or a NOTIFY is answered 503
-// (fromRetiringNode; a carrier REGISTER by switchNodeFor), or every call it
-// placed would keep it in use, and a subscription on it is never extended
-// (forwardInSubscription), so what holds it ends. In the single-IP layout no
-// reload may put a carrier on its IP (checkRetiringCarriers). It is dropped
-// once nothing has referred to it for cancelLinger: no dialog (confirmed or
-// early) or subscription whose private end has its IP, unless that IP is a
-// live node's too, and no live carrier registration that names it. The
-// disuse is that long because a call's transactions can outlast its dialog:
-// a cancelled INVITE held for its final (lingerForFinal), a BYE
-// retransmitted after a lost 200, the ACK of a 487. The tables are not
-// refcounted: sweepRetiring reads them on the prune tick, and only while a
-// node is retiring.
+// request from it other than an OPTIONS, a NOTIFY or a carrier un-REGISTER is
+// answered 503 (fromRetiringNode; a carrier REGISTER by switchNodeFor), or
+// every call it placed would keep it in use, and a subscription on it is
+// never extended (forwardInSubscription), so what holds it ends. In the
+// single-IP layout no reload may put a carrier on its IP
+// (checkRetiringCarriers). It is dropped once nothing has referred to it for
+// cancelLinger: no dialog (confirmed or early) or subscription whose private
+// end has its IP, unless that IP is a live node's too. The disuse is that
+// long because a call's transactions can outlast its dialog: a cancelled
+// INVITE held for its final (lingerForFinal), a BYE retransmitted after a
+// lost 200, the ACK of a 487. The tables are not refcounted: sweepRetiring
+// reads them on the prune tick, and only while a node is retiring.
 //
 // A request that took the pool just before the swap may still dial a removed
 // node, or wait for its answer, before the dialog that would refer to it
@@ -120,12 +119,10 @@ func (s *Server) sweepRetiring(now time.Time) {
 		return
 	}
 	// What refers to a node, read before the pool: a dialog or a
-	// subscription by the IP of its private end, a carrier registration by
-	// the node's name.
+	// subscription, by the IP of its private end.
 	ips := map[netip.Addr]struct{}{}
 	s.dialogs.privateIPs(ips)
 	s.subs.privateIPs(ips)
-	regs := s.carrierRegs.nodes(now)
 
 	s.poolMu.Lock()
 	defer s.poolMu.Unlock()
@@ -135,10 +132,10 @@ func (s *Server) sweepRetiring(now time.Time) {
 		if now.Sub(r.since) < switchRetireGrace {
 			continue
 		}
-		_, used := regs[name]
 		// A live node at the same IP keeps that IP trusted and masked by
 		// itself, and a dialog is routed by its own address, not the pool.
-		if ip := r.addr.Addr().Unmap(); !used && !cur.liveIP(ip) {
+		used := false
+		if ip := r.addr.Addr().Unmap(); !cur.liveIP(ip) {
 			_, used = ips[ip]
 		}
 		idle, seen := s.retireIdle[name]

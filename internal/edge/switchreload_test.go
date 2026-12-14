@@ -85,8 +85,8 @@ func TestSwitchPoolReplace(t *testing.T) {
 	if order := p.upstreamDialOrder("1001", func(string) bool { return true }); !equalStrings(order, []string{a}) {
 		t.Errorf("dial order %v names a retiring node", order)
 	}
-	if e, ok := p.node(b); !ok || e.host != b {
-		t.Errorf("node(%s) = %+v, %v; want the retiring endpoint", b, e, ok)
+	if p.retiring[b].host != b {
+		t.Errorf("retiring[%s] = %+v, want its endpoint", b, p.retiring[b])
 	}
 
 	q := p.replace(nodes(c), t1)
@@ -102,7 +102,7 @@ func TestSwitchPoolReplace(t *testing.T) {
 	}
 }
 
-// sweepServer is a Server with just what sweepRetiring reads.
+// sweepServer is a Server with just what sweepRetiring and carrierRURI read.
 func sweepServer(pool *switchPool) *Server {
 	m := NewMetrics()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -112,9 +112,9 @@ func sweepServer(pool *switchPool) *Server {
 	return s
 }
 
-// A retiring node is not dropped before the grace, nor while a live carrier
-// registration names it, nor before it has been unused for cancelLinger;
-// once dropped its cooldown is forgotten.
+// A retiring node is not dropped before the grace, nor before it has been
+// unused for cancelLinger; a live carrier registration it made does not hold
+// it. Once dropped its cooldown is forgotten.
 func TestSwitchSweepRetiring(t *testing.T) {
 	a, b := "10.0.0.1:5060", "10.0.0.2:5060"
 	cfg := clampConfig(t, "{ip: 203.0.113.7}", "10.77.0.2", a+", "+b)
@@ -123,17 +123,13 @@ func TestSwitchSweepRetiring(t *testing.T) {
 	now := time.Now()
 	s := sweepServer(newSwitchPool(all, nil).replace(live, now))
 	s.upstreamCooldown.Penalize(b, time.Hour)
-	s.carrierRegs.put(carrierBinding{token: "t1", carrier: "alpha", node: b, expires: now.Add(switchRetireGrace + time.Minute)})
+	s.carrierRegs.put(carrierBinding{token: "t1", carrier: "alpha", node: b, expires: now.Add(time.Hour)})
 
 	s.sweepRetiring(now.Add(switchRetireGrace - time.Second))
 	if _, ok := s.switches().retiring[b]; !ok {
 		t.Fatal("a retiring node was dropped before the grace")
 	}
-	s.sweepRetiring(now.Add(switchRetireGrace))
-	if _, ok := s.switches().retiring[b]; !ok {
-		t.Fatal("a retiring node a live carrier registration names was dropped")
-	}
-	unused := now.Add(switchRetireGrace + 2*time.Minute) // the registration has expired
+	unused := now.Add(switchRetireGrace)
 	s.sweepRetiring(unused)
 	if _, ok := s.switches().retiring[b]; !ok {
 		t.Fatal("a retiring node was dropped at the first sweep that found it unused")
@@ -245,11 +241,10 @@ func TestSwitchEarlyDialogNamesNode(t *testing.T) {
 	waitForRelease(t, h)
 }
 
-// A series' dial order names nodes of the pool it took, and each resolves
-// there whatever a reload swaps in after it: a pool without the hash head,
-// or one with a disjoint node set. The new pool still resolves every node it
-// removed, as retiring, which is how a carrier registration pinned to one
-// (carrierRURI) finds it.
+// A series' dial order names live nodes of the pool it took, so each
+// resolves there whatever a reload swaps in after it. A carrier registration
+// pins its calls to its node only while that node is live in the pool the
+// call took (carrierRURI): once a reload removed it, the call is hashed.
 func TestSwitchDialOrderSurvivesSwap(t *testing.T) {
 	a, b, c, d := "10.0.0.1:5060", "10.0.0.2:5060", "10.0.0.3:5060", "10.0.0.4:5060"
 	nodes := func(names ...string) map[string]endpoint {
@@ -260,30 +255,22 @@ func TestSwitchDialOrderSurvivesSwap(t *testing.T) {
 	if len(order) != 3 {
 		t.Fatalf("dial order %v, want all three nodes", order)
 	}
-	var rest []string
-	for _, n := range []string{a, b, c} {
-		if n != order[0] {
-			rest = append(rest, n)
-		}
-	}
-	now := time.Now()
-	for _, next := range []*switchPool{p.replace(nodes(rest...), now), p.replace(nodes(d), now)} {
-		for _, name := range order {
-			if e, ok := p.node(name); !ok || !e.addr.IsValid() || e.host != name {
-				t.Errorf("node(%s) in the pool the order came from = %+v, %v", name, e, ok)
-			}
-			if e, ok := next.node(name); !ok || !e.addr.IsValid() || e.host != name {
-				t.Errorf("node(%s) in the pool swapped in = %+v, %v; want it live or retiring", name, e, ok)
-			}
+	for _, name := range order {
+		if e, ok := p.nodes[name]; !ok || !e.addr.IsValid() || e.host != name {
+			t.Errorf("nodes[%s] in the pool the order came from = %+v, %v", name, e, ok)
 		}
 	}
 
+	now := time.Now()
 	s := sweepServer(p.replace(nodes(d), now))
 	s.carrierRegs.put(carrierBinding{token: "t1", carrier: "alpha", node: order[0], expires: now.Add(time.Hour)})
 	req := sip.NewRequest(sip.INVITE, sip.Uri{User: "2002", Host: "203.0.113.7", UriParams: sip.NewParams()})
 	req.Recipient.UriParams.Add(contactTokenParam, "t1")
-	if bnd, ok := s.carrierRURI(s.switches(), req, "alpha"); !ok || bnd.node != order[0] {
-		t.Errorf("carrierRURI = %+v, %v; want the registration on the retiring node %s", bnd, ok, order[0])
+	if bnd, ok := s.carrierRURI(p, req, "alpha"); !ok || bnd.node != order[0] {
+		t.Errorf("carrierRURI in the pool it was live in = %+v, %v; want the registration on %s", bnd, ok, order[0])
+	}
+	if bnd, ok := s.carrierRURI(s.switches(), req, "alpha"); ok {
+		t.Errorf("carrierRURI = %+v; want no pin to the retiring node %s", bnd, order[0])
 	}
 }
 
@@ -1000,4 +987,89 @@ func TestSharedSocketSwitchReloadRetiringCarrier(t *testing.T) {
 		t.Fatalf("SwitchNodes after the sweep = %v, want [%s]", got, stays)
 	}
 	w.mustReload(t, withSource)
+}
+
+// removeRegistrar registers a gateway at the carrier from the node the hash
+// does not pick for its user, then reloads edge.switch without that node. It
+// returns that node, the live one, the Contact the carrier was given and the
+// switch's original one.
+func removeRegistrar(t *testing.T, r *twoNodeRig) (registrar, live string, given, orig sip.Uri) {
+	t.Helper()
+	live = r.hashedNode("gw")
+	registrar = r.otherNode(live)
+	w := watchConfig(t, r.harness, r.yaml)
+	given, orig = r.register(t, registrar)
+	w.mustReload(t, withSwitches(t, r.yaml, live))
+	if got, want := nodeNames(r.srv), []string{live, registrar + " (retiring)"}; !equalStrings(got, want) {
+		t.Fatalf("SwitchNodes = %v, want %v", got, want)
+	}
+	return registrar, live, given, orig
+}
+
+// A carrier registration made through a node a reload removes pins nothing
+// from the reload on: the carrier's next call to its Contact is hashed over
+// the live nodes at once, Request-URI unchanged. Nor does it hold the node,
+// which is dropped after the grace and its disuse though the binding has not
+// expired.
+func TestSwitchReloadCarrierRegistrationUnpinned(t *testing.T) {
+	r := startTwoNodeRig(t)
+	registrar, live, given, _ := removeRegistrar(t, r)
+	left := time.Now()
+
+	r.carrierCall(t, given)
+	if g := r.sw[live].waitFor(sip.INVITE, 1, 3*time.Second); len(g) != 1 || g[0].Recipient.String() != given.String() {
+		t.Errorf("live node INVITEs = %v, want one with the Request-URI unchanged", g)
+	}
+	if n := len(r.sw[registrar].received(sip.INVITE)); n != 0 {
+		t.Errorf("the removed node saw %d INVITEs, want 0", n)
+	}
+	waitForRelease(t, r.harness)
+
+	at := left.Add(switchRetireGrace)
+	r.srv.sweepRetiring(at)
+	r.srv.sweepRetiring(at.Add(cancelLinger))
+	if got := nodeNames(r.srv); !equalStrings(got, []string{live}) {
+		t.Errorf("SwitchNodes after the grace and the disuse = %v, want the removed node dropped", got)
+	}
+	if regs := r.srv.CarrierRegistrations(); len(regs) != 1 || regs[0].Node != registrar {
+		t.Errorf("CarrierRegistrations = %+v, want the removed node's binding still there", regs)
+	}
+}
+
+// A node a reload removed refreshes no carrier registration: its REGISTER is
+// answered 503 and the binding keeps its expiry. Its un-REGISTER passes, so
+// the carrier stops sending to its Contact: relayed with the binding's own
+// Contact, answered 2xx, and the binding is gone, though the carrier's 2xx
+// still lists the Contact with a nonzero expiry.
+func TestSwitchReloadRetiringCarrierRegister(t *testing.T) {
+	r := startTwoNodeRig(t)
+	registrar, _, given, orig := removeRegistrar(t, r)
+	tok, _ := tokenOf(given)
+	before, _ := r.srv.carrierRegs.lookup(tok)
+	sw := r.sw[registrar]
+	ruri := sip.Uri{Host: "127.0.0.1", Port: portOf(r.carrier.local)}
+	drain(r.carrier.inbound)
+
+	if res := sendFromSwitch(t, sw, carrierRegister(sw, r.privateSIP, ruri, orig, 600, "reg-"+registrar, 2, "")); res.StatusCode != 503 {
+		t.Errorf("refresh from the removed node: got %d, want 503", res.StatusCode)
+	}
+	if b, found := r.srv.carrierRegs.lookup(tok); !found || !b.expires.Equal(before.expires) {
+		t.Errorf("binding after the refresh = %+v, %v; want it unchanged, expiring %v", b, found, before.expires)
+	}
+
+	if res := sendFromSwitch(t, sw, carrierRegister(sw, r.privateSIP, ruri, orig, 0, "reg-"+registrar, 3, "")); res.StatusCode != 200 {
+		t.Fatalf("un-REGISTER from the removed node: got %d, want 200", res.StatusCode)
+	}
+	select {
+	case req := <-r.carrier.inbound:
+		c, _ := fsip.ContactURI(req)
+		if v, _ := req.Contact().Params.Get("expires"); c.String() != given.String() || v != "0" {
+			t.Errorf("the carrier saw Contact %s expires=%s, want the binding's %s expires=0", c.String(), v, given.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the carrier never saw the un-REGISTER")
+	}
+	if regs := r.srv.CarrierRegistrations(); len(regs) != 0 {
+		t.Errorf("CarrierRegistrations = %+v after the un-REGISTER, want none", regs)
+	}
 }

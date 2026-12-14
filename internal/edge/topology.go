@@ -441,9 +441,9 @@ type switchPool struct {
 	nodes map[string]endpoint
 	names []string
 	// retiring holds the nodes a reload removed, by name, until nothing
-	// refers to them any more (sweepRetiring). No dial order names one; a
-	// carrier registration still pins its calls to one (carrierRURI), and
-	// their IPs stay in ips.
+	// refers to them any more (sweepRetiring). No dial order names one, nor
+	// does a carrier registration pin its calls to one (carrierRURI); their
+	// IPs stay in ips.
 	retiring map[string]retiringNode
 	// ips is the IP of every node, live or retiring: the sources the read
 	// filter trusts (fromUpstream), the hosts topology hiding masks
@@ -503,15 +503,6 @@ func (p *switchPool) without(drop []string) *switchPool {
 	return newSwitchPool(p.nodes, retiring)
 }
 
-// node returns the endpoint of a live or retiring node.
-func (p *switchPool) node(name string) (endpoint, bool) {
-	if e, ok := p.nodes[name]; ok {
-		return e, true
-	}
-	r, ok := p.retiring[name]
-	return r.endpoint, ok
-}
-
 // retiringNames is the retiring nodes' names, sorted.
 func (p *switchPool) retiringNames() []string {
 	return slices.Sorted(maps.Keys(p.retiring))
@@ -537,11 +528,10 @@ func (p *switchPool) liveIP(ip netip.Addr) bool {
 //
 // Membership is by IP across the WHOLE pool, not by a single address: with
 // several switches, any of them may source a request, and the gate must
-// not depend on which one. A retiring node is in it while a dialog, a
-// subscription or a carrier registration refers to it (and for
-// switchRetireGrace after it left), so the in-dialog requests and responses
-// of its calls still pass. Only the IP is
-// compared, not the port: FreeSWITCH may source a request from an
+// not depend on which one. A retiring node is in it while a dialog or a
+// subscription refers to it (and for switchRetireGrace after it left), so
+// the in-dialog requests and responses of its calls still pass. Only the IP
+// is compared, not the port: FreeSWITCH may source a request from an
 // ephemeral port while still listening on its configured one. Two nodes
 // behind one IP are therefore indistinguishable for trust purposes — fine,
 // they are equally trusted; per-node precision lives in the dial order and

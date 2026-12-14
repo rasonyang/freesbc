@@ -707,12 +707,12 @@ Carrier-originated in-dialog requests are restored toward the switch (`restoreTo
 
 The switch REGISTERs its gateway at a carrier through FreeSBC (`registerToCarrier`, `carrierreg.go`). The carrier must later send inbound calls to a Contact that reaches FreeSBC, and FreeSBC must know which switch node registered it and what the switch's own Contact was.
 
-- The switch node is the live `edge.switch` node whose IP equals the request's source, preferring an equal port, else the first by name (`switchPool.switchNodeFor`, `carrierreg.go`). A REGISTER from a node a reload removed is answered 503, so its carrier registrations expire.
+- The switch node is the `edge.switch` node at the request's source address, else the first live node by name whose IP equals the source's (`switchPool.switchNodeFor`, `carrierreg.go`). A node a reload removed (§7.6) is named only for an un-REGISTER (`Expires: 0` or the wildcard, `requestedExpires`, `edge/register.go`), whose `2xx` only removes, so the carrier stops sending to its Contact; any other REGISTER from it is answered 503.
 - The Contact toward the carrier becomes `sip:<user>@public.ip:<port>;fsbc=<token>` (plus `;transport=tcp|tls` for those carriers; the port is the carrier transport's listener port, else its default, `carrierSide`) (`carrierContactURI`, `carrierreg.go`). Its header parameters (`expires`, `q`) are kept; only the address changes. A wildcard `Contact: *` with `Expires: 0` goes upstream as is; a wildcard that is not a lone un-REGISTER is 400.
 - The token is `base32(sha256(node || "\n" || contact))` truncated to 26 characters, lower-cased (`carrierToken`, `carrierreg.go`). It is deterministic, so a FreeSBC restart does not strand the Contact the carrier holds: the switch's next refresh recreates the same token. It is an identifier, not a secret: anyone who can guess a node name and a Contact can compute it, so in principle it can be brute-forced to learn the switch's Contact; the carrier path admits only carrier sources.
 - On a `2xx` the binding `token → {carrier, node, original Contact, expiry}` is stored for the expiry the carrier granted (`GrantedExpires`, `internal/sip/register.go`, matched on this token's Contact). A `200` to `Expires: 0`, or a granted expiry of 0, removes it; a wildcard un-REGISTER removes every binding of that node at that carrier (`removeNode`). Challenges and failures change nothing. The response's Contact is restored to the switch's original with the granted expiry (`restoreContact`, `edge/register.go`).
 - The table (`carrierRegTable`, `carrierreg.go`) is in memory and is separate from the client `Location`: a client token is random and names a public client, a carrier token is derived and names a switch registration, and neither lookup resolves the other's token. Expired bindings are not found by `lookup` and are reclaimed by a 30 s ticker (`Server.Run`, `edge.go`, `carrierRegTable.prune`, `carrierreg.go`).
-- On a carrier request (`carrierRURI`, `carrierreg.go`) a token that names a live binding on a node still in the switch pool, live or retiring (§7.6), selects that node and restores the Contact (§6.2). Because the table is memory only, a request that arrives after a restart and before the switch's next REGISTER refresh finds no binding and is treated as addressed to the DID.
+- On a carrier request (`carrierRURI`, `carrierreg.go`) a token that names a live binding on a live node of the switch pool selects that node and restores the Contact (§6.2). A binding on a node a reload removed is treated as unknown from the reload on: that node can bridge no new call (§7.6), so the request is hashed over the live nodes. Because the table is memory only, a request that arrives after a restart and before the switch's next REGISTER refresh finds no binding and is treated as addressed to the DID.
 
 ```mermaid
 sequenceDiagram
@@ -1783,23 +1783,24 @@ sent to. The cooldown table is keyed by name, so a node that stays keeps its
 cooldown and breaker state. A removed node is in no dial order any more but
 **retires**: its IP stays in the pool, so the read filter still trusts it
 (§7.1), topology hiding still masks it (`isSwitchHost`, `hide.go`) and the
-carrier clamp still refuses it (§6.4), and `carrierRURI` still delivers the
-calls of a carrier registration it holds. It starts nothing new, or every
-call it placed would keep it in use: a request from an IP that is no live
-node's (`Server.fromRetiringNode`, `switchreload.go`) is answered 503 by
-`invitePrivate` (`carrier.go`, counted as `no_target`), `subscribeToClient`
-(`subscribe.go`) and `onInDialog` (`indialog.go`, a request with no To tag
-other than a NOTIFY), and a carrier REGISTER by `switchNodeFor`
-(`carrierreg.go`); its in-dialog requests, responses, ACK, CANCEL and
-OPTIONS keep-alive are unchanged, except that a subscription on it is never
-extended: `forwardInSubscription` (`subscribe.go`) answers a refresh from
+carrier clamp still refuses it (§6.4). A carrier registration it made pins
+nothing any more: `carrierRURI` hashes a call to it over the live nodes
+(§6.8). It starts nothing new, or every call it placed would keep it in use
+(so it places no new call and transfers or forwards none either): a request
+from an IP that is no live node's (`Server.fromRetiringNode`,
+`switchreload.go`) is answered 503 by `invitePrivate` (`carrier.go`, counted
+as `no_target`), `subscribeToClient` (`subscribe.go`) and `onInDialog`
+(`indialog.go`, a request with no To tag other than a NOTIFY), and a carrier
+REGISTER other than an un-REGISTER by `switchNodeFor` (`carrierreg.go`); its
+in-dialog requests, responses, ACK, CANCEL and OPTIONS keep-alive are
+unchanged, except that a subscription on it is never extended:
+`forwardInSubscription` (`subscribe.go`) answers a refresh from
 either end 481 without relaying it, so the subscriber subscribes afresh
 over the live nodes, and an unsubscribe or a NOTIFY is relayed but moves
 the record's deadline only earlier (`subTable.refresh`). What holds the
-node therefore ends: a call when it ends, a subscription at its deadline, a
-carrier binding at its expiry, since only a REGISTER that `switchNodeFor`
-admits refreshes one. In the single-IP layout a reload that puts a literal
-carrier or a carrier source on its IP fails while it retires
+node therefore ends: a call when it ends, a subscription at its deadline.
+In the single-IP layout a reload that puts a literal carrier or a carrier
+source on its IP fails while it retires
 (`Server.checkRetiringCarriers`, §4.4). `Server.sweepRetiring`
 (`switchreload.go`), on `Run`'s 30 s prune tick and only while a node
 retires, drops a retiring node once `switchRetireGrace` (`inviteTimeout`,
@@ -1808,10 +1809,9 @@ passed since it left and nothing has referred to it for `cancelLinger`
 (32 s, since the sweep that first found it unused: a call's transactions
 can outlast its dialog, as a cancelled INVITE held by `lingerForFinal`, a
 BYE retransmitted after a lost 200 or the ACK of a 487 do). A node is in
-use when a live carrier binding names it (`carrierRegTable.nodes`,
-`carrierreg.go`), or a live dialog (`dialogTable.privateIPs`, `dialog.go`:
-the confirmed route's private remote, or `dialog.earlyPrivate` while early)
-or subscription (`subTable.privateIPs`, `subscribe.go`) has its IP, unless a
+use when a live dialog (`dialogTable.privateIPs`, `dialog.go`: the confirmed
+route's private remote, or `dialog.earlyPrivate` while early) or
+subscription (`subTable.privateIPs`, `subscribe.go`) has its IP, unless a
 live node has that IP too. It then forgets the node's cooldown and breaker
 state (`cooldownTable.forget`, `cooldown.go`). A node re-added before that
 is live again. `Server.poolMu` serialises the reload's store with the
@@ -2717,10 +2717,10 @@ described in §6. What belongs to the dialog and forwarding machinery:
   (`inviteToUpstream`, `invite.go`): the dialog begins on the **public** plane and
   `setCarrier` is called, the leg's response mode is `respToCarrier`, and
   the destination is the node's carrier port. A call to a registration's
-  Contact is pinned to the registering node alone (`order = [node]`) with
-  that Contact as the Request-URI. The early-call cap does not apply
-  `maxEarlyPerSource` (`invite.go`); `shield.carrier_rate_limit` bounds
-  carriers instead.
+  Contact is pinned to the registering node alone (`order = [node]`), while
+  that node is live (§6.8), with that Contact as the Request-URI. The
+  early-call cap does not apply `maxEarlyPerSource` (`invite.go`);
+  `shield.carrier_rate_limit` bounds carriers instead.
 - **Switch → carrier** is `inviteToCarrier` (`carrier.go`): the dialog
   begins on the **private** plane, `buildPublicOffer(d, body, false)` builds
   the carrier-facing offer, the INVITE is forwarded with
@@ -4258,7 +4258,7 @@ process, so a roots change takes effect only at the next `run`.
 | A peer's SDP cannot point FreeSBC's public media socket at the private LAN or a third party before it sends | **Enforced** on the public plane (§8.4): a registered client's early media goes to its signalling IP at its SDP port (`latch.seed`, `media/session.go`); a carrier's SDP address is refused when it is private, CGNAT or FreeSBC's own (`publicDestPolicy`, `edge/mediapool.go`), unless `public.ip` is itself private (a lab) |
 | Public and private media pools do not collide | **Enforced by construction**: different bind IPs |
 | Switch nodes are UDP at literal IPs | **Enforced** by validation (`check` and `run`) and at topology build |
-| Switch pool members share one registration database, and a carrier registration and its calls stay on the registering node | **Assumed** for client registrations: after a failover the new node re-challenges and the phone's answer is valid there too (one extra round trip), and the pool is hashed, so changing the node set, which a reload does at once (§7.6), reshuffles users. **Enforced** for carrier registrations: a request with a live token goes to the registering node only |
+| Switch pool members share one registration database, and a carrier registration and its calls stay on the registering node | **Assumed** for client registrations: after a failover the new node re-challenges and the phone's answer is valid there too (one extra round trip), and the pool is hashed, so changing the node set, which a reload does at once (§7.6), reshuffles users. **Enforced** for carrier registrations: a request with a live token goes to the registering node only, while that node is in `edge.switch` |
 | RTP/RTCP ranges reachable end to end | **Assumed** |
 | IP fragmentation survives the path | **Assumed** |
 | Edge stream listeners (tcp, tls, ws, wss) are resource-capped | **Enforced** by constants: connection caps per source and in all, handshake, message and idle timeouts (§7.1a). The process file-descriptor limit is **assumed** to exceed the 10000-connection cap plus the RTP ports |
@@ -4360,7 +4360,7 @@ There is no carrier DNS metric.
 | Level | Examples |
 |---|---|
 | `Error` | `"proxy handler panic"` (+ stack); `"registration binding rejected"`; `"rejecting call: media ports exhausted"`; media relay panic (`"media relay panic; killing session"`); `"admin handler panic"` (+ stack); `"config watcher error"`, `"config reload failed, keeping previous config"`; `"config watcher exited"`, `"edge proxy exited"`, `"admin server exited"` |
-| `Warn` | `"config reload changes restart-only settings; …"`; `shield banned scanner`; `shield banned source for repeated failures` (once per source key and stage window, attribute `stage` `short` or `long`, §14.1); `shield locked AoR for repeated failed REGISTER credentials; …` (once per lock, attribute `stage`, §7.4); `"public request dropped by admission; …"` (the first drop per source IP and reason, remembered in a FIFO set capped at 4096, `maxWarnedSources`, `admission.go`); `"REGISTER enumeration limit reached; …"`; `"rejecting call: too many unanswered calls from one source"`; `"upstream INVITE unanswered; entering cooldown"` / `"upstream REGISTER unanswered; entering cooldown"` / `"upstream REGISTER unanswered; breaker open, REGISTERs not dialed"` (at most one per node per 30 s, plus one at each breaker opening); `"forward INVITE upstream"` / `"forward INVITE to client"` / `"forward INVITE to carrier"` / `"forward carrier REGISTER"` failures; `"carrier has no resolved address"`; `"carrier DNS lookup failed; keeping the last good addresses"`; `"carrier request names an unknown or expired registration token; …"`; `"2xx ACK never arrived; …"` (the first miss per plane, then at most one per minute, with `suppressed`); `"webrtc leg failed"`; `"media packets rejected by latch"` (a latch that holds a source refused packets; at most one per second per session and ten per second per plane, with `count`, §8.4); the fingerprint-mismatch teardown; `"rejecting call to WebSocket client: …"` (a WebSocket client with no ws/wss listener cannot be offered DTLS-SRTP) |
+| `Warn` | `"config reload changes restart-only settings; …"`; `shield banned scanner`; `shield banned source for repeated failures` (once per source key and stage window, attribute `stage` `short` or `long`, §14.1); `shield locked AoR for repeated failed REGISTER credentials; …` (once per lock, attribute `stage`, §7.4); `"public request dropped by admission; …"` (the first drop per source IP and reason, remembered in a FIFO set capped at 4096, `maxWarnedSources`, `admission.go`); `"REGISTER enumeration limit reached; …"`; `"rejecting call: too many unanswered calls from one source"`; `"upstream INVITE unanswered; entering cooldown"` / `"upstream REGISTER unanswered; entering cooldown"` / `"upstream REGISTER unanswered; breaker open, REGISTERs not dialed"` (at most one per node per 30 s, plus one at each breaker opening); `"forward INVITE upstream"` / `"forward INVITE to client"` / `"forward INVITE to carrier"` / `"forward carrier REGISTER"` failures; `"carrier has no resolved address"`; `"carrier DNS lookup failed; keeping the last good addresses"`; `"carrier request names an unknown or expired registration token, or one of a removed switch node; …"`; `"2xx ACK never arrived; …"` (the first miss per plane, then at most one per minute, with `suppressed`); `"webrtc leg failed"`; `"media packets rejected by latch"` (a latch that holds a source refused packets; at most one per second per session and ten per second per plane, with `count`, §8.4); the fingerprint-mismatch teardown; `"rejecting call to WebSocket client: …"` (a WebSocket client with no ws/wss listener cannot be offered DTLS-SRTP) |
 | `Info` | `"edge proxy listening"`, `"media planes ready"`, `"freesbc started"`, `"shutting down"`, `"admin server listening"`, `"config reloaded"`, `"carriers reloaded"`, `"switch nodes reloaded"`, `"retired switch nodes dropped: nothing uses them any more"`; `"proxying INVITE upstream"` / `"proxying INVITE to client"` / `"proxying INVITE to carrier"`; `"carrier registration"` with the granted expiry; `"carrier resolved"`; `"registration accepted"` / `"removed"` / `"rejected"`; `"webrtc media established"`; `"media latch moved"` (a better-ranked source replaced the latched one); `"rejecting call: media not negotiable"`; `"ending the call; sending BYE to both ends"` with the `reason`; `"call ended"` with `reason`, `terminated_by`, `duration`, `webrtc`, `carrier` and media stats |
 | `Debug` | `"media latch set"` (a side's first latch); dialog ACK/BYE bookkeeping; `"2xx ACK never arrived"` for every miss; shield rate-limit drops and scanner-datagram drops; edge `"public request dropped by admission"` after the first per source; `"in-dialog request without a dialog record; hashing upstream"` and its carrier variant; `"pruned expired registration bindings"` / `"pruned expired carrier registrations"`; `"carrier DNS lookup still failing"`; `"forward carrier OPTIONS"`; dropped unroutable responses |
 

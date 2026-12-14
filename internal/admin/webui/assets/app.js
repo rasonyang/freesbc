@@ -994,11 +994,11 @@
       var cooling = n.state === "cooling_down";
       var state = badgeCell(cooling ? "cooling down" : n.state, cooling ? "warning" : "success");
       if (n.retiring) {
-        // Removed from edge.switch by a reload; listed while a call, a
-        // subscription or a carrier registration still uses it.
+        // Removed from edge.switch by a reload; listed while a call or a
+        // subscription still uses it.
         var r = el("span", "badge", "retiring");
         r.setAttribute("data-variant", "outline");
-        r.title = "Removed from edge.switch; kept while a call, subscription or carrier registration uses it";
+        r.title = "Removed from edge.switch; kept while a call or subscription uses it";
         state.appendChild(document.createTextNode(" "));
         state.appendChild(r);
       }

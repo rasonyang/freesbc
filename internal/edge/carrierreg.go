@@ -89,20 +89,6 @@ func (t *carrierRegTable) lookup(token string) (carrierBinding, bool) {
 	return b, true
 }
 
-// nodes is the set of switch node names the bindings live at now name: the
-// nodes the table refers to (sweepRetiring).
-func (t *carrierRegTable) nodes(now time.Time) map[string]struct{} {
-	out := map[string]struct{}{}
-	t.mu.Lock()
-	for _, b := range t.byToken {
-		if now.Before(b.expires) {
-			out[b.node] = struct{}{}
-		}
-	}
-	t.mu.Unlock()
-	return out
-}
-
 // prune drops expired bindings and reports how many.
 func (t *carrierRegTable) prune() int {
 	now := time.Now()
@@ -171,21 +157,28 @@ func (c *carrierSnapshot) carrierDest(name string) (string, bool) {
 }
 
 // switchNodeFor names the edge.switch node a request from the private
-// socket came from: the live node of p with the source's IP, preferring an
-// equal port, else the first (by name). A retiring node is never named, so
-// a node a reload removed makes no new carrier registration.
-func (p *switchPool) switchNodeFor(src netip.AddrPort) (string, bool) {
+// socket came from: the node of p, live or retiring, at the source's
+// address, else the first node (by name, live ones first) at its IP. A
+// retiring node is named only when retiring is set (an un-REGISTER), else ok
+// is false: a node a reload removed makes and refreshes no carrier
+// registration, but may still remove one.
+func (p *switchPool) switchNodeFor(src netip.AddrPort, retiring bool) (string, bool) {
 	first := ""
-	for _, name := range p.names {
-		a := p.nodes[name].addr
-		if a.Addr().Unmap() != src.Addr().Unmap() {
-			continue
-		}
-		if a.Port() == src.Port() {
-			return name, true
-		}
-		if first == "" {
-			first = name
+	for _, names := range [][]string{p.names, p.retiringNames()} {
+		for _, name := range names {
+			e, live := p.nodes[name]
+			if !live {
+				e = p.retiring[name].endpoint
+			}
+			if e.addr.Addr().Unmap() != src.Addr().Unmap() {
+				continue
+			}
+			if e.addr.Port() == src.Port() {
+				return name, live || retiring
+			}
+			if first == "" && (live || retiring) {
+				first = name
+			}
 		}
 	}
 	return first, first != ""
@@ -215,13 +208,16 @@ func (s *Server) registerToCarrier(req *sip.Request, tx sip.ServerTransaction, i
 		return
 	}
 	pub, ok := s.carrierSide(snap, carrier)
-	node, nodeOK := s.switches().switchNodeFor(in.src)
+	wildcard := hasWildcardContact(req)
+	requested, unregister := requestedExpires(req)
+	// A retiring node's un-REGISTER passes, so the carrier stops sending to
+	// its Contact; anything else from it is refused. On the un-REGISTER path
+	// the 2xx below only removes a binding, whatever expiry it lists.
+	node, nodeOK := s.switches().switchNodeFor(in.src, unregister)
 	if !ok || !nodeOK {
 		s.reject(req, tx, 503, "Service Unavailable")
 		return
 	}
-	wildcard := hasWildcardContact(req)
-	requested, unregister := requestedExpires(req)
 	if wildcard && (!unregister || len(req.GetHeaders("Contact")) != 1) {
 		s.reject(req, tx, 400, "Bad Request")
 		return
@@ -296,9 +292,10 @@ func (s *Server) registerToCarrier(req *sip.Request, tx sip.ServerTransaction, i
 // carrierRURI resolves the outbound-registration token in a carrier's
 // Request-URI against the switch pool p. found is false for no token, or an
 // unknown or expired one (logged: the request then falls back to the hash
-// pool, Request-URI unchanged). A node that is not in p is treated the
-// same; a retiring one is still found, so a registration made through a
-// node a reload removed keeps its calls on that node until it expires.
+// pool, Request-URI unchanged). A binding whose node is not a live node of
+// p is treated the same (and logged with them): a registration made through
+// a node a reload removed pins nothing from the reload on, since that node
+// can bridge no call (fromRetiringNode).
 func (s *Server) carrierRURI(p *switchPool, req *sip.Request, carrier string) (carrierBinding, bool) {
 	tok, ok := tokenOf(req.Recipient)
 	if !ok {
@@ -306,11 +303,11 @@ func (s *Server) carrierRURI(p *switchPool, req *sip.Request, carrier string) (c
 	}
 	b, found := s.carrierRegs.lookup(tok)
 	if found {
-		if _, inPool := p.node(b.node); inPool {
+		if _, live := p.nodes[b.node]; live {
 			return b, true
 		}
 	}
-	s.log.Warn("carrier request names an unknown or expired registration token; treating it as addressed to the DID",
+	s.log.Warn("carrier request names an unknown or expired registration token, or one of a removed switch node; treating it as addressed to the DID",
 		"carrier", carrier, "sip_call_id", fsip.CallID(req))
 	return carrierBinding{}, false
 }

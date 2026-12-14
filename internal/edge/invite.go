@@ -468,9 +468,9 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 		if ctx.Err() != nil {
 			break // the caller is gone (or the backstop fired) mid-series
 		}
-		// Every name is a node of pool: a live one from its dial order, or
-		// the pinned node carrierRURI found in it, live or retiring.
-		entry, _ := pool.node(name)
+		// Every name is a live node of pool: from its dial order, or the
+		// pinned node carrierRURI found live in it.
+		entry := pool.nodes[name]
 
 		// Every attempt re-forwards the ORIGINAL request (prepareForward
 		// clones, so the client's INVITE stays intact): a fresh Via branch

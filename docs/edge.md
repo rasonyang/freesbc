@@ -113,7 +113,7 @@ There is no AoR fallback.
 - Admitted only from a carrier source; anything else that is not a registered client is dropped silently. A carrier's resolved address counts only on that carrier's transport: a `tls` carrier is admitted only on a TLS connection, whether FreeSBC opened it or the carrier made it to `edge.listen.tls`, and its address over UDP is not a carrier source. `edge.carrier_sources` addresses match by IP on any public transport. A carrier on `tcp` or `tls` needs the matching `edge.listen` entry for its own inbound connections; without one it can only send on the connection FreeSBC opened.
 - Every carrier to switch request is sent to `<node IP>:<edge.switch_carrier_port>`, never to the client port.
 - A Request-URI carrying an outbound-registration token goes to the node that registered, with the Request-URI restored to that node's original Contact (so Asterisk `line=yes` and FreeSWITCH `${sip_gateway}` identification work).
-- With no token (the carrier addressed the DID) the request goes to a node chosen by the `hash-user` pool, Request-URI unchanged. An unknown or expired token is treated as no token.
+- With no token (the carrier addressed the DID) the request goes to a node chosen by the `hash-user` pool, Request-URI unchanged. An unknown or expired token, or one whose node a reload removed from `edge.switch`, is treated as no token.
 - FreeSBC adds `X-FreeSBC-Carrier: <name>`. A request from a `carrier_sources` address that matches no entry by address gets `X-FreeSBC-Carrier: unknown`.
 
 ## Topology hiding on public legs
