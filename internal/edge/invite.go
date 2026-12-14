@@ -78,7 +78,7 @@ func (s *Server) onInvite(req *sip.Request, tx sip.ServerTransaction, in inbound
 		return
 	}
 	if in.private() {
-		s.invitePrivate(req, tx, snap)
+		s.invitePrivate(req, tx, src, snap)
 		return
 	}
 	s.inviteToUpstream(req, tx, src, snap, carrier)
@@ -103,7 +103,8 @@ const (
 	// rejectWebRTCDisabled: a call to a browser with WebRTC off (488).
 	rejectWebRTCDisabled
 	// rejectNoTarget: nowhere to send it: an unknown switch target, a
-	// client with no binding, a carrier with no address (404, 503).
+	// client with no binding, a carrier with no address, or a switch node a
+	// reload removed, which starts nothing new (404, 503).
 	rejectNoTarget
 	// rejectTooManyHops: Max-Forwards is exhausted (483).
 	rejectTooManyHops
@@ -434,6 +435,13 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 
 	cooldown := switchCooldown
 
+	// The switch pool, taken once: the dial order below and every node it
+	// names come from this one pool, so a reload during the series cannot
+	// leave an attempt without a destination: a node it removed stays
+	// retiring, and trusted, for at least switchRetireGrace after the swap,
+	// which is the series' own backstop (inviteTimeout), started before it.
+	pool := s.switches()
+
 	// A carrier's call to a registration's Contact names the registering
 	// node and carries the switch's own Contact back: it goes to that node
 	// only, with that Contact as the Request-URI (carrierreg.go).
@@ -441,7 +449,7 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 	isPinned := false
 	resp := respToClient
 	if carrier != "" {
-		pinned, isPinned = s.carrierRURI(req, carrier)
+		pinned, isPinned = s.carrierRURI(pool, req, carrier)
 		resp = respToCarrier
 	}
 
@@ -452,7 +460,7 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 	if carrier != "" {
 		hashUser = carrierHashUser(req)
 	}
-	order := s.upstreamOrder(hashUser)
+	order := s.upstreamOrder(pool, hashUser)
 	if isPinned {
 		order = []string{pinned.node}
 	}
@@ -460,7 +468,9 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 		if ctx.Err() != nil {
 			break // the caller is gone (or the backstop fired) mid-series
 		}
-		entry := s.topo.upstreamEntryFor(name)
+		// Every name is a live node of pool: from its dial order, or the
+		// pinned node carrierRURI found live in it.
+		entry := pool.nodes[name]
 
 		// Every attempt re-forwards the ORIGINAL request (prepareForward
 		// clones, so the client's INVITE stays intact): a fresh Via branch

@@ -2,6 +2,7 @@ package edge
 
 import (
 	"context"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -154,6 +155,20 @@ func (t *subTable) begin(callID, subTag, event, token string, subscriber plane, 
 	return sub, subBeginOK
 }
 
+// privateIPs adds to into the IP of the private end of every live
+// subscription: the switch nodes the table refers to (sweepRetiring).
+func (t *subTable) privateIPs(into map[netip.Addr]struct{}) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, subs := range t.byCallID {
+		for _, sub := range subs {
+			if ap, err := netip.ParseAddrPort(sub.route.privateRemote); err == nil && !sub.ended {
+				into[ap.Addr().Unmap()] = struct{}{}
+			}
+		}
+	}
+}
+
 // confirm makes a pending record active once its 2xx is relayed: it learns
 // the notifier's tag and Contact, and lives for the granted expiry plus
 // subExpiryMargin. An Expires of zero keeps the record for the margin
@@ -256,12 +271,13 @@ func (t *subTable) learnContact(sub *subscription, u sip.Uri) {
 
 // refresh moves a record's deadline to expires from now plus
 // subExpiryMargin (a refresh answered 2xx, or a NOTIFY's
-// Subscription-State expires).
-func (t *subTable) refresh(sub *subscription, expires time.Duration, now time.Time) {
+// Subscription-State expires). With extend false the deadline only moves
+// earlier: a subscription on a retiring switch node (forwardInSubscription).
+func (t *subTable) refresh(sub *subscription, expires time.Duration, now time.Time, extend bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !sub.ended {
-		sub.deadline = now.Add(expires + subExpiryMargin)
+	if d := now.Add(expires + subExpiryMargin); !sub.ended && (extend || d.Before(sub.deadline)) {
+		sub.deadline = d
 	}
 }
 
@@ -395,7 +411,7 @@ func (s *Server) onSubscribe(req *sip.Request, tx sip.ServerTransaction, in inbo
 		return
 	}
 	if in.private() {
-		s.subscribeToClient(req, tx)
+		s.subscribeToClient(req, tx, in.src)
 		return
 	}
 	b, verdict := s.admitPublicOutOfDialog(req, in.src, dropSubscribeNotAdmitted)
@@ -416,7 +432,7 @@ func (s *Server) onSubscribe(req *sip.Request, tx sip.ServerTransaction, in inbo
 		return
 	}
 	pub, ok := s.publicSideFor(req)
-	name, entry, found := s.selectUpstream(hashUserFor(req))
+	name, entry, found := s.selectUpstream(s.switches(), hashUserFor(req))
 	if !ok || !found {
 		s.reject(req, tx, 503, "Service Unavailable")
 		return
@@ -442,8 +458,13 @@ func (s *Server) onSubscribe(req *sip.Request, tx sip.ServerTransaction, in inbo
 }
 
 // subscribeToClient handles a SUBSCRIBE from the switch that names a
-// client by its fsbc= token and delivers it there.
-func (s *Server) subscribeToClient(req *sip.Request, tx sip.ServerTransaction) {
+// client by its fsbc= token and delivers it there. One from a node a reload
+// removed is refused 503 (fromRetiringNode).
+func (s *Server) subscribeToClient(req *sip.Request, tx sip.ServerTransaction, src netip.AddrPort) {
+	if s.fromRetiringNode(src) {
+		s.reject(req, tx, 503, "Service Unavailable")
+		return
+	}
 	switch kind, _ := s.classifySwitchRequest(s.carriers.snapshot(), req); kind {
 	case targetClient:
 	case targetCarrier:
@@ -609,7 +630,22 @@ func (s *Server) relaySubscribe(req *sip.Request, tx sip.ServerTransaction, out 
 // only), and a 2xx NOTIFY follows its Subscription-State (terminated ends
 // the record, expires= moves the deadline). Bodies are not touched, except
 // that an SDP body in a response never crosses.
+//
+// A subscription whose private end is a switch node a reload removed
+// (fromRetiringNode) is never extended, or it would keep the node retiring
+// for ever (sweepRetiring): a refresh, from either end, is answered 481 and
+// not relayed, so the subscriber subscribes afresh over the live nodes; an
+// unsubscribe (Expires: 0) and a NOTIFY are relayed, but move the deadline
+// only earlier.
 func (s *Server) forwardInSubscription(req *sip.Request, tx sip.ServerTransaction, sub *subscription, v subscription, fromSubscriber bool) {
+	retiring := false
+	if ap, err := netip.ParseAddrPort(v.route.privateRemote); err == nil {
+		retiring = s.fromRetiringNode(ap)
+	}
+	if retiring && req.Method == sip.SUBSCRIBE && !unsubscribes(req) {
+		s.reject(req, tx, 481, "Subscription Does Not Exist")
+		return
+	}
 	senderPublic := (v.subscriberPlane == planePublic) == fromSubscriber
 	if senderPublic {
 		// The public end's NAT mapping may have changed since the record
@@ -705,14 +741,14 @@ func (s *Server) forwardInSubscription(req *sip.Request, tx sip.ServerTransactio
 		s.subs.end(sub)
 	case final.StatusCode/100 != 2:
 	case req.Method == sip.SUBSCRIBE:
-		s.subs.refresh(sub, subExpires(final, req), time.Now())
+		s.subs.refresh(sub, subExpires(final, req), time.Now(), !retiring)
 	case req.Method == sip.NOTIFY:
 		state, exp, hasExp := subscriptionState(req)
 		switch {
 		case state == "terminated":
 			s.subs.end(sub)
 		case hasExp:
-			s.subs.refresh(sub, exp, time.Now())
+			s.subs.refresh(sub, exp, time.Now(), !retiring)
 		}
 	}
 }
@@ -726,6 +762,17 @@ func eventOf(req *sip.Request) string {
 	}
 	ev, _, _ := strings.Cut(h.Value(), ";")
 	return strings.TrimSpace(ev)
+}
+
+// unsubscribes reports whether a SUBSCRIBE ends its subscription
+// (Expires: 0).
+func unsubscribes(req *sip.Request) bool {
+	h := req.GetHeader("Expires")
+	if h == nil {
+		return false
+	}
+	d, ok := fsip.DeltaSeconds(h.Value())
+	return ok && d == 0
 }
 
 // subExpires is the lifetime a SUBSCRIBE was granted: the 2xx's Expires,

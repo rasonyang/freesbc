@@ -15,9 +15,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// A reload that edits only hot settings (shield, edge.carriers,
-// edge.carrier_sources) reports no restart-only change; every other section
-// names its changed key.
+// A reload that edits only hot settings (shield, edge.switch,
+// edge.switch_carrier_port, edge.carriers, edge.carrier_sources) reports no
+// restart-only change; every other section names its changed key.
 func TestRestartOnlyChanges(t *testing.T) {
 	base := minimalYAML + "tls: { cert: a, key: b }\n"
 	cases := []struct {
@@ -32,8 +32,9 @@ func TestRestartOnlyChanges(t *testing.T) {
 		{"private", strings.Replace(base, "10.77.0.2", "10.77.0.3", 1), []string{"private"}},
 		{"rtp", base + "rtp: 30000-30999\n", []string{"rtp"}},
 		{"tls", strings.Replace(base, "cert: a", "cert: c", 1), []string{"tls"}},
-		{"switch", strings.Replace(base, "10.77.0.10:5060", "10.77.0.11:5060", 1), []string{"edge.switch"}},
-		{"switch_carrier_port", strings.Replace(base, "edge:\n", "edge:\n  switch_carrier_port: 5080\n", 1), []string{"edge.switch_carrier_port"}},
+		{"hot only: switch", strings.Replace(base, "10.77.0.10:5060", "10.77.0.11:5060", 1), nil},
+		{"hot only: switch added", strings.Replace(base, "10.77.0.10:5060", "10.77.0.10:5060, 10.77.0.11:5060", 1), nil},
+		{"hot only: switch_carrier_port", strings.Replace(base, "edge:\n", "edge:\n  switch_carrier_port: 5080\n", 1), nil},
 		{"listen", strings.Replace(base, "udp: 5060", "udp: 5070", 1), []string{"edge.listen"}},
 		{"advertise", strings.Replace(base, "listen: { udp: 5060 }", "listen: { udp: 5060 }\n  advertise: { udp: 16060 }", 1), []string{"edge.advertise"}},
 		{"hot only: carriers", strings.Replace(base, "listen: { udp: 5060 }", "listen: { udp: 5060 }\n  carriers: { a: 1.2.3.4 }", 1), nil},

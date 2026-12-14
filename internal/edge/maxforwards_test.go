@@ -140,10 +140,10 @@ func TestMaxForwardsSurvivesUpstreamFailover(t *testing.T) {
 	const deadA = "10.255.255.1:5060" // unreachable: the send fails at once
 	h, switches := startHarnessSwitches(t, []string{deadA, addrB})
 	fsB := switches[addrB]
-	if h.srv.topo.upstreamNames[0] != deadA {
-		t.Fatalf("pool %v: %s must sort first for this test", h.srv.topo.upstreamNames, deadA)
+	if h.srv.switches().names[0] != deadA {
+		t.Fatalf("pool %v: %s must sort first for this test", h.srv.switches().names, deadA)
 	}
-	user := userForNode(t, h.srv.topo, 0)
+	user := userForNode(t, h.srv.switches(), 0)
 
 	phone := newUDPClient(t)
 	req := withMaxForwards(phone.buildRegister(user, "example.com", 600, ""), 5)

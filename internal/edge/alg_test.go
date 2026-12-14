@@ -359,7 +359,7 @@ func TestALGClientLegResponses(t *testing.T) {
 }
 
 func TestPopOwnViaByBranch(t *testing.T) {
-	s := &Server{topo: testTopology(t)}
+	s := topoServer(t, topoYAML)
 	mk := func(branch string, below ...*sip.ViaHeader) *sip.Response {
 		res := sip.NewResponse(200, "OK")
 		top := &sip.ViaHeader{ProtocolName: "SIP", ProtocolVersion: "2.0", Transport: "UDP",
@@ -407,7 +407,7 @@ func TestPopOwnViaByBranch(t *testing.T) {
 }
 
 func TestRecordRouteMarker(t *testing.T) {
-	s := &Server{topo: testTopology(t)}
+	s := topoServer(t, topoYAML)
 	udp, _ := s.topo.publicSide("udp")
 	rr := udp.recordRoute().Address
 	if !hasRecordRouteMarker(rr) || !strings.Contains(rr.String(), ";"+recordRouteMarker) {
@@ -463,7 +463,8 @@ func TestRecordRouteMarker(t *testing.T) {
 
 func TestUnroutableWarnRateLimited(t *testing.T) {
 	var buf bytes.Buffer
-	s := &Server{topo: testTopology(t), log: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))}
+	s := topoServer(t, topoYAML)
+	s.log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	mk := func(host string, port int, branch string) *sip.Response {
 		res := sip.NewResponse(200, "OK")
 		v := &sip.ViaHeader{ProtocolName: "SIP", ProtocolVersion: "2.0", Transport: "UDP",

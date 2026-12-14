@@ -112,8 +112,16 @@ func (h *healthSource) conditions() []admin.HealthCondition {
 func (h *healthSource) derive(in healthInputs) []admin.HealthCondition {
 	var out []admin.HealthCondition
 
-	cooling := 0
+	// A retiring node (removed from edge.switch, still used by a call, a
+	// subscription or a carrier registration) is reported, marked, but is
+	// not one of the nodes new requests are hashed over, so it never makes
+	// "every node" cooling.
+	cooling, live := 0, 0
 	for _, n := range in.Switch {
+		if n.Retiring {
+			continue
+		}
+		live++
 		if n.State == edge.NodeCoolingDown {
 			cooling++
 		}
@@ -127,7 +135,10 @@ func (h *healthSource) derive(in healthInputs) []admin.HealthCondition {
 			Severity: admin.HealthDegraded,
 			Message:  fmt.Sprintf("switch node %s answered nothing and is cooling down", n.Address),
 		}
-		if cooling == len(in.Switch) {
+		switch {
+		case n.Retiring:
+			c.Message = fmt.Sprintf("retiring switch node %s answered nothing and is cooling down", n.Address)
+		case cooling == live:
 			c.Severity = admin.HealthCritical
 			c.Detail = "every switch node is cooling down"
 		}

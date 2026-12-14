@@ -164,6 +164,16 @@ func (h *cooldownTable) Recover(name string) {
 	delete(h.until, name)
 }
 
+// forget drops every record of the target: a switch node that left the
+// pool for good (sweepRetiring).
+func (h *cooldownTable) forget(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.until, name)
+	delete(h.lastFail, name)
+	delete(h.reg, name)
+}
+
 // Switch node states.
 const (
 	NodeHealthy     = "healthy"
@@ -179,6 +189,9 @@ type SwitchNodeInfo struct {
 	CooldownUntil     time.Time
 	// LastFailure is when the node was last penalized; zero if never.
 	LastFailure time.Time
+	// Retiring marks a node a reload removed from edge.switch that is not
+	// dropped yet (switchreload.go).
+	Retiring bool
 }
 
 // snapshot reports the state of each of names, in the order given, as of

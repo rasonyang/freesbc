@@ -153,7 +153,7 @@ func TestSubscribeDialogFlow(t *testing.T) {
 			fsA, fsB := switches[addrA], switches[addrB]
 			subscribeAccepted(fsA, "notifier-tag")
 			subscribeAccepted(fsB, "notifier-tag")
-			user := userForNode(t, h.srv.topo, nodeIndex(t, h.srv.topo, addrA))
+			user := userForNode(t, h.srv.switches(), nodeIndex(t, h.srv.switches(), addrA))
 			phone := newUDPClient(t)
 			registerUser(t, phone, user, h.publicUDP)
 			drain(phone.inbound)
@@ -596,7 +596,7 @@ func TestSubTableDeadlines(t *testing.T) {
 	if n := tab.prune(now.Add(600 * time.Second)); n != 0 {
 		t.Errorf("pruned %d records at the granted expiry, want 0 (margin)", n)
 	}
-	tab.refresh(sub, 0, now)
+	tab.refresh(sub, 0, now, true)
 	if n := tab.prune(now.Add(subExpiryMargin - time.Second)); n != 0 {
 		t.Errorf("pruned %d records inside the margin", n)
 	}

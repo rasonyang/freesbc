@@ -32,7 +32,8 @@ const reloadDebounce = 200 * time.Millisecond
 //
 // prepare, when not nil, is the pre-publish hook of the planes that apply a
 // reload themselves rather than reading the store (app passes the edge's,
-// for edge.carriers and edge.carrier_sources, issue #424). It is called with
+// for edge.switch, edge.switch_carrier_port, edge.carriers and
+// edge.carrier_sources, issues #424 and #425). It is called with
 // a config that parsed and validated, before anything is published, and
 // must change nothing: an error fails the reload like a bad file, so the
 // previous snapshot stays published and the failure is recorded. On success

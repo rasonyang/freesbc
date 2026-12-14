@@ -134,7 +134,10 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 	// refresh lands on is the one that holds the binding, and a node that
 	// just failed is only dialed once its alternatives have been tried.
 	dialed := false
-	for attempt, name := range s.upstreamOrder(user) {
+	// One pool for the whole series: every name its dial order yields is a
+	// node of it, whatever a reload does meanwhile.
+	pool := s.switches()
+	for attempt, name := range s.upstreamOrder(pool, user) {
 		if ctx.Err() != nil {
 			break // the shared budget is spent; the phone will retry
 		}
@@ -146,7 +149,7 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 			continue
 		}
 		dialed = true
-		entry := s.topo.upstreamEntryFor(name)
+		entry := pool.nodes[name]
 
 		// A FRESH forward per attempt (prepareForward clones, so the
 		// client's request is never mutated): new Via branch per node, the

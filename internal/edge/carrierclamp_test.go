@@ -31,10 +31,15 @@ func publicClampConfig(t *testing.T) *config.Config {
 	return clampConfig(t, "{ip: 203.0.113.7, bind: 198.51.100.4}", "10.77.0.2", "10.77.0.10:5060")
 }
 
+// configSwitches is the clamp's switch test over cfg's edge.switch alone.
+func configSwitches(cfg *config.Config) func(netip.Addr) bool {
+	return newSwitchPool(switchEndpoints(cfg), nil).fromUpstream
+}
+
 // newClampDirectory is newTestDirectory with the clamp cfg implies.
 func newClampDirectory(cfg *config.Config, stub *dnsStub, clk *fakeClock, carriers ...config.Carrier) *carrierDirectory {
 	d := newTestDirectory(stub, clk, nil, carriers...)
-	d.policy = newCarrierAddrPolicy(cfg, cfg.PrivateAddr().Addr())
+	d.policy = newCarrierAddrPolicy(cfg, cfg.PrivateAddr().Addr(), configSwitches(cfg))
 	return d
 }
 
@@ -243,7 +248,7 @@ func TestCarrierClampPrivatePublicIPLiftsPrivate(t *testing.T) {
 // lifted: 127.0.0.1 is not a private class.
 func TestCarrierClampLoopbackPlaneAllowsLoopback(t *testing.T) {
 	cfg := clampConfig(t, "{ip: 127.0.0.1}", "127.0.0.2", "127.0.0.1:5070")
-	p := newCarrierAddrPolicy(cfg, netip.MustParseAddr("127.0.0.1"))
+	p := newCarrierAddrPolicy(cfg, netip.MustParseAddr("127.0.0.1"), configSwitches(cfg))
 	for _, c := range []struct{ ip, reason string }{
 		{"127.0.0.1", ""},
 		{"127.0.0.2", ""},
@@ -258,7 +263,7 @@ func TestCarrierClampLoopbackPlaneAllowsLoopback(t *testing.T) {
 	}
 	// public.bind alone on loopback is enough, as for the media plane.
 	cfg = clampConfig(t, "{ip: 203.0.113.7, bind: 127.0.0.1}", "10.77.0.2", "10.77.0.10:5060")
-	if got := newCarrierAddrPolicy(cfg, cfg.PrivateAddr().Addr()).refuses(netip.MustParseAddr("127.0.0.1")); got != "" {
+	if got := newCarrierAddrPolicy(cfg, cfg.PrivateAddr().Addr(), configSwitches(cfg)).refuses(netip.MustParseAddr("127.0.0.1")); got != "" {
 		t.Errorf("refuses(127.0.0.1) with public.bind on loopback = %q, want accepted", got)
 	}
 }
@@ -342,7 +347,7 @@ func TestCarrierClampLeavesLiteralCarriers(t *testing.T) {
 	lit := config.Carrier{Name: "lan", Host: "10.0.0.9", Port: 5060, Addr: netip.MustParseAddr("10.0.0.9")}
 	d := newTestDirectory(stub, &fakeClock{t: time.Unix(1000, 0)},
 		[]netip.Prefix{netip.MustParsePrefix("10.0.0.9/32")}, lit)
-	d.policy = newCarrierAddrPolicy(cfg, cfg.PrivateAddr().Addr())
+	d.policy = newCarrierAddrPolicy(cfg, cfg.PrivateAddr().Addr(), configSwitches(cfg))
 	d.refresh(context.Background())
 	if s, i := stub.calls(); s != 0 || i != 0 {
 		t.Fatalf("a literal carrier triggered %d SRV and %d address lookups", s, i)

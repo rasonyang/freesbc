@@ -17,9 +17,11 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/emiago/sipgo/sip"
 
@@ -157,9 +159,10 @@ func (s side) via(branch string) *sip.ViaHeader {
 
 // endpoint is one switch node FreeSBC dials. addr is the signaling
 // address (edge.switch entry), host the same as "IP:port", which is what
-// the forwarder puts in Destination and what the call table records as a
-// remote. carrierPort is the port carrier-originated traffic is delivered
-// to on this node (edge.switch_carrier_port, else addr's port).
+// the forwarder puts in Destination, what the call table records as a
+// remote and the node's name in a switchPool. carrierPort is the port
+// carrier-originated traffic is delivered to on this node
+// (edge.switch_carrier_port, else addr's port).
 type endpoint struct {
 	addr        netip.AddrPort
 	host        string
@@ -172,11 +175,12 @@ func (e endpoint) carrierAddr() netip.AddrPort {
 }
 
 // topology is the resolved network model the proxy runs with, built once at
-// startup from the config. Listener addresses cannot be changed under a
-// running socket, so nothing is re-read per request, and nothing needs a
-// lock: it is fully constructed in New, before any goroutine that can read
-// it exists. The one thing that changes is the public side set, which only
-// grows (addCarrierSides).
+// startup from the config: the sides FreeSBC advertises and sends from.
+// Listener addresses cannot be changed under a running socket, so nothing is
+// re-read per request, and nothing needs a lock: it is fully constructed in
+// New, before any goroutine that can read it exists. The one thing that
+// changes is the public side set, which only grows (addCarrierSides). The
+// switch nodes are not here: a reload changes them (switchPool).
 type topology struct {
 	// public holds one side per enabled public transport, plus the
 	// synthetic side of each tcp or tls carrier transport with no listener
@@ -185,13 +189,6 @@ type topology struct {
 	public atomic.Pointer[map[string]side]
 	// private is the single FreeSWITCH-facing side.
 	private side
-
-	// upstreams is the switch node set, keyed by the node's "IP:port",
-	// which is also the name the cooldown table and the logs use.
-	// upstreamNames is the same set's names, sorted once here: hashing and
-	// failover order must be deterministic, and Go map iteration is not.
-	upstreams     map[string]endpoint
-	upstreamNames []string
 
 	// media advertised addresses.
 	publicMediaIP  netip.Addr
@@ -238,30 +235,9 @@ func parseIPHost(host string) (netip.Addr, bool) {
 }
 
 // buildTopology resolves the config into the runtime model. priv is the
-// private socket (Config.PrivateAddr unless a test overrides it). It performs
-// no DNS: every switch node is a literal address, so a poisoned resolver
-// can never redirect the private leg.
+// private socket (Config.PrivateAddr unless a test overrides it).
 func buildTopology(cfg *config.Config, priv netip.AddrPort) *topology {
-	upstreams := map[string]endpoint{}
-	for _, ap := range cfg.Switches() {
-		cp := uint16(cfg.Edge.SwitchCarrierPort)
-		if cp == 0 {
-			cp = ap.Port()
-		}
-		upstreams[ap.String()] = endpoint{addr: ap, host: ap.String(), carrierPort: cp}
-	}
-	// Sorted once, here: the hash pool and the failover order are read from
-	// this slice on the request path, where map iteration order must never
-	// leak into routing decisions.
-	upstreamNames := make([]string, 0, len(upstreams))
-	for name := range upstreams {
-		upstreamNames = append(upstreamNames, name)
-	}
-	sort.Strings(upstreamNames)
-
 	t := &topology{
-		upstreams:     upstreams,
-		upstreamNames: upstreamNames,
 		private: side{
 			plane:     planePrivate,
 			transport: "udp",
@@ -433,48 +409,137 @@ func (t *topology) isSelfVia(v *sip.ViaHeader) bool {
 	return false
 }
 
-// fromUpstream reports whether a datagram's transport source address is one
-// of the FreeSWITCHes in the upstream pool. It is NOT a trust decision on
-// its own: an address is forgeable and a public listener can be sent
-// anything. It is only the source-IP gate the read filter applies on the
-// TRUSTED private bind, where the local
-// socket has already made the datagram FreeSWITCH-facing and this merely
-// keeps every other host out. Never a Via or From host, which the sender
-// controls.
-//
-// Membership is by IP across the WHOLE pool, not by a single address: with
-// several switches, any of them may source a request, and the gate must
-// not depend on which one. Only the IP is
-// compared, not the port: FreeSWITCH may source a request from an
-// ephemeral port while still listening on its configured one. Two nodes
-// behind one IP are therefore indistinguishable for trust purposes — fine,
-// they are equally trusted; per-node precision lives in the dial order and
-// the call table's PrivateRemote, which are addr:port.
-func (t *topology) fromUpstream(src netip.Addr) bool {
-	src = src.Unmap()
-	for _, name := range t.upstreamNames {
-		if t.upstreams[name].addr.Addr().Unmap() == src {
+// switchEndpoints is the switch node set of a config: edge.switch, each
+// node with edge.switch_carrier_port (else its own port) as its carrier port,
+// by name. It performs no DNS: every switch node is a literal address, so a
+// poisoned resolver can never redirect the private leg.
+func switchEndpoints(cfg *config.Config) map[string]endpoint {
+	nodes := map[string]endpoint{}
+	for _, ap := range cfg.Switches() {
+		cp := uint16(cfg.Edge.SwitchCarrierPort)
+		if cp == 0 {
+			cp = ap.Port()
+		}
+		nodes[ap.String()] = endpoint{addr: ap, host: ap.String(), carrierPort: cp}
+	}
+	return nodes
+}
+
+// switchPool is one immutable reading of edge.switch and
+// edge.switch_carrier_port, with the nodes a reload removed that live state
+// may still refer to (issue #425). Server.pool holds the current one. A
+// request takes it once (Server.switches) and passes it down, so every name
+// a dial order yields is a node of the pool it was computed from: a reload
+// between the two cannot leave a request without a destination. A pool is
+// never written once built: a reload (Server.swapSwitches) and the retiring
+// sweep (Server.sweepRetiring) store a new one.
+type switchPool struct {
+	// nodes is the hash pool, keyed by the node's "IP:port", which is also
+	// the name the cooldown table and the logs use. names is the same set's
+	// names, sorted once: hashing and failover order must be deterministic,
+	// and Go map iteration is not.
+	nodes map[string]endpoint
+	names []string
+	// retiring holds the nodes a reload removed, by name, until nothing
+	// refers to them any more (sweepRetiring). No dial order names one, nor
+	// does a carrier registration pin its calls to one (carrierRURI); their
+	// IPs stay in ips.
+	retiring map[string]retiringNode
+	// ips is the IP of every node, live or retiring: the sources the read
+	// filter trusts (fromUpstream), the hosts topology hiding masks
+	// (isSwitchHost), the addresses no carrier DNS answer may hold
+	// (carrierAddrPolicy) and, with a shared socket, the far ends the HEP
+	// mirror reports as private (hepMirror.toSwitch).
+	ips map[netip.Addr]struct{}
+}
+
+// retiringNode is a node a reload removed: its endpoint, and when it left.
+type retiringNode struct {
+	endpoint
+	since time.Time
+}
+
+// newSwitchPool builds the pool of live nodes and retiring ones. A name in
+// both is live.
+func newSwitchPool(nodes map[string]endpoint, retiring map[string]retiringNode) *switchPool {
+	p := &switchPool{nodes: nodes, retiring: map[string]retiringNode{}, ips: map[netip.Addr]struct{}{}}
+	for name, e := range nodes {
+		p.names = append(p.names, name)
+		p.ips[e.addr.Addr().Unmap()] = struct{}{}
+	}
+	// Sorted once, here: the hash pool and the failover order are read from
+	// this slice on the request path, where map iteration order must never
+	// leak into routing decisions.
+	sort.Strings(p.names)
+	for name, r := range retiring {
+		if _, live := nodes[name]; live {
+			continue
+		}
+		p.retiring[name] = r
+		p.ips[r.addr.Addr().Unmap()] = struct{}{}
+	}
+	return p
+}
+
+// replace is the pool a reload makes of p: nodes are the hash pool, every
+// node of p that is not among them retires from now (a retiring one keeps
+// the time it left), and a retiring node nodes names again is live again.
+func (p *switchPool) replace(nodes map[string]endpoint, now time.Time) *switchPool {
+	retiring := maps.Clone(p.retiring)
+	for name, e := range p.nodes {
+		if _, stays := nodes[name]; !stays {
+			retiring[name] = retiringNode{endpoint: e, since: now}
+		}
+	}
+	return newSwitchPool(nodes, retiring)
+}
+
+// without is p with the retiring nodes drop left out.
+func (p *switchPool) without(drop []string) *switchPool {
+	retiring := maps.Clone(p.retiring)
+	for _, name := range drop {
+		delete(retiring, name)
+	}
+	return newSwitchPool(p.nodes, retiring)
+}
+
+// retiringNames is the retiring nodes' names, sorted.
+func (p *switchPool) retiringNames() []string {
+	return slices.Sorted(maps.Keys(p.retiring))
+}
+
+// liveIP reports whether ip is the IP of a live node.
+func (p *switchPool) liveIP(ip netip.Addr) bool {
+	for _, e := range p.nodes {
+		if e.addr.Addr().Unmap() == ip {
 			return true
 		}
 	}
 	return false
 }
 
-// upstreamIPs is the set of switch node IPs, the addresses fromUpstream
-// accepts.
-func (t *topology) upstreamIPs() map[netip.Addr]struct{} {
-	out := make(map[netip.Addr]struct{}, len(t.upstreams))
-	for _, e := range t.upstreams {
-		out[e.addr.Addr().Unmap()] = struct{}{}
-	}
-	return out
+// fromUpstream reports whether a datagram's transport source address is one
+// of the switch nodes, live or retiring. It is NOT a trust decision on its
+// own: an address is forgeable and a public listener can be sent anything.
+// It is only the source-IP gate the read filter applies on the TRUSTED
+// private bind, where the local socket has already made the datagram
+// FreeSWITCH-facing and this merely keeps every other host out. Never a Via
+// or From host, which the sender controls.
+//
+// Membership is by IP across the WHOLE pool, not by a single address: with
+// several switches, any of them may source a request, and the gate must
+// not depend on which one. A retiring node is in it while a dialog or a
+// subscription refers to it (and for switchRetireGrace after it left), so
+// the in-dialog requests and responses of its calls still pass. Only the IP
+// is compared, not the port: FreeSWITCH may source a request from an
+// ephemeral port while still listening on its configured one. Two nodes
+// behind one IP are therefore indistinguishable for trust purposes — fine,
+// they are equally trusted; per-node precision lives in the dial order and
+// the call table's PrivateRemote, which are addr:port.
+func (p *switchPool) fromUpstream(src netip.Addr) bool {
+	_, ok := p.ips[src.Unmap()]
+	return ok
 }
-
-// upstreamEntryFor returns the resolved endpoint for a node name. Every
-// name a dial order produces comes from t.upstreamNames, which is exactly
-// this map's key set, so an unknown name is not a case callers have to
-// handle — it cannot occur.
-func (t *topology) upstreamEntryFor(name string) endpoint { return t.upstreams[name] }
 
 // hashUpstreamUser maps a SIP user to a hash value: FNV-1a 64 over the
 // LOWER-CASED user part. Lower-casing is part of the contract, not a
@@ -492,7 +557,8 @@ func hashUpstreamUser(user string) uint64 {
 
 // upstreamDialOrder is the failover order for a user: the hash-chosen node
 // first, then the rest of the pool in rotation from it, then any cooled
-// nodes.
+// nodes. Every name in it is a live node of p (p.nodes), and only of p: the
+// caller looks the names up in the same pool.
 //
 // The hash pool EXCLUDES cooled nodes whenever at least one node is
 // available (D6): leaving a sick node in the pool would keep routing it its
@@ -502,11 +568,11 @@ func hashUpstreamUser(user string) uint64 {
 //
 // available reports whether a node may be used. In production it is the
 // cooldown table; tests pass a plain function.
-func (t *topology) upstreamDialOrder(user string, available func(string) bool) []string {
-	if len(t.upstreamNames) == 0 {
+func (p *switchPool) upstreamDialOrder(user string, available func(string) bool) []string {
+	if len(p.names) == 0 {
 		return nil
 	}
-	pool, cooled := orderByAvailability(t.upstreamNames, available)
+	pool, cooled := orderByAvailability(p.names, available)
 	idx := int(hashUpstreamUser(user) % uint64(len(pool)))
 	order := make([]string, 0, len(pool)+len(cooled))
 	order = append(order, pool[idx:]...)
@@ -518,12 +584,12 @@ func (t *topology) upstreamDialOrder(user string, available func(string) bool) [
 // selectUpstream picks the node a user's request should start on: the head
 // of its dial order. ok is false only for an empty pool, which validation
 // makes impossible on a running proxy.
-func (t *topology) selectUpstream(user string, available func(string) bool) (string, endpoint, bool) {
-	order := t.upstreamDialOrder(user, available)
+func (p *switchPool) selectUpstream(user string, available func(string) bool) (string, endpoint, bool) {
+	order := p.upstreamDialOrder(user, available)
 	if len(order) == 0 {
 		return "", endpoint{}, false
 	}
-	return order[0], t.upstreams[order[0]], true
+	return order[0], p.nodes[order[0]], true
 }
 
 // orderByAvailability splits names into the ones the cooldown oracle says
@@ -546,14 +612,24 @@ func orderByAvailability(names []string, available func(string) bool) (pool, coo
 	return pool, cooled
 }
 
-// upstreamOrder is a user's failover order with the passive cooldown table
-// as the availability oracle: the production binding of upstreamDialOrder.
-func (s *Server) upstreamOrder(user string) []string {
-	return s.topo.upstreamDialOrder(user, s.upstreamCooldown.Available)
+// switches is the current switch pool. A request takes it once and passes
+// it down.
+func (s *Server) switches() *switchPool { return s.pool.Load() }
+
+// isSwitchIP reports whether ip is a node's IP in the current pool: the
+// carrier clamp's and the HEP mirror's switch test, which read no other
+// part of the pool.
+func (s *Server) isSwitchIP(ip netip.Addr) bool { return s.switches().fromUpstream(ip) }
+
+// upstreamOrder is a user's failover order over p with the passive cooldown
+// table as the availability oracle: the production binding of
+// upstreamDialOrder.
+func (s *Server) upstreamOrder(p *switchPool, user string) []string {
+	return p.upstreamDialOrder(user, s.upstreamCooldown.Available)
 }
 
-// selectUpstream is a user's hash-chosen node, cooldown-aware (see
-// topology.selectUpstream).
-func (s *Server) selectUpstream(user string) (string, endpoint, bool) {
-	return s.topo.selectUpstream(user, s.upstreamCooldown.Available)
+// selectUpstream is a user's hash-chosen node in p, cooldown-aware (see
+// switchPool.selectUpstream).
+func (s *Server) selectUpstream(p *switchPool, user string) (string, endpoint, bool) {
+	return p.selectUpstream(user, s.upstreamCooldown.Available)
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"runtime/debug"
@@ -37,9 +38,9 @@ type Server struct {
 	// boot is the snapshot the plane was built from (store.Current() in
 	// New). Restart-only settings are read from it and never from the
 	// store: the listener set, the WSS certificate, the media planes. The
-	// shield reads its hot settings from the store itself; edge.carriers and
-	// edge.carrier_sources are applied by a reload through PrepareReload.
-	// Written once in New.
+	// shield reads its hot settings from the store itself; edge.switch,
+	// edge.switch_carrier_port, edge.carriers and edge.carrier_sources are
+	// applied by a reload through PrepareReload. Written once in New.
 	boot *config.Config
 
 	// tlsLeaf is the leaf (Certificate[0]) of the top-level tls pair, kept
@@ -64,6 +65,17 @@ type Server struct {
 
 	topo *topology
 
+	// pool is the switch pool (topology.go): edge.switch and
+	// edge.switch_carrier_port, and the nodes a reload removed that are
+	// still in use. A reload (swapSwitches) and the retiring sweep
+	// (sweepRetiring) store a new one under poolMu; readers load it
+	// (switches) without a lock.
+	pool   atomic.Pointer[switchPool]
+	poolMu sync.Mutex
+	// retireIdle is when sweepRetiring first found each retiring node, past
+	// its grace, unused, with no use found since; guarded by poolMu.
+	retireIdle map[string]time.Time
+
 	// cancelLingers counts INVITE and re-INVITE transactions held in the
 	// background for a late final (lingerForFinal, maxCancelLingers).
 	cancelLingers atomic.Int64
@@ -71,8 +83,9 @@ type Server struct {
 	// carriers is the carrier directory: what edge.carriers and
 	// edge.carrier_sources say (carrierView) and what they resolve to, one
 	// snapshot behind an atomic pointer that a reload swaps (carrierdns.go).
-	// carrierConns dials and pools the tcp and tls connections to carriers
-	// (carrierconn.go). Both are written once in New.
+	// Its clamp reads the switch pool (isSwitchIP). carrierConns dials and
+	// pools the tcp and tls connections to carriers (carrierconn.go). Both
+	// are written once in New.
 	carriers     *carrierDirectory
 	carrierConns *carrierConns
 
@@ -291,6 +304,7 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 		return nil, err
 	}
 	topo := buildTopology(cfg, priv)
+	pool := newSwitchPool(switchEndpoints(cfg), nil)
 	shared := cfg.Edge.Listen.UDP != 0 &&
 		netip.AddrPortFrom(cfg.PublicBind().Unmap(), uint16(cfg.Edge.Listen.UDP)) == netip.AddrPortFrom(priv.Addr().Unmap(), priv.Port())
 	marker, err := newArrivalMarker()
@@ -302,9 +316,6 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 	if o.hep != nil {
 		mirror = &hepMirror{sender: o.hep, redact: cfg.HEPRedact(), bind: cfg.PublicBind(), pub: cfg.PublicIP(),
 			advPorts: hepAdvPorts(cfg)}
-		if shared {
-			mirror.switchIPs = topo.upstreamIPs()
-		}
 		installHEPTracer()
 	}
 	s := &Server{
@@ -315,7 +326,6 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 		shared:           shared,
 		log:              slog.New(newRedactHandler(log.Handler())).With("component", "proxy"),
 		topo:             topo,
-		carriers:         newCarrierDirectory(cfg, view, priv.Addr(), log.With("component", "carriers")),
 		carrierRegs:      newCarrierRegTable(),
 		loc:              NewLocation(),
 		metrics:          NewMetrics(),
@@ -338,6 +348,11 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 	if s.isLocal == nil {
 		s.isLocal = snapshotLocalAddrs().isLocal
 	}
+	s.pool.Store(pool)
+	if mirror != nil && shared {
+		mirror.toSwitch = s.isSwitchIP
+	}
+	s.carriers = newCarrierDirectory(cfg, view, priv.Addr(), s.isSwitchIP, log.With("component", "carriers"))
 	s.carrierConns = newCarrierConns(s, cfg.PublicBind())
 	s.rtpTimeout.Store(int64(rtpSilenceTimeout))
 	s.pubPool, s.privPool = newMediaPools(cfg, topo, priv, s.log, s.mediaTimeout)
@@ -357,36 +372,64 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 }
 
 // PrepareReload is config.Watch's pre-publish hook, which app wires: it
-// readies the edge for a candidate config whose edge.carriers or
-// edge.carrier_sources differ from the ones it runs (issue #424). It checks
-// them against the restart-only settings the process started with
-// (config.ValidateCarriers) and builds their view, loading every tls
-// carrier's certificate files. It changes nothing: an error fails the reload
-// and the edge keeps its carriers. apply, called once the config is
-// published, adds the side a first tcp or tls carrier needs and then swaps
-// the view in, so a new out-of-dialog request follows it at once. Nothing
-// live is torn down: a dialog keeps what it was routed by, and a removed
-// carrier's connection and registrations end on their own. apply is nil when
-// neither key changed.
+// readies the edge for a candidate config whose edge.switch,
+// edge.switch_carrier_port, edge.carriers or edge.carrier_sources differ from
+// the ones it runs (issues #424, #425). It checks the four keys together
+// against the restart-only settings the process started with
+// (config.ValidateReload: a node at the private socket fails there), fails
+// new switch nodes saved together with a move of the private socket
+// (config.ValidateSwitchSocket) and, in the single-IP layout, a literal
+// carrier or carrier source at a retiring node's IP (checkRetiringCarriers),
+// and builds the new carrier view, loading every tls carrier's certificate
+// files. It changes nothing: an error fails the reload and the edge keeps
+// its switches and carriers. apply, called once the config is
+// published, swaps the switch pool (swapSwitches), adds the side a first tcp
+// or tls carrier needs and swaps the carrier view in, so a new out-of-dialog
+// request follows them at once. Nothing live is torn down: a dialog keeps
+// what it was routed by, a removed node retires while it is in use, and a
+// removed carrier's connection and registrations end on their own. apply is
+// nil when none of the keys changed.
 func (s *Server) PrepareReload(next *config.Config) (apply func(), err error) {
 	cur := s.carriers.snapshot()
-	if slices.Equal(cur.carriers, next.CarrierList()) && slices.Equal(cur.extra, next.CarrierSourceNets()) {
+	carriers := !slices.Equal(cur.carriers, next.CarrierList()) || !slices.Equal(cur.extra, next.CarrierSourceNets())
+	nodes := switchEndpoints(next)
+	// Only the watcher changes the live nodes, so they cannot change
+	// between here and apply.
+	switches := !maps.Equal(s.switches().nodes, nodes)
+	if !carriers && !switches {
 		return nil, nil
 	}
-	if err := config.ValidateCarriers(s.boot, next); err != nil {
+	if err := config.ValidateReload(s.boot, next); err != nil {
 		return nil, err
 	}
-	view, err := newCarrierView(next.CarrierList(), next.CarrierSourceNets())
-	if err != nil {
-		// It names the files: a path written with ${VAR} must not echo its
-		// expanded value into the reload status (/api/status, the
-		// config_reload_failed condition).
-		return nil, errors.New(next.RedactEnv(err.Error()))
+	if switches {
+		if err := config.ValidateSwitchSocket(s.boot, next); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.checkRetiringCarriers(nodes, next); err != nil {
+		return nil, err
+	}
+	var view *carrierView
+	if carriers {
+		if view, err = newCarrierView(next.CarrierList(), next.CarrierSourceNets()); err != nil {
+			// It names the files: a path written with ${VAR} must not echo
+			// its expanded value into the reload status (/api/status, the
+			// config_reload_failed condition).
+			return nil, errors.New(next.RedactEnv(err.Error()))
+		}
 	}
 	return func() {
-		s.topo.addCarrierSides(view.carriers)
-		s.carriers.swap(view)
-		s.log.Info("carriers reloaded", "carriers", len(view.carriers), "carrier_sources", len(view.extra))
+		// The switches first: the carrier view's new DNS names are then
+		// resolved against the new pool's clamp.
+		if switches {
+			s.swapSwitches(nodes)
+		}
+		if view != nil {
+			s.topo.addCarrierSides(view.carriers)
+			s.carriers.swap(view)
+			s.log.Info("carriers reloaded", "carriers", len(view.carriers), "carrier_sources", len(view.extra))
+		}
 	}, nil
 }
 
@@ -437,9 +480,16 @@ func (s *Server) CarrierRegistrations() []CarrierRegistrationInfo {
 }
 
 // SwitchNodes reports the passive health of every configured switch node,
-// sorted by address.
+// sorted by address, then of every retiring one (removed by a reload and
+// still in use), sorted by address and marked Retiring.
 func (s *Server) SwitchNodes() []SwitchNodeInfo {
-	return s.upstreamCooldown.snapshot(s.topo.upstreamNames, time.Now())
+	p, now := s.switches(), time.Now()
+	out := s.upstreamCooldown.snapshot(p.names, now)
+	for _, n := range s.upstreamCooldown.snapshot(p.retiringNames(), now) {
+		n.Retiring = true
+		out = append(out, n)
+	}
+	return out
 }
 
 // Carriers reports the resolution state of every configured carrier, sorted
@@ -883,8 +933,8 @@ func (s *Server) Run(ctx context.Context) error {
 		// True when the private socket is the public udp listener: the
 		// switch is then told apart by its source IP (readFilter).
 		"shared_socket", s.shared,
-		"switches", len(s.topo.upstreamNames),
-		"switch_nodes", strings.Join(s.topo.upstreamNames, ","),
+		"switches", len(s.switches().names),
+		"switch_nodes", strings.Join(s.switches().names, ","),
 		// The INVITE admission posture (admission.go): edge.carrier_sources
 		// and literal-IP edge.carriers. Empty means only registered clients
 		// may place calls on a public listener.
@@ -923,6 +973,7 @@ func (s *Server) Run(ctx context.Context) error {
 					s.log.Debug("pruned expired carrier registrations", "count", n)
 				}
 				s.publishCarrierRegistrations()
+				s.sweepRetiring(time.Now())
 			}
 		}
 	}()
@@ -1216,8 +1267,9 @@ const maxMessageSize = fsip.MaxReadSize
 // The one exception is the shared socket (Server.shared, the single-IP
 // layout), where the private socket is the public udp listener and the local
 // socket cannot tell the sides apart. A datagram there is trusted if and only
-// if its source IP is an edge.switch address; every other source is a public
-// read in full: banned-source check, rate token, malformed scan and
+// if its source IP is a switch node's (an edge.switch address, or a retiring
+// node's while it is in use: switchPool.fromUpstream); every other source is
+// a public read in full: banned-source check, rate token, malformed scan and
 // admission, exactly as on any public listener. trusted is the only place
 // that returns arrPrivate, and in shared mode it does so only after that
 // source check, so no path, including the string fallback, trusts a
@@ -1240,36 +1292,37 @@ func (s *Server) readFilter() sip.TransportReadFilter {
 		}
 		return fsip.SameListener(info.Transport, info.LocalAddr.String(), "udp", privateAddr)
 	}
-	// fromSwitch reports whether the read's source IP is an edge.switch node.
-	fromSwitch := func(info sip.TransportReadProps) bool {
+	// fromSwitch reports whether the read's source IP is a switch node's,
+	// live or retiring, in p, the pool taken once for the read.
+	fromSwitch := func(p *switchPool, info sip.TransportReadProps) bool {
 		if ap, ok := udpAddrPort(info.RemoteAddr); ok {
-			return s.topo.fromUpstream(ap.Addr())
+			return p.fromUpstream(ap.Addr())
 		}
 		ip, ok := fsip.AddrOf(info.RemoteAddr)
-		return ok && s.topo.fromUpstream(ip)
+		return ok && p.fromUpstream(ip)
 	}
 	// trusted names the trusted socket a read arrived on, or arrPublic.
 	// With a separate private socket the socket decides, and accept then
 	// drops a non-switch source on it. With the shared socket the socket is
 	// not enough: the source must be a switch too, else the read is public.
-	trusted := func(info sip.TransportReadProps) arrival {
+	trusted := func(p *switchPool, info sip.TransportReadProps) arrival {
 		if !onPrivateSocket(info) {
 			return arrPublic
 		}
-		if s.shared && !fromSwitch(info) {
+		if s.shared && !fromSwitch(p, info) {
 			return arrPublic
 		}
 		return arrPrivate
 	}
 	// accept is the trust decision for a read under the size cap; a is
-	// trusted(info).
-	accept := func(info sip.TransportReadProps, a arrival) bool {
+	// trusted(p, info).
+	accept := func(p *switchPool, info sip.TransportReadProps, a arrival) bool {
 		if a != arrPublic {
 			// Only an upstream IP may speak on a trusted socket. Anything
 			// else is misrouted or hostile. (On the shared socket trusted
 			// has checked this already; it is asked again here so that no
 			// arrival other than arrPublic can pass without it.)
-			return fromSwitch(info)
+			return fromSwitch(p, info)
 		}
 		// A public read. A source the shield has banned gets nothing back
 		// at all: guard would drop its requests silently, but sipgo answers
@@ -1316,8 +1369,9 @@ func (s *Server) readFilter() sip.TransportReadFilter {
 		if len(out) == 0 || err != nil {
 			return out, err
 		}
-		a := trusted(info)
-		if !accept(info, a) {
+		p := s.switches()
+		a := trusted(p, info)
+		if !accept(p, info, a) {
 			return nil, nil
 		}
 		// Mirror to HOMER what the shield accepted, before the arrival

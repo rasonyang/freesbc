@@ -55,7 +55,7 @@ func (s *Server) onMessage(req *sip.Request, tx sip.ServerTransaction, in inboun
 		return
 	}
 	pub, ok := s.publicSideFor(req)
-	name, entry, found := s.selectUpstream(hashUserFor(req))
+	name, entry, found := s.selectUpstream(s.switches(), hashUserFor(req))
 	if !ok || !found {
 		s.reject(req, tx, 503, "Service Unavailable")
 		return

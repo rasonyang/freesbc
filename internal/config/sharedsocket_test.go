@@ -204,3 +204,77 @@ func TestSIPPortInsideRTPRange(t *testing.T) {
 		t.Errorf("single-IP with one usable pair: %s", msg)
 	}
 }
+
+// A reload's switch nodes are checked against the restart-only settings the
+// process started with (ValidateReload, issue #425): a node at the running
+// private socket fails, and so does one the running single-IP layout cannot
+// trust by source IP, though each candidate is valid on its own.
+func TestValidateReloadSwitches(t *testing.T) {
+	running := mustParse(t, minimalYAML)
+	// The candidate moves private.ip (restart-only) and puts a node where
+	// the running private socket is.
+	n := mustParse(t, strings.NewReplacer("ip: 10.77.0.2", "ip: 10.77.0.9", "[10.77.0.10:5060]", "[10.77.0.10:5060, 10.77.0.2:5060]").Replace(minimalYAML))
+	if err := ValidateReload(running, n); err == nil || !strings.Contains(err.Error(), `edge.switch[1]: "10.77.0.2:5060" is FreeSBC's own private socket`) {
+		t.Errorf("node at the running private socket: ValidateReload = %v", err)
+	}
+	if err := ValidateReload(running, mustParse(t, strings.Replace(minimalYAML, "[10.77.0.10:5060]", "[10.77.0.10:5060, 10.77.0.11:5060]", 1))); err != nil {
+		t.Errorf("a node added: ValidateReload = %v", err)
+	}
+
+	// The process runs the single-IP layout; the candidate gives it up, so a
+	// public switch address is valid in the candidate alone.
+	shared := mustParse(t, sharedYAML)
+	apart := strings.NewReplacer("bind: 10.77.0.2", "bind: 10.77.0.4", "10.77.0.3:5080", "10.77.0.3:5080, 198.51.100.20:5080").Replace(sharedYAML)
+	if err := ValidateReload(shared, mustParse(t, apart)); err == nil || !strings.Contains(err.Error(), `edge.switch[1]: "198.51.100.20:5080" is not a private or CGNAT address`) {
+		t.Errorf("public node on the running shared socket: ValidateReload = %v", err)
+	}
+	// A carrier source the candidate keeps that covers a new node.
+	withSources := strings.Replace(sharedYAML, "listen: { udp: 5060 }", "listen: { udp: 5060 }\n  carrier_sources: [10.77.1.0/24]", 1)
+	running = mustParse(t, withSources)
+	cand := strings.NewReplacer("bind: 10.77.0.2", "bind: 10.77.0.4", "10.77.0.3:5080", "10.77.0.3:5080, 10.77.1.7:5080").Replace(withSources)
+	if err := ValidateReload(running, mustParse(t, cand)); err == nil ||
+		!strings.Contains(err.Error(), "edge.carrier_sources: 10.77.1.0/24 covers 10.77.1.7") {
+		t.Errorf("new node inside carrier_sources: ValidateReload = %v", err)
+	}
+}
+
+// ValidateSwitchSocket fails only a candidate whose private SIP socket moves,
+// and names the address keys that move it: private.ip in either layout, and
+// edge.listen.udp in the single-IP one, where it is the socket's port.
+func TestValidateSwitchSocket(t *testing.T) {
+	running := mustParse(t, minimalYAML)
+	moved := mustParse(t, strings.Replace(minimalYAML, "ip: 10.77.0.2", "ip: 10.88.0.2", 1))
+	if err := ValidateSwitchSocket(running, moved); err == nil ||
+		!strings.Contains(err.Error(), "while private differs") || !strings.Contains(err.Error(), "from 10.77.0.2:5060 to 10.88.0.2:5060") {
+		t.Errorf("private.ip moved: ValidateSwitchSocket = %v", err)
+	}
+	for _, next := range []string{
+		strings.Replace(minimalYAML, "ip: 203.0.113.7", "ip: 203.0.113.8", 1), // public.ip
+		strings.Replace(minimalYAML, "udp: 5060", "udp: 5070", 1),             // the public listener only
+	} {
+		if err := ValidateSwitchSocket(running, mustParse(t, next)); err != nil {
+			t.Errorf("the private socket stays: ValidateSwitchSocket = %v", err)
+		}
+	}
+	shared := mustParse(t, sharedYAML)
+	if err := ValidateSwitchSocket(shared, mustParse(t, strings.Replace(sharedYAML, "udp: 5060", "udp: 5070", 1))); err == nil ||
+		!strings.Contains(err.Error(), "while edge.listen differs") {
+		t.Errorf("shared socket's port moved: ValidateSwitchSocket = %v", err)
+	}
+
+	// SameSwitches: order does not matter, the effective carrier port does.
+	two := strings.Replace(minimalYAML, "[10.77.0.10:5060]", "[10.77.0.10:5060, 10.77.0.11:5060]", 1)
+	for _, tc := range []struct {
+		next string
+		want bool
+	}{
+		{strings.Replace(minimalYAML, "[10.77.0.10:5060]", "[10.77.0.11:5060, 10.77.0.10:5060]", 1), true},
+		{strings.Replace(two, "listen:", "switch_carrier_port: 5060\n  listen:", 1), true},
+		{strings.Replace(two, "listen:", "switch_carrier_port: 5080\n  listen:", 1), false},
+		{minimalYAML, false},
+	} {
+		if got := SameSwitches(mustParse(t, two), mustParse(t, tc.next)); got != tc.want {
+			t.Errorf("SameSwitches(%q) = %v, want %v", tc.next, got, tc.want)
+		}
+	}
+}

@@ -137,22 +137,14 @@ var identityHeaders = []string{"P-Asserted-Identity", "P-Preferred-Identity", "R
 var uriHostRe = regexp.MustCompile(`(sips?:(?:[^@\s>;,]*@)?)(\[[0-9a-fA-F:.]+\]|[^\s:>;,?\[\]]+)(:\d+)?`)
 
 // isSwitchHost reports whether host is the private socket's IP or the IP of
-// an edge.switch node.
+// a switch node, live or retiring (switchPool.ips).
 func (s *Server) isSwitchHost(host string) bool {
 	ip, ok := parseIPHost(strings.Trim(host, "[]"))
 	if !ok {
 		return false
 	}
 	ip = ip.Unmap()
-	if s.topo.private.advIP == ip {
-		return true
-	}
-	for _, e := range s.topo.upstreams {
-		if e.addr.Addr().Unmap() == ip {
-			return true
-		}
-	}
-	return false
+	return s.topo.private.advIP == ip || s.switches().fromUpstream(ip)
 }
 
 // maskURI rewrites a private host to the public address, dropping the port.
@@ -597,7 +589,7 @@ func (s *Server) noteOutbound(req *sip.Request, d *dialog, kind hideKind) {
 // names an outbound-registration token (see directionFor).
 func (s *Server) restoreCarrierRURI(snap *carrierSnapshot, req, out *sip.Request) {
 	if carrier, ok := s.carrierFallback(snap, req); ok {
-		if b, found := s.carrierRURI(req, carrier); found {
+		if b, found := s.carrierRURI(s.switches(), req, carrier); found {
 			out.Recipient = b.contact
 		}
 	}

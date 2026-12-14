@@ -141,6 +141,7 @@ type harness struct {
 
 	srv   *Server
 	store *config.Store
+	yaml  string // the config the proxy was built from
 
 	publicUDP  string // where a SIP/UDP phone sends
 	publicWS   string // where a browser connects
@@ -327,7 +328,7 @@ func newHarnessLog(t *testing.T, yaml string, priv int, handler slog.Handler, op
 	srv.byeWait.Store(int64(harnessByeWait))
 	l := cfg.Edge.Listen
 	h := &harness{
-		t: t, srv: srv, store: store,
+		t: t, srv: srv, store: store, yaml: yaml,
 		publicUDP:  fmt.Sprintf("127.0.0.1:%d", l.UDP),
 		privateSIP: fmt.Sprintf("127.0.0.1:%d", priv),
 		upstreams:  map[string]*fakeSwitch{},

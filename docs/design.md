@@ -150,7 +150,7 @@ Created once, alive for the process lifetime:
 |---|---|---|---|
 | `config.Store` | config | `app.Run` (`app.go`) | `atomic.Pointer[Config]` |
 | `edge.Server` | edge | `edge.New` (`edge.go`) | binds nothing until `Run`; keeps its startup snapshot as `boot` |
-| `edge.topology` | edge | `edge.New` (`edge.go`) | built once from `boot` and the private socket; only its public side set grows (§7.2) |
+| `edge.topology` | edge | `edge.New` (`edge.go`) | built once from `boot` and the private socket; only its public side set grows (§7.2). The switch nodes are not in it: they are a `switchPool` behind `Server.pool`, replaced by a reload (§7.6) |
 | `edge.pubPool` / `privPool` | edge, media | `newMediaPools` (`mediapool.go`) | two `media.PlanePool`s over the one `rtp` range, bound to `public.bind` and the private IP; separate port namespaces |
 | `edge.carrierDirectory` | edge | `edge.New` (`edge.go`) | carrier name to addresses, plus the carrier source set; refreshed by a goroutine started in `Run` (`carrierdns.go`); its carrier view is swapped by a reload (§6.4) |
 | `edge.carrierRegTable` | edge | `edge.New` (`edge.go`) | carrier registration token to binding (`carrierreg.go`) |
@@ -424,7 +424,8 @@ handed to a `Store` is never mutated, and the compiled fields
 #### What is hot vs restart-only
 
 Every top-level section is restart-only except `shield`, and so is every
-`edge` key except `carriers` and `carrier_sources`. The table is
+`edge` key except `switch`, `switch_carrier_port`, `carriers` and
+`carrier_sources`. The table is
 `restartOnly` in `internal/config/restart.go`; keep the two in step.
 
 | Hot | Restart-only (`config.RestartOnlyChanges` key) |
@@ -432,11 +433,9 @@ Every top-level section is restart-only except `shield`, and so is every
 | `shield.max_sessions`, `shield.invite_rate_limit`: `beginDialog` reads `store.Current()` once per out-of-dialog INVITE (`Server.beginDialog`, `invite.go`); the effective session limit is `max_sessions` clamped to the boot `rtp` usable pairs (SIP-socket pairs left out), or half of them in the single-IP layout (`Server.sessionLimit`, `invite.go`) | |
 | `shield.rate_limit`, `shield.carrier_rate_limit`, `shield.ban`: the shield reads `store.Current()` on every check (`Shield.AllowRate`, `shield.go`), re-parsing a rate-limit string only when it changes (`Shield.rateLimit`, `shield.go`) | `public` (`ip`, `bind`) |
 | `shield.register_ban`, `shield.register_ban_aor`, `shield.admission_ban` and their long stages `shield.register_ban_long`, `shield.register_ban_aor_long`, `shield.admission_ban_long`: `Shield.Strike` and `Shield.StrikeAOR` read `store.Current()` per strike, re-parsing each string only when it changes (`strikeLimits`, `cachedStrikeLimit`, `offenders.go`) | |
-| `edge.carriers` (each carrier's `srtp`, transport and TLS files included) and `edge.carrier_sources`: applied by the watcher's hook, not read from the store. `Server.PrepareReload` (`edge.go`) has nothing to do when neither differs from the running carrier view; otherwise it checks the candidate's two keys against `boot` (`config.ValidateCarriers`, `restart.go`; `validate` on the startup snapshot with those two keys replaced, so a carrier must fit the listeners and addresses the process has) and builds the new view (`newCarrierView`, `carrierdns.go`; it loads every tls carrier's files). Either failing fails the reload. Its `apply` adds a missing tcp or tls side (`topology.addCarrierSides`, §7.2) and swaps the view in (`carrierDirectory.swap`, §6.4) | `private` (`ip`) |
+| `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` (each carrier's `srtp`, transport and TLS files included) and `edge.carrier_sources`: applied by the watcher's hook, not read from the store. `Server.PrepareReload` (`edge.go`) has nothing to do when neither the switch nodes (`switchEndpoints`, `topology.go`) nor the carrier view differ from the running ones; otherwise it checks the candidate's four keys against `boot` (`config.ValidateReload`, `restart.go`; `validate` on the startup snapshot with those four keys replaced, so a node must not be the private socket and must fit the single-IP rules of the process, and a carrier must fit the listeners and addresses the process has); when the switch nodes change, fails a candidate that also moves the private socket (`config.ValidateSwitchSocket`, `restart.go`: `Config.PrivateAddr` differs from `boot`'s, so the new nodes would be reached from the old socket until a restart); in the single-IP layout fails a literal carrier or a carrier source covering the IP of a node that is retiring once the candidate applies (`Server.checkRetiringCarriers`, `switchreload.go`; the rule `validateSharedSocket` applies to the live nodes, which `ValidateReload` checks); and, when the carriers changed, builds the new view (`newCarrierView`, `carrierdns.go`; it loads every tls carrier's files). Any failure fails the reload. Its `apply` swaps the switch pool first (`Server.swapSwitches`, `switchreload.go`, §7.6), so new carrier names resolve against the new nodes, then adds a missing tcp or tls side (`topology.addCarrierSides`, §7.2) and swaps the carrier view in (`carrierDirectory.swap`, §6.4) | `private` (`ip`) |
 | | `rtp` (the media pools read the range from `boot` in `newMediaPools`, `mediapool.go`) |
 | | `tls` (certificates are loaded at bind: TLS and WSS in `openListener`; the admin in `admin.Server.Run`) |
-| | `edge.switch` |
-| | `edge.switch_carrier_port` |
 | | `edge.listen` |
 | | `edge.advertise` (read by `buildTopology` into each public side's `advPort`) |
 | | `edge.srtp` |
@@ -640,7 +639,7 @@ Every header whose name starts with `x-freesbc-` (any case) is internal. Only Fr
 - A literal-IP entry is static: one address, the entry's port.
 - A DNS-name entry without a port resolves through SRV ordered by priority and RFC 2782 weight (`orderSRV`, `carrierdns.go`), then A/AAAA per target (the SRV name is `_sip._udp`, `_sip._tcp` or `_sips._tcp` for a udp, tcp or tls carrier, `srvName`); with no SRV record it falls back to A/AAAA on the carrier's default port, 5060 (5061 for tls; `Carrier.DialPort`). An entry with an explicit port skips SRV and resolves A/AAAA only (RFC 3263 §4.2; `carrierDirectory.resolve`, `carrierdns.go`).
 - Resolution runs on the public side only; the switch is never asked and the private leg does no DNS.
-- Every address of an answer, A/AAAA or SRV target, passes the carrier address clamp (`carrierAddrPolicy.refuses`, `internal/edge/carrierclamp.go`) in `carrierDirectory.hostAddrs` (`carrierdns.go`), before the targets are joined and the first address is taken: unspecified (and `0.0.0.0/8`), multicast and the IPv4 broadcast, loopback, link-local, FreeSBC's own addresses (`public.ip`, `public.bind`, the private SIP socket's address) and every `edge.switch` IP are refused always; RFC 1918, ULA and CGNAT unless `public.ip` is itself private or CGNAT (`config.PrivateOrCGNAT`, `internal/config/validate.go`, the same condition as `publicDestPolicy`, `edge/mediapool.go`). Loopback is lifted only when `public.ip` or `public.bind` is loopback, the rule `newMediaPools` (`edge/mediapool.go`) applies to `AllowLoopback`; there a loopback answer also skips the own and switch checks, since a single-host lab shares 127.0.0.1 between FreeSBC, the switch and the carrier. There is no config key. A refused address is neither a destination nor a carrier source; it is logged at WARN with the carrier, the address and its class once, then at Debug while later answers still carry it (`carrierDirectory.logRefused`, `carrierdns.go`). An answer the clamp empties is a failed lookup whose error names each refused address and class (`refusedError`, `carrierclamp.go`), so the last good set is kept and `carrier_dns:<name>` (§13.6) is raised. Literal-IP entries are never clamped.
+- Every address of an answer, A/AAAA or SRV target, passes the carrier address clamp (`carrierAddrPolicy.refuses`, `internal/edge/carrierclamp.go`) in `carrierDirectory.hostAddrs` (`carrierdns.go`), before the targets are joined and the first address is taken: unspecified (and `0.0.0.0/8`), multicast and the IPv4 broadcast, loopback, link-local, FreeSBC's own addresses (`public.ip`, `public.bind`, the private SIP socket's address) and the IP of every switch node in the current pool, live or retiring (`Server.isSwitchIP`, `topology.go`, §7.6), are refused always; RFC 1918, ULA and CGNAT unless `public.ip` is itself private or CGNAT (`config.PrivateOrCGNAT`, `internal/config/validate.go`, the same condition as `publicDestPolicy`, `edge/mediapool.go`). Loopback is lifted only when `public.ip` or `public.bind` is loopback, the rule `newMediaPools` (`edge/mediapool.go`) applies to `AllowLoopback`; there a loopback answer also skips the own and switch checks, since a single-host lab shares 127.0.0.1 between FreeSBC, the switch and the carrier. There is no config key. A refused address is neither a destination nor a carrier source; it is logged at WARN with the carrier, the address and its class once, then at Debug while later answers still carry it (`carrierDirectory.logRefused`, `carrierdns.go`). An answer the clamp empties is a failed lookup whose error names each refused address and class (`refusedError`, `carrierclamp.go`), so the last good set is kept and `carrier_dns:<name>` (§13.6) is raised. Literal-IP entries are never clamped. A reload that changes the switch nodes passes every cached answer through the clamp again (`carrierDirectory.reclamp`, `carrierdns.go`), so an address that is now a node's stops being a destination and a source at once; an entry it empties is failing until its next lookup.
 - A good answer is cached `carrierDNSTTL` (`carrierdns.go`) = 300 s; a failed or empty one `carrierDNSNegTTL` = 10 s; one query is bounded by `carrierLookupTimeout` = 3 s. A failed refresh keeps the last good set (`carrierDirectory.refresh`, `carrierdns.go`), logged at WARN once per failure run. A failure at startup is not fatal: the carrier is unresolved, its INVITEs are dropped by admission and requests for it get 503, until a lookup succeeds.
 - `carrierDirectory.Run` (`carrierdns.go`), started from `Server.Run` (`edge.go`), refreshes once at start and then every 5 s checks which entries have expired. Each refresh publishes an immutable `carrierSnapshot` through an atomic pointer, so admission and the shield read it without locking.
 - What the two keys say is a `carrierView` (`carrierdns.go`): the carrier list sorted by name and a map of it by name, the Request-URI map of §6.1, `edge.carrier_sources`, and each tls carrier's `tls.Config` (`carrierTLSConfig`, `carrierconn.go`). `newCarrierView` (`carrierdns.go`) builds it in `edge.New` and in each reload that changes either key (§4.4), and every snapshot embeds the view it resolves, so one load gives a request the config and its resolution in step. A request takes the snapshot once and passes it down (`onInvite`, `invite.go`; `onRegister`, `edge/register.go`; `onOptions`, `edge.go`), so it is classified, routed and given its SRTP policy (`legSRTPPolicy`, `edge/sdes.go`) by one view, and a dialog keeps what it got; the dial in `requireFlow` (`forward.go`) reads the snapshot current when it sends. A reload's view is published at once by `carrierDirectory.swap` (`carrierdns.go`): the cache of a DNS-name carrier whose whole `config.Carrier` value is unchanged is kept, that of one that changed or left is dropped, so its old addresses stop being a destination and a source at once, and a lookup for it still in flight is discarded when it returns (`carrierDirectory.apply`, `carrierdns.go`). The swap then wakes `Run`, which resolves the new DNS-name carriers at once rather than at the next tick; until that lookup returns, a request to such a carrier gets 503, as at startup. Nothing live is torn down (§6.10 for connections; a removed carrier's registrations expire on their own).
@@ -675,7 +674,7 @@ Topology hiding covers every public leg: carriers (issue #96) and registered cli
 | Record-Route | All removed; only FreeSBC's public entry is added, and only when the request opens a dialog (`recordRoute` true: INVITE, SUBSCRIBE; `hideToPublic`, `hide.go`). |
 | Route | FreeSBC's own entries were stripped by `prepareForward`. On an out-of-dialog request every remaining Route is removed, since switch-preloaded routes may be private. On an in-dialog request the remaining Routes are the route set learned from the far end's own Record-Routes and are kept (`hideToPublic`, `hide.go`). |
 | Contact | FreeSBC's public address when present (`hideToPublic`, `hide.go`); the INVITE's is built in `inviteToCarrier` and `inviteToClient`; a carrier REGISTER carries the rewritten binding (§6.8). |
-| From, To | The URI host is rewritten to `public.ip` (port dropped) when it is `private.ip` or the IP of an `edge.switch` node (`maskIdentity`, `hide.go`; `isSwitchHost`, `hide.go`). User, parameters and tags are kept. A carrier domain or any other host is left alone. |
+| From, To | The URI host is rewritten to `public.ip` (port dropped) when it is `private.ip` or the IP of a switch node, live or retiring (`maskIdentity`, `hide.go`; `isSwitchHost`, `hide.go`; §7.6). User, parameters and tags are kept. A carrier domain or any other host is left alone. |
 | P-Asserted-Identity, P-Preferred-Identity, Remote-Party-ID, Diversion, History-Info, Referred-By, Refer-To, Call-Info, Alert-Info, Error-Info | The same host rewrite, applied to every `sip:`/`sips:` URI in the value by regexp (`identityHeaders`, `hide.go`; `uriHostRe`, `hide.go`). The host stops at `?`, so the `Replaces` escaped in a Refer-To URI is untouched. A `Replaces` header carries only a Call-ID and tags and needs no masking. |
 | Every other header (clients only) | Removed unless it is in `clientHeaderAllowlist` (`hide.go`, applied by `filterToClient`, `hide.go`): the RFC 3261 core and the headers a client acts on (Contact, Record-Route, Route, Content-*, Expires, Allow, Supported, Require, RSeq, RAck, authentication headers, Event and Subscription-State, Refer-To, Referred-By, Replaces, Session-Expires, Min-SE, Retry-After, Reason, Privacy, Accept*, Date, Subject, Call-Info, Alert-Info, Diversion, History-Info, P-Asserted-Identity, P-Preferred-Identity, Remote-Party-ID and similar). Server, User-Agent, Warning, Organization, every `X-` header and every other `P-` header are dropped. |
 | X-FreeSBC-* | Removed (§6.3). |
@@ -708,12 +707,12 @@ Carrier-originated in-dialog requests are restored toward the switch (`restoreTo
 
 The switch REGISTERs its gateway at a carrier through FreeSBC (`registerToCarrier`, `carrierreg.go`). The carrier must later send inbound calls to a Contact that reaches FreeSBC, and FreeSBC must know which switch node registered it and what the switch's own Contact was.
 
-- The switch node is the `edge.switch` entry whose IP equals the request's source, preferring an equal port, else the first by name (`switchNodeFor`, `carrierreg.go`).
+- The switch node is the `edge.switch` node at the request's source address, else the first live node by name whose IP equals the source's (`switchPool.switchNodeFor`, `carrierreg.go`). A node a reload removed (§7.6) is named only for an un-REGISTER (`Expires: 0` or the wildcard, `requestedExpires`, `edge/register.go`), whose `2xx` only removes, so the carrier stops sending to its Contact; any other REGISTER from it is answered 503.
 - The Contact toward the carrier becomes `sip:<user>@public.ip:<port>;fsbc=<token>` (plus `;transport=tcp|tls` for those carriers; the port is the carrier transport's listener port, else its default, `carrierSide`) (`carrierContactURI`, `carrierreg.go`). Its header parameters (`expires`, `q`) are kept; only the address changes. A wildcard `Contact: *` with `Expires: 0` goes upstream as is; a wildcard that is not a lone un-REGISTER is 400.
 - The token is `base32(sha256(node || "\n" || contact))` truncated to 26 characters, lower-cased (`carrierToken`, `carrierreg.go`). It is deterministic, so a FreeSBC restart does not strand the Contact the carrier holds: the switch's next refresh recreates the same token. It is an identifier, not a secret: anyone who can guess a node name and a Contact can compute it, so in principle it can be brute-forced to learn the switch's Contact; the carrier path admits only carrier sources.
 - On a `2xx` the binding `token → {carrier, node, original Contact, expiry}` is stored for the expiry the carrier granted (`GrantedExpires`, `internal/sip/register.go`, matched on this token's Contact). A `200` to `Expires: 0`, or a granted expiry of 0, removes it; a wildcard un-REGISTER removes every binding of that node at that carrier (`removeNode`). Challenges and failures change nothing. The response's Contact is restored to the switch's original with the granted expiry (`restoreContact`, `edge/register.go`).
 - The table (`carrierRegTable`, `carrierreg.go`) is in memory and is separate from the client `Location`: a client token is random and names a public client, a carrier token is derived and names a switch registration, and neither lookup resolves the other's token. Expired bindings are not found by `lookup` and are reclaimed by a 30 s ticker (`Server.Run`, `edge.go`, `carrierRegTable.prune`, `carrierreg.go`).
-- On a carrier request (`carrierRURI`, `carrierreg.go`) a token that names a live binding on a node still in `edge.switch` selects that node and restores the Contact (§6.2). Because the table is memory only, a request that arrives after a restart and before the switch's next REGISTER refresh finds no binding and is treated as addressed to the DID.
+- On a carrier request (`carrierRURI`, `carrierreg.go`) a token that names a live binding on a live node of the switch pool selects that node and restores the Contact (§6.2). A binding on a node a reload removed is treated as unknown from the reload on: that node can bridge no new call (§7.6), so the request is hashed over the live nodes. Because the table is memory only, a request that arrives after a restart and before the switch's next REGISTER refresh finds no binding and is treated as addressed to the DID.
 
 ```mermaid
 sequenceDiagram
@@ -802,7 +801,8 @@ port number is a public read, which is what lets `edge.listen.tcp` sit on 5060 b
 private UDP socket):
 
 - The **private socket** (`private.ip:5060`, UDP): trusted. Only a switch
-  IP (`topology.fromUpstream`, any `edge.switch` node's IP) may speak on it;
+  IP (`switchPool.fromUpstream`, the IP of any node in the pool the read
+  takes, live or retiring, §7.6) may speak on it;
   any other source is dropped. On Linux the socket also carries a BPF
   ingress filter (`privateSocketFilter`, `privatefilter_linux.go`): only a
   datagram that arrived on the interface owning `private.ip`, or on
@@ -815,8 +815,8 @@ private UDP socket):
   socket address equals the public udp listener's, i.e. `private.ip` equals
   `public.bind` and `edge.listen.udp` is 5060). One socket serves both
   sides, so the local address cannot tell them apart and `trusted` adds the
-  source: a UDP read there is `arrPrivate` only if its source IP is an
-  `edge.switch` IP (`fromSwitch`, `topology.fromUpstream`), and every other
+  source: a UDP read there is `arrPrivate` only if its source IP is a
+  switch node's (`fromSwitch`, `switchPool.fromUpstream`), and every other
   source is a **public read** in the full sense of the next item (banned
   check, rate token, malformed scan, admission), not a drop. `trusted`
   is the only place that returns `arrPrivate`, `accept` checks the source
@@ -889,7 +889,7 @@ private socket; the single-IP layout adds the source IP, see §7.1). There is no
 of "known switch source addresses": a datagram that reaches a public
 listener from the switch's own address and port — spoofed or not — is a
 public datagram and gets no exemption (issue #10, audit P2-EDG-003 and
-P2-EDG-021). `topology.fromUpstream` (source IP in the switch pool) is
+P2-EDG-021). `switchPool.fromUpstream` (source IP in the switch pool) is
 only the source-IP gate the filter applies on the private socket; it
 decides nothing on its own. The marker's secret is the trust anchor: it
 lives in process memory, is never logged or sent, and a leaked secret would
@@ -1309,9 +1309,13 @@ non-zero `edge.listen` port, advertising `public.ip` and the
 `edge.advertise` port, else the listen port; the UDP side's outbound pin
 `laddr` stays the bound socket), a synthetic public side for each tcp or tls
 carrier transport with no listener (§6.10), the private side
-(`private.ip:5060`), the switch endpoint map with a **sorted** name list
-(map iteration order must never leak into routing), and the two advertised
-media addresses (`public.ip` and `private.ip`). Each endpoint records the
+(`private.ip:5060`), and the two advertised media addresses (`public.ip` and
+`private.ip`).
+
+The switch nodes are a `switchPool` (`topology.go`) instead, which a reload
+replaces (§7.6): the endpoint map with a **sorted** name list (map iteration
+order must never leak into routing), the nodes a reload removed that are
+still in use (retiring), and the IPs of both. Each endpoint records the
 node's signalling address and its carrier port (`edge.switch_carrier_port`,
 else the node's own port); nodes are named by their literal `IP:port`.
 
@@ -1765,6 +1769,55 @@ and its media relay started, so a second attempt would apply a second answer
 and start the relay twice. A 486 is the callee's own judgement and is never
 retried.
 
+**Reload.** `Server.pool` is an atomic pointer to the current `switchPool`; a
+request loads it once (`Server.switches`, `topology.go`) and takes its dial
+order and every node's endpoint from that one pool (`inviteToUpstream`,
+`onRegister`), so a reload during a failover series cannot leave an attempt
+without a destination. A reload of `edge.switch` or `edge.switch_carrier_port`
+stores a new pool (`Server.swapSwitches`, `switchreload.go`, from the `apply`
+of `Server.PrepareReload`, §4.4): new out-of-dialog requests hash over the
+new node list at once, so users move between nodes, which the shared
+registration database absorbs; a dialog or subscription keeps the route it
+recorded and never migrates, and a live call keeps the carrier port it was
+sent to. The cooldown table is keyed by name, so a node that stays keeps its
+cooldown and breaker state. A removed node is in no dial order any more but
+**retires**: its IP stays in the pool, so the read filter still trusts it
+(§7.1), topology hiding still masks it (`isSwitchHost`, `hide.go`) and the
+carrier clamp still refuses it (§6.4). A carrier registration it made pins
+nothing any more: `carrierRURI` hashes a call to it over the live nodes
+(§6.8). It starts nothing new, or every call it placed would keep it in use
+(so it places no new call and transfers or forwards none either): a request
+from an IP that is no live node's (`Server.fromRetiringNode`,
+`switchreload.go`) is answered 503 by `invitePrivate` (`carrier.go`, counted
+as `no_target`), `subscribeToClient` (`subscribe.go`) and `onInDialog`
+(`indialog.go`, a request with no To tag other than a NOTIFY), and a carrier
+REGISTER other than an un-REGISTER by `switchNodeFor` (`carrierreg.go`); its
+in-dialog requests, responses, ACK, CANCEL and OPTIONS keep-alive are
+unchanged, except that a subscription on it is never extended:
+`forwardInSubscription` (`subscribe.go`) answers a refresh from
+either end 481 without relaying it, so the subscriber subscribes afresh
+over the live nodes, and an unsubscribe or a NOTIFY is relayed but moves
+the record's deadline only earlier (`subTable.refresh`). What holds the
+node therefore ends: a call when it ends, a subscription at its deadline.
+In the single-IP layout a reload that puts a literal carrier or a carrier
+source on its IP fails while it retires
+(`Server.checkRetiringCarriers`, §4.4). `Server.sweepRetiring`
+(`switchreload.go`), on `Run`'s 30 s prune tick and only while a node
+retires, drops a retiring node once `switchRetireGrace` (`inviteTimeout`,
+5 min: the longest an INVITE series that took the old pool can dial it) has
+passed since it left and nothing has referred to it for `cancelLinger`
+(32 s, since the sweep that first found it unused: a call's transactions
+can outlast its dialog, as a cancelled INVITE held by `lingerForFinal`, a
+BYE retransmitted after a lost 200 or the ACK of a 487 do). A node is in
+use when a live dialog (`dialogTable.privateIPs`, `dialog.go`: the confirmed
+route's private remote, or `dialog.earlyPrivate` while early) or
+subscription (`subTable.privateIPs`, `subscribe.go`) has its IP, unless a
+live node has that IP too. It then forgets the node's cooldown and breaker
+state (`cooldownTable.forget`, `cooldown.go`). A node re-added before that
+is live again. `Server.poolMu` serialises the reload's store with the
+sweep's, and guards when each node was first found unused, which a reload
+clears.
+
 ### 7.7 Dialog record
 
 A dialog is identified the RFC 3261 §12 way: **Call-ID + the caller's tag +
@@ -2037,7 +2090,7 @@ fixed and every label is exported from the start:
 | `loop_detected` | 482 | `beginDialog`, the INVITE merges with a call in progress |
 | `no_public_side` | 488, 480, 503 | no listener for the INVITE's transport, or for the client's or carrier's leg |
 | `webrtc_disabled` | 488 | a call to a ws/wss client with no DTLS identity |
-| `no_target` | 404, 503 | a switch INVITE naming no client token or carrier, a client with no binding, a carrier with no resolved address |
+| `no_target` | 404, 503 | a switch INVITE naming no client token or carrier, or from a switch node a reload removed (§7.6), a client with no binding, a carrier with no resolved address |
 | `too_many_hops` | 483 | Max-Forwards exhausted |
 | `media_failed` | 488 | no common codec, a renumbered answer, an unparsable or unanchorable body (`rejectInviteMedia`, `invite_leg.go` for an answer that cannot be anchored) |
 | `port_exhausted` | 503 | `media.ErrPortsExhausted` |
@@ -2664,10 +2717,10 @@ described in §6. What belongs to the dialog and forwarding machinery:
   (`inviteToUpstream`, `invite.go`): the dialog begins on the **public** plane and
   `setCarrier` is called, the leg's response mode is `respToCarrier`, and
   the destination is the node's carrier port. A call to a registration's
-  Contact is pinned to the registering node alone (`order = [node]`) with
-  that Contact as the Request-URI. The early-call cap does not apply
-  `maxEarlyPerSource` (`invite.go`); `shield.carrier_rate_limit` bounds
-  carriers instead.
+  Contact is pinned to the registering node alone (`order = [node]`), while
+  that node is live (§6.8), with that Contact as the Request-URI. The
+  early-call cap does not apply `maxEarlyPerSource` (`invite.go`);
+  `shield.carrier_rate_limit` bounds carriers instead.
 - **Switch → carrier** is `inviteToCarrier` (`carrier.go`): the dialog
   begins on the **private** plane, `buildPublicOffer(d, body, false)` builds
   the carrier-facing offer, the INVITE is forwarded with
@@ -3917,7 +3970,7 @@ If the forward fails, FreeSBC makes one stateless re-send attempt and answers
 | **carrier directory** (`carrierSnapshot`) | `carrierDirectory` (`carrierdns.go`) | `newCarrierDirectory` in `edge.New`; refreshed by `Run`'s goroutine | resolved set replaced whole on each refresh; a failed refresh keeps the last good set; the carrier view replaced by a reload (`carrierDirectory.swap`, §6.4) | name → addresses (SRV or A/AAAA, `carrierDNSTTL` (`carrierdns.go`) 300 s, failed lookup retried after 10 s, 3 s per query) plus the carrier source prefixes; each snapshot embeds the view it resolves; read lock-free by every request | the refresh goroutine; `swap` from the config watcher | process exit | `atomic.Pointer[carrierSnapshot]` for readers; `carrierDirectory.mu` guards its cache and every store of the snapshot; `refresh` takes it only to read and to record an outcome (`apply`), never across a lookup, and only the refresh goroutine runs lookups, so `rand.Rand` is unshared |
 | **edge dialog** (`*edge.dialog`) | `dialogTable` (`dialog.go`) | `dialogTable.begin` (`dialog.go`) with `(req, callerPlane, limit)`; a second early record with the same Call-ID and caller tag is refused (482, in `beginDialog`, `invite.go`) | `dialogEarly → dialogConfirmed → dialogEnded` (or early → ended) (`dialogState`, `dialog.go`) | matched on Call-ID + both tags; per-fork answers while early; **one media session per record**; `confirm` (before the 2xx is relayed) refuses without media; `end` removes exactly this record; a carrier dialog also records the carrier name (`dialog.setCarrier`, `dialog.go`) and its far-end address on the node's carrier port | any handler goroutine, via the table's methods; the Timer M hook | tag-matched BYE the far end did not refuse, media watchdog, `endUnlessUp`, `closeAll` | `dialogTable.mu` guards the map, the `closed` flag **and every mutable field of every dialog**; `confirm`/`end` drop the lock before metrics and `sess.Close()` |
 | **edge inviteAttempt** | the dialog's `inFlight` slot | `d.track(...)` per attempt, **before** the INVITE is sent | tracked → `markSent` → overwritten by the next attempt → taken by `cancelSeries` or cleared by `untrack` | holds the request **as forwarded**, the **series** cancel, and `sent`/`cancelled`; a CANCEL finds the record by Call-ID + From tag; `cancelSeries` guarantees exactly one canceller and never lets a CANCEL overtake its INVITE | handler goroutines through `track`/`markSent`/`untrack`; the OnCancel hook and the backstop through `cancelSeries` | `defer d.untrack()` on handler return; `cancelSeries` on CANCEL or backstop | `dialogTable.mu` |
-| **switch cooldown** | one `cooldownTable` (`cooldown.go`) on `Server`, which also holds the per-node REGISTER breaker `reg[name]` (closed ⇄ open ⇄ half-open probe) | `edge.New` | absent ⇄ `until[name]` | keyed by the node's `IP:port` name, never by anything a client supplies; all-cooling falls back to dialling everything; `switchCooldown` (`edge.go`) = 30 s | handler goroutines only | `Recover` on any final response; lazy expiry otherwise | `cooldownTable.mu` |
+| **switch cooldown** | one `cooldownTable` (`cooldown.go`) on `Server`, which also holds the per-node REGISTER breaker `reg[name]` (closed ⇄ open ⇄ half-open probe) | `edge.New` | absent ⇄ `until[name]` | keyed by the node's `IP:port` name, never by anything a client supplies; all-cooling falls back to dialling everything; `switchCooldown` (`edge.go`) = 30 s | handler goroutines only | `Recover` on any final response; lazy expiry otherwise; `forget` when a retiring node is dropped (§7.6) | `cooldownTable.mu` |
 | **media Session** | the dialog that allocated it | `media.AllocateAcross` (`media/session.go`) with `(pubPool, privPool, …)` | `sessAllocated` (`media/session.go`) → `sessRunning` → `sessClosed` | forward-only; `Start` starts the relay at most once; `Close` is idempotent and safe from any goroutine; an unstarted session has **no watchdog** | `SetRemote`, `SetExpectedRemote`, `SetSignallingSource`, `Relatch` from the signalling goroutine; `Close` from anywhere | `dialog.end()`, the watchdog, `recoverRelayPanic` | `state atomic.Int32` (CAS/Swap), `lastRx [2]atomic.Int64` (one per sending side), per-latch `mu` |
 | **port allocation** | `PlanePool.inUse` (`media/portpool.go`) | `allocatePair` / `allocateSingle` | reserved → released | RTP even, RTCP = RTP+1; a muxed WebRTC socket still reserves the odd port; a partial `AllocateAcross` releases side A; the public and private pools share the `rtp` range; in the two-address layout they bind different IPs and never collide, in the single-IP layout they share one address and learn of each other's ports through EADDRINUSE; the pair holding a SIP socket is excluded from each pool at construction (`NewPlanePool`) | the pool only | `Session.Close`, `WebRTCSession.Close`, `WebRTCLeg.Close`, the `AllocateAcross` failure path | `PlanePool.mu`, held only to reserve a candidate; binds run outside it |
 | **SRTP context** | one direction of one browser leg | `newSRTPContextFromKeys` (`media/srtp.go`) after the DTLS handshake (`WebRTCLeg.deriveSRTP`, `webrtcleg.go`) | installed once → dropped with the leg | keys come only from DTLS-SRTP key export and are never copied across legs; replay windows 64 (SRTP) / 128 (SRTCP) per context | the leg's `deriveSRTP`, exactly once | dropped with the leg | `SRTPContext.mu` serialising pion's lockless context; the leg holds the pair under `WebRTCLeg.mu` |
@@ -3937,7 +3990,8 @@ If the forward fails, FreeSBC makes one stateless re-send attempt and answers
   any goroutine that can read it exists; that ordering is the happens-before
   edge that lets it be read without a lock for the rest of the process's
   life. The public side set is an `atomic.Pointer` to a map that a reload
-  replaces with a grown copy and never writes in place (§7.2).
+  replaces with a grown copy and never writes in place (§7.2). The switch
+  pool is likewise replaced whole, never written in place (§7.6).
 - **`edge.Server.srv` and `client` are written in `Run` without
   synchronisation**, safe under the "no handler runs before `ln.Serve`"
   argument; the tests use the `Server.ready` channel (`edge.go`) as the
@@ -3967,6 +4021,7 @@ If the forward fails, FreeSBC makes one stateless re-send attempt and answers
 | `edge.cooldownTable.mu` | the `until` map |
 | `edge.Server.earlyMu` | `early`, the per-source count of unanswered INVITEs holding media (`admitEarly`) |
 | `edge.Server.shieldMu` (RWMutex) | the assignment of `shield` in `Run` against `ShieldStats` |
+| `edge.Server.poolMu` | the replacement of the switch pool by a reload (`swapSwitches`) against the retiring sweep (`sweepRetiring`); readers load `pool` without it |
 | `edge.mediaSession.mu` | the negotiated codecs and the media address each side was last pointed at |
 | `edge.warnOnce.mu`, `edge.enumLimiter.mu` | the admission-drop WARN set and the REGISTER enumeration LRU (`admission.go`) |
 | `edge.Metrics.carrierRegsMu` | the per-carrier registration gauge map |
@@ -4188,10 +4243,10 @@ process, so a roots change takes effect only at the next `run`.
 | Assumption | Status |
 |---|---|
 | `public.ip` is the address phones, browsers and carriers reach; `public.bind` and `private.ip` are local addresses | **Enforced at `run`** (`CheckLocalAddr`, `edge.go`; a loopback address passes when the kernel binds it: any 127/8 address on Linux, an `ifconfig lo0 alias` on macOS); validation requires specific IPs (no wildcard) and `private.ip` ≠ `public.bind`, except in the single-IP layout (`public.ip` ≠ `public.bind`, private shared address, udp 5060, private switch, no carrier source over a switch address) |
-| Only the switch speaks on the private socket | **Enforced by the read filter**; in the single-IP layout the shared socket instead treats an `edge.switch` source IP as the switch and every other source as public: the private UDP socket admits only `edge.switch` node IPs and stamps the arrival marker; a datagram from any other source is dropped before parsing (`Server.readFilter`, `edge.go`). A LAN host that is itself a node address is trusted |
+| Only the switch speaks on the private socket | **Enforced by the read filter**; in the single-IP layout the shared socket instead treats an `edge.switch` source IP as the switch and every other source as public: the private UDP socket admits only switch node IPs (`edge.switch`, or a node a reload removed until it is dropped, §7.6) and stamps the arrival marker; a datagram from any other source is dropped before parsing (`Server.readFilter`, `edge.go`). A LAN host that is itself a node address is trusted |
 | The private LAN between FreeSBC and the switch is trusted | **Assumed.** SIP to the switch is plain UDP and carries per-call Via/Contact data |
 | Every inbound carrier's signalling IPs are an `edge.carriers` address (literal IP or resolved DNS name) or listed in `edge.carrier_sources` | **Assumed.** An INVITE from any other unregistered public source is dropped silently (§7.5); `edge.carrier_sources` has a width cap (no wider than IPv4 /8 or IPv6 /32) |
-| A carrier name's DNS answer is honest | **Assumed**, within a clamp. The resolved addresses become carrier sources and send targets; there is no DNSSEC. **Enforced:** an answer cannot name loopback, link-local, multicast, unspecified, FreeSBC's own addresses or an `edge.switch` IP, nor a private or CGNAT address unless `public.ip` is itself private (`carrierAddrPolicy`, `edge/carrierclamp.go`, §6.4). Any other public address in the answer is trusted |
+| A carrier name's DNS answer is honest | **Assumed**, within a clamp. The resolved addresses become carrier sources and send targets; there is no DNSSEC. **Enforced:** an answer cannot name loopback, link-local, multicast, unspecified, FreeSBC's own addresses or a switch node's IP, nor a private or CGNAT address unless `public.ip` is itself private (`carrierAddrPolicy`, `edge/carrierclamp.go`, §6.4). Any other public address in the answer is trusted |
 | A public phone or browser calls from the transport address it registered from | **Assumed** (true for a phone that keeps its NAT pinhole with its own REGISTER refreshes, and for sip.js, which keeps one WebSocket). A client whose source changed since its last REGISTER is refused silently until it re-registers |
 | The switch never identifies or trusts a request by FreeSBC's IP on its client port | **Not enforceable by FreeSBC.** Client calls also arrive from `private.ip`; trusting that address on the client port lets them skip digest authentication. Identify carriers by `X-FreeSBC-Carrier`, the registration line or the DID |
 | Only the carrier port may skip authentication, and only for `private.ip` | **Assumed.** FreeSBC delivers only requests admitted from a carrier source to `edge.switch_carrier_port`, never client traffic; the switch or a host firewall must stop any other LAN host from reaching that port |
@@ -4203,7 +4258,7 @@ process, so a roots change takes effect only at the next `run`.
 | A peer's SDP cannot point FreeSBC's public media socket at the private LAN or a third party before it sends | **Enforced** on the public plane (§8.4): a registered client's early media goes to its signalling IP at its SDP port (`latch.seed`, `media/session.go`); a carrier's SDP address is refused when it is private, CGNAT or FreeSBC's own (`publicDestPolicy`, `edge/mediapool.go`), unless `public.ip` is itself private (a lab) |
 | Public and private media pools do not collide | **Enforced by construction**: different bind IPs |
 | Switch nodes are UDP at literal IPs | **Enforced** by validation (`check` and `run`) and at topology build |
-| Switch pool members share one registration database, and a carrier registration and its calls stay on the registering node | **Assumed** for client registrations: after a failover the new node re-challenges and the phone's answer is valid there too (one extra round trip), and the pool is hashed, so changing the node set reshuffles users. **Enforced** for carrier registrations: a request with a live token goes to the registering node only |
+| Switch pool members share one registration database, and a carrier registration and its calls stay on the registering node | **Assumed** for client registrations: after a failover the new node re-challenges and the phone's answer is valid there too (one extra round trip), and the pool is hashed, so changing the node set, which a reload does at once (§7.6), reshuffles users. **Enforced** for carrier registrations: a request with a live token goes to the registering node only, while that node is in `edge.switch` |
 | RTP/RTCP ranges reachable end to end | **Assumed** |
 | IP fragmentation survives the path | **Assumed** |
 | Edge stream listeners (tcp, tls, ws, wss) are resource-capped | **Enforced** by constants: connection caps per source and in all, handshake, message and idle timeouts (§7.1a). The process file-descriptor limit is **assumed** to exceed the 10000-connection cap plus the RTP ports |
@@ -4305,8 +4360,8 @@ There is no carrier DNS metric.
 | Level | Examples |
 |---|---|
 | `Error` | `"proxy handler panic"` (+ stack); `"registration binding rejected"`; `"rejecting call: media ports exhausted"`; media relay panic (`"media relay panic; killing session"`); `"admin handler panic"` (+ stack); `"config watcher error"`, `"config reload failed, keeping previous config"`; `"config watcher exited"`, `"edge proxy exited"`, `"admin server exited"` |
-| `Warn` | `"config reload changes restart-only settings; …"`; `shield banned scanner`; `shield banned source for repeated failures` (once per source key and stage window, attribute `stage` `short` or `long`, §14.1); `shield locked AoR for repeated failed REGISTER credentials; …` (once per lock, attribute `stage`, §7.4); `"public request dropped by admission; …"` (the first drop per source IP and reason, remembered in a FIFO set capped at 4096, `maxWarnedSources`, `admission.go`); `"REGISTER enumeration limit reached; …"`; `"rejecting call: too many unanswered calls from one source"`; `"upstream INVITE unanswered; entering cooldown"` / `"upstream REGISTER unanswered; entering cooldown"` / `"upstream REGISTER unanswered; breaker open, REGISTERs not dialed"` (at most one per node per 30 s, plus one at each breaker opening); `"forward INVITE upstream"` / `"forward INVITE to client"` / `"forward INVITE to carrier"` / `"forward carrier REGISTER"` failures; `"carrier has no resolved address"`; `"carrier DNS lookup failed; keeping the last good addresses"`; `"carrier request names an unknown or expired registration token; …"`; `"2xx ACK never arrived; …"` (the first miss per plane, then at most one per minute, with `suppressed`); `"webrtc leg failed"`; `"media packets rejected by latch"` (a latch that holds a source refused packets; at most one per second per session and ten per second per plane, with `count`, §8.4); the fingerprint-mismatch teardown; `"rejecting call to WebSocket client: …"` (a WebSocket client with no ws/wss listener cannot be offered DTLS-SRTP) |
-| `Info` | `"edge proxy listening"`, `"media planes ready"`, `"freesbc started"`, `"shutting down"`, `"admin server listening"`, `"config reloaded"`, `"carriers reloaded"`; `"proxying INVITE upstream"` / `"proxying INVITE to client"` / `"proxying INVITE to carrier"`; `"carrier registration"` with the granted expiry; `"carrier resolved"`; `"registration accepted"` / `"removed"` / `"rejected"`; `"webrtc media established"`; `"media latch moved"` (a better-ranked source replaced the latched one); `"rejecting call: media not negotiable"`; `"ending the call; sending BYE to both ends"` with the `reason`; `"call ended"` with `reason`, `terminated_by`, `duration`, `webrtc`, `carrier` and media stats |
+| `Warn` | `"config reload changes restart-only settings; …"`; `shield banned scanner`; `shield banned source for repeated failures` (once per source key and stage window, attribute `stage` `short` or `long`, §14.1); `shield locked AoR for repeated failed REGISTER credentials; …` (once per lock, attribute `stage`, §7.4); `"public request dropped by admission; …"` (the first drop per source IP and reason, remembered in a FIFO set capped at 4096, `maxWarnedSources`, `admission.go`); `"REGISTER enumeration limit reached; …"`; `"rejecting call: too many unanswered calls from one source"`; `"upstream INVITE unanswered; entering cooldown"` / `"upstream REGISTER unanswered; entering cooldown"` / `"upstream REGISTER unanswered; breaker open, REGISTERs not dialed"` (at most one per node per 30 s, plus one at each breaker opening); `"forward INVITE upstream"` / `"forward INVITE to client"` / `"forward INVITE to carrier"` / `"forward carrier REGISTER"` failures; `"carrier has no resolved address"`; `"carrier DNS lookup failed; keeping the last good addresses"`; `"carrier request names an unknown or expired registration token, or one of a removed switch node; …"`; `"2xx ACK never arrived; …"` (the first miss per plane, then at most one per minute, with `suppressed`); `"webrtc leg failed"`; `"media packets rejected by latch"` (a latch that holds a source refused packets; at most one per second per session and ten per second per plane, with `count`, §8.4); the fingerprint-mismatch teardown; `"rejecting call to WebSocket client: …"` (a WebSocket client with no ws/wss listener cannot be offered DTLS-SRTP) |
+| `Info` | `"edge proxy listening"`, `"media planes ready"`, `"freesbc started"`, `"shutting down"`, `"admin server listening"`, `"config reloaded"`, `"carriers reloaded"`, `"switch nodes reloaded"`, `"retired switch nodes dropped: nothing uses them any more"`; `"proxying INVITE upstream"` / `"proxying INVITE to client"` / `"proxying INVITE to carrier"`; `"carrier registration"` with the granted expiry; `"carrier resolved"`; `"registration accepted"` / `"removed"` / `"rejected"`; `"webrtc media established"`; `"media latch moved"` (a better-ranked source replaced the latched one); `"rejecting call: media not negotiable"`; `"ending the call; sending BYE to both ends"` with the `reason`; `"call ended"` with `reason`, `terminated_by`, `duration`, `webrtc`, `carrier` and media stats |
 | `Debug` | `"media latch set"` (a side's first latch); dialog ACK/BYE bookkeeping; `"2xx ACK never arrived"` for every miss; shield rate-limit drops and scanner-datagram drops; edge `"public request dropped by admission"` after the first per source; `"in-dialog request without a dialog record; hashing upstream"` and its carrier variant; `"pruned expired registration bindings"` / `"pruned expired carrier registrations"`; `"carrier DNS lookup still failing"`; `"forward carrier OPTIONS"`; dropped unroutable responses |
 
 sipgo's transport, transaction and server layers log through the same logger
@@ -4342,7 +4397,7 @@ Host and Origin checks (§14, Admin) before any auth work, on every route but
 | `/api/carrier-registrations` | GET (else 405) | Basic | array of `{"carrier","user","token","node","expires_in"}`; always an array. The switch's live registrations at carriers (`carrierRegTable.snapshot`, `carrierreg.go`); `token` is the opaque `fsbc` value in the carrier Contact, `node` the registering switch node |
 | `/api/shield/bans` | GET (else 405) | Basic | `?limit=&offset=` (`Server.handleBans`, `state.go`): `{"items":[{"source" (IPv4 address, IPv6 /64 prefix, or IP:port for `udp_socket`),"kind" ("ip", "udp_ip" or "udp_socket"),"reason","since" (RFC 3339),"remaining" (seconds)}],"total","limit","offset","ban_adds_rejected"}`. All three ban tables merged, newest first (`Shield.Bans`, `shield.go`); limit and offset as for registrations. `reason` is `scanner`, `register`, `admission`, `malformed` or `connection`; `udp_ip` is an IPv4 address or IPv6 /64 banned on UDP only (rate limiting and enumeration only drop). `ban_adds_rejected` is the cumulative additions refused at the 65536 cap |
 | `/api/shield/offenders` | GET (else 405) | Basic | `?limit=` (`handleOffenders`, `state.go`): `{"items":[{"source" (IPv4 address or IPv6 /64),"reason" ("register", "admission", "admission_udp", "malformed", "malformed_udp", "connection" or "register_aor", whose "source" is then the AoR),"strikes","remaining" (seconds of the short stage's window, or of the lock for a locked AoR),"long_strikes","long_remaining" (the long stage), and "since" and "long_since" (RFC 3339, when that window opened; omitted while it is closed)}],"total","limit"}`, most short strikes first, then long (`Shield.Offenders`, `offenders.go`); a row stays listed while either window is open (an AoR: or locked); limit default 100, at most 1000 |
-| `/api/switch-nodes` | GET (else 405) | Basic | array of `{"address","state" ("healthy" or "cooling_down"),"cooldown_remaining" (seconds),"last_failure" (RFC 3339 or null)}`; always an array, one per `edge.switch` entry, sorted by address (`cooldownTable.snapshot`, `cooldown.go`) |
+| `/api/switch-nodes` | GET (else 405) | Basic | array of `{"address","state" ("healthy" or "cooling_down"),"cooldown_remaining" (seconds),"last_failure" (RFC 3339 or null),"retiring"}`; always an array, one per `edge.switch` entry, sorted by address, then one per retiring node (§7.6), sorted by address, with `retiring` true (`Server.SwitchNodes`, `edge.go`; `cooldownTable.snapshot`, `cooldown.go`) |
 | `/api/carriers` | GET (else 405) | Basic | array of `{"name","host","transport","mode" ("literal", "srv", "a" or "" until resolved),"addresses":[{"address","in_use"}],"resolved_at","expires_at" (RFC 3339 or null),"cache_age_seconds" (or null),"failing","last_error"}`; always an array, sorted by name (`carrierDirectory.snapshotInfo`, `carrierdns.go`). `in_use` marks the first address, the one the edge sends to. While `failing`, `expires_at` is the next retry and the addresses are the last good set |
 | `/api/drain` | GET, POST, DELETE (else 405 + `Allow: GET, POST, DELETE`) | Basic | `{"draining": bool, "since": RFC 3339 or null, "active_calls": int}` (`Server.handleDrain`, `api.go`). POST enters drain mode, DELETE leaves it; both are idempotent (a repeated POST keeps the original `since`) and answer with the same body as GET. POST and DELETE need the Origin check below. 404 when `Deps.DrainState` or `Deps.SetDraining` is nil. Each actual change is logged at Info with the remote address and `active_calls`; each actual change is also recorded as `drain_on` / `drain_off` (§13.5) |
 | `/api/audit` | GET (else 405 + `Allow: GET`) | Basic | the admin audit ring (§13.5), newest first: array of `{"time" (RFC 3339 UTC),"type","source","result"}`; always an array |
@@ -4377,8 +4432,11 @@ the exact file on disk (and the Download button's source).
 `POST /api/config/validate` (`Server.handleConfigValidate`, `config_validate.go`),
 in order: read at most **1 MiB** + 1 (413 above that); `config.Parse(body)`,
 the same function `freesbc check` runs; then
-`config.ValidateCarriers(running, candidate)`, the check a reload makes
-(§4.4), which opens no file. The response is always 200 JSON
+`config.ValidateReload(running, candidate)`, the check a reload makes
+(§4.4), which opens no file, and, when the candidate's switch nodes differ
+from `store.Current()`'s (`config.SameSwitches`), `config.ValidateSwitchSocket`;
+the hook's check of a carrier at a retiring node's IP needs the edge's pool
+and is not made here. The response is always 200 JSON
 `{"valid": bool, "errors": [string], "restart_required": [string]}`; both
 lists encode as `[]`, never `null`. `errors` has one entry per validation
 problem (`splitErrors`, `config_validate.go`; a YAML syntax error stays one
@@ -4555,7 +4613,7 @@ record an outcome, never across a DNS lookup, so `Server.Carriers` (and with it
 
 | `id` | Severity | Source and rule |
 |---|---|---|
-| `switch_cooldown:<ip:port>` | `degraded`; `critical` when every `edge.switch` node is cooling | `edge.Server.SwitchNodes` (the same snapshot as `/api/switch-nodes`): a node whose state is `cooling_down` in the passive cooldown table (`cooldown.go`, 30 s after a node answered nothing) |
+| `switch_cooldown:<ip:port>` | `degraded`; `critical` when every `edge.switch` node is cooling (a retiring node is not counted, and its own condition stays `degraded`, its message naming it retiring) | `edge.Server.SwitchNodes` (the same snapshot as `/api/switch-nodes`): a node whose state is `cooling_down` in the passive cooldown table (`cooldown.go`, 30 s after a node answered nothing) |
 | `carrier_dns:<name>` | `degraded` serving the last good set; `critical` with no address | `edge.Server.Carriers` (the same snapshot as `/api/carriers`): a carrier with `Failing` set; `detail` is its last DNS error. Literal-IP carriers never fail |
 | `config_reload_failed` | `degraded` | `config.Store.ReloadStatus` (`Deps.Reload`): `LastError` is set, so the file on disk was rejected and the previous snapshot keeps running; the message carries the error. Cleared by the next successful reload |
 | `config_restart_required` | `degraded` | `ReloadStatus.RestartRequired` is non-empty; `detail` lists the restart-only keys whose file value the running process does not use. Cleared by a restart (or by reverting the file) |
@@ -5179,7 +5237,7 @@ be used to read an environment variable.
   can add a carrier source and redirect the carrier's calls to any public
   address. The clamp (`carrierAddrPolicy`, `carrierclamp.go`, §6.4) bounds
   where: never loopback, link-local, multicast, unspecified, FreeSBC's own
-  addresses or an `edge.switch` IP, and no private or CGNAT address unless
+  addresses or a switch node's IP, and no private or CGNAT address unless
   `public.ip` is itself private. A carrier on a private network is written as
   a literal IP, which is never clamped.
 - **The carrier registration token is deterministic and not secret**
@@ -5245,6 +5303,7 @@ code constant.
 |---|---|---|
 | `rtpSilenceTimeout` (`edge.go`) | 5 min | media silence; the only automatic reclaim for a confirmed call whose BYE was lost |
 | `switchCooldown` (`edge.go`) | 30 s | a switch node that answered nothing is skipped while alternatives exist |
+| `switchRetireGrace` (`switchreload.go`) | 5 min (`inviteTimeout`) | the least time a switch node a reload removed stays retiring; it is dropped only after `cancelLinger` (32 s) unused as well (§7.6) |
 | `ack2xxDrainWait` (`edge.go`) | 8 s | how long `drainAcks` reads an INVITE server transaction's ACKs after a 2xx final (§7.8); a non-2xx keeps it to the transaction's end |
 | `udpSIPReadBuffer` (`sockbuf.go`) / `udpSIPWriteBuffer` (`sockbuf.go`) | 8 MiB / 1 MiB | requested kernel receive and send buffer of each UDP SIP socket (§4.3); capped by the host's sysctl |
 | `udpServingTimeout` (`edge.go`) | 5 s | startup: every UDP listener pooled by sipgo before `ready` closes (§4) |
@@ -5280,7 +5339,7 @@ code constant.
 | `banCapQuiet` (`app/health.go`) | 60 s | how long `BanAddsRejected` must stand still before `shield_ban_cap` clears |
 | `shield.ban` | 1 h (config); a UDP socket ban at most 1 min (`socketBanMax`) | a scanner ban, a `register_ban` ban and an `admission_ban` ban |
 | shield prune tick `Shield.pruneLoop` (`shield.go`) | 1 min | expired bans, idle rate-limit buckets, and offender and AoR entries whose stages have all ended (an unexpired lock stays) |
-| binding / carrier-registration / subscription prune tick | 30 s (`Server.Run`, `edge.go`) | expired bindings (memory only; lookups already hide them) and expired subscription records |
+| binding / carrier-registration / subscription prune tick | 30 s (`Server.Run`, `edge.go`) | expired bindings (memory only; lookups already hide them), expired subscription records, and retiring switch nodes nothing has used for `cancelLinger` (§7.6) |
 | `enumWindow` | 10 min, from a source's first counted rejection | the REGISTER enumeration limit (§7.4) |
 | `shield.register_ban` window | 10 min (config), from a source's first strike | the REGISTER credential guard (§7.4) |
 | `shield.register_ban_aor` window and lock | 10 min (config) from an AoR's first strike; a lock lasts `shield.ban` | the per-AoR REGISTER drop (§7.4) |
@@ -5364,7 +5423,7 @@ otherwise a cooldown simply expires. Because cooldown is skip-if-alternatives,
 a fully cooled pool is dialled in its normal order rather than refused.
 
 **Reload with a bad config.** `Load` fails, or the edge refuses the
-candidate's carriers (`Server.PrepareReload`, §4.4), or either panics, the error is logged as
+candidate's switch nodes or carriers (`Server.PrepareReload`, §4.4), or either panics, the error is logged as
 `"config reload failed, keeping previous config"`, and the previous snapshot
 stays published with the edge unchanged. A reload that edits a restart-only setting is published, and
 the edge keeps acting on its startup values (§4.4). Every media pool reads
@@ -5505,6 +5564,6 @@ package carries an API promise. Dependencies run one way,
 | `internal/media` | port pools, latching, the payload-agnostic relay, the silence watchdog, the ICE-lite/DTLS-SRTP browser leg, the per-process DTLS identity, packet/byte counters | SIP, SDP, or any protocol above UDP. Its doc: "It knows nothing about SIP" |
 | `internal/hep` | HEPv3 encoding, the bounded queue and single writer goroutine, UDP/TCP/TLS transports with reconnect and backoff | SIP or RTCP knowledge, config, deciding what to mirror; it imports nothing from this module. `app` builds the `Sender` from `hep:`; `edge` decides what to hand it (§7.1b) |
 | `internal/shield` | the in-memory ban table, per-source token buckets, scanner signatures, the carrier-source predicate hook | kernel firewall state; being a hard dependency of anything |
-| `internal/edge` | proxy dialogs keyed by Call-ID and both tags, the client binding table, the carrier directory (DNS) and carrier registration table, switch-node routing with cooldown, switch-request classification, topology hiding on every public leg, admission, RFC 3261 §16 forwarding mechanics, media anchoring and SDP construction, and the HEP mirror's capture points (`hepmirror.go`: Call-ID, addresses, Authorization masking) | carrier accounts, routing or credentials; any B2BUA call state |
+| `internal/edge` | proxy dialogs keyed by Call-ID and both tags, the client binding table, the carrier directory (DNS) and carrier registration table, switch-node routing with cooldown and the switch pool a reload replaces, switch-request classification, topology hiding on every public leg, admission, RFC 3261 §16 forwarding mechanics, media anchoring and SDP construction, and the HEP mirror's capture points (`hepmirror.go`: Call-ID, addresses, Authorization masking) | carrier accounts, routing or credentials; any B2BUA call state |
 | `internal/doccheck` | test code only, no non-test code: `TestDocCitations` checks every code citation in README.md, AGENTS.md, CLAUDE.md and docs/ (except docs/notes/) against the source (symbol declared in the cited file, path resolves to one file, no line numbers) | anything the binary links; it imports nothing from this module |
 | `internal/admin` | HTTP routing, Basic auth, cookie sessions (login, logout) and their shared limiter, the Prometheus registry and collector, the redacted config view, the raw config round-trip, the embedded WebUI | reading edge state directly — everything arrives through `admin.Deps` closures built in `internal/app` |

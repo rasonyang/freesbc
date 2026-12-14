@@ -171,8 +171,13 @@ func (s *Server) stampCarrier(snap *carrierSnapshot, out, req *sip.Request, d *d
 	s.metrics.CarrierRequest(name, dirInbound, req.Method.String())
 }
 
-// invitePrivate routes an out-of-dialog INVITE from the switch.
-func (s *Server) invitePrivate(req *sip.Request, tx sip.ServerTransaction, snap *carrierSnapshot) {
+// invitePrivate routes an out-of-dialog INVITE from the switch. One from a
+// node a reload removed is refused 503 (fromRetiringNode).
+func (s *Server) invitePrivate(req *sip.Request, tx sip.ServerTransaction, src netip.AddrPort, snap *carrierSnapshot) {
+	if s.fromRetiringNode(src) {
+		s.rejectInvite(newInviteFlow(req, legClient, false, ""), req, tx, 503, "Service Unavailable", rejectNoTarget)
+		return
+	}
 	switch kind, name := s.classifySwitchRequest(snap, req); kind {
 	case targetClient:
 		s.inviteToClient(req, tx)

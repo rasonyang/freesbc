@@ -62,6 +62,9 @@ type SwitchNode struct {
 	State             string // "healthy" or "cooling_down"
 	CooldownRemaining time.Duration
 	LastFailure       time.Time // zero if never
+	// Retiring marks a node a reload removed from edge.switch that a call, a
+	// subscription or a carrier registration still uses.
+	Retiring bool
 }
 
 // CarrierAddress is one resolved carrier destination.
@@ -275,6 +278,7 @@ func (s *Server) handleSwitchNodes(w http.ResponseWriter, r *http.Request) {
 			"state":              n.State,
 			"cooldown_remaining": int(n.CooldownRemaining.Seconds()),
 			"last_failure":       rfc3339(n.LastFailure),
+			"retiring":           n.Retiring,
 		})
 	}
 	writeJSON(w, out)

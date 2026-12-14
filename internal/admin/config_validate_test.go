@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -208,6 +209,41 @@ func TestConfigValidateCarriersAgainstRunning(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("errors = %q, want one entry for edge.carriers.b", res.Errors)
+	}
+}
+
+// A switch node is checked against the running process too (issue #425): a
+// candidate that moves private.ip and puts a node at the private socket the
+// process runs is invalid, though valid on its own.
+func TestConfigValidateSwitchAgainstRunning(t *testing.T) {
+	s, _ := newTestServerWithFile(t, validCfg)
+	cand := strings.NewReplacer("ip: 10.77.0.2", "ip: 10.77.0.9", "[10.77.0.10:5060]", "[10.77.0.10:5060, 10.77.0.2:5060]").Replace(validCfg)
+	if _, err := config.Parse([]byte(cand)); err != nil {
+		t.Fatalf("the candidate alone: %v", err)
+	}
+	_, res, raw := validate(t, s, cand)
+	if res.Valid || !slices.ContainsFunc(res.Errors, func(e string) bool {
+		return strings.HasPrefix(e, `edge.switch[1]: "10.77.0.2:5060" is FreeSBC's own private socket`)
+	}) {
+		t.Fatalf("validate = %s, want the node at the running private socket refused", raw)
+	}
+	// A node added is hot: valid, and no restart required.
+	_, res, raw = validate(t, s, strings.Replace(validCfg, "[10.77.0.10:5060]", "[10.77.0.10:5060, 10.77.0.11:5060]", 1))
+	if !res.Valid || len(res.RestartRequired) != 0 {
+		t.Errorf("validate = %s, want valid with nothing to restart", raw)
+	}
+	// New nodes with a move of private.ip in the same save are refused, as
+	// the watcher refuses them; the move alone only needs a restart.
+	moved := strings.Replace(validCfg, "ip: 10.77.0.2", "ip: 10.77.0.9", 1)
+	_, res, raw = validate(t, s, strings.Replace(moved, "[10.77.0.10:5060]", "[10.77.0.11:5060]", 1))
+	if res.Valid || !slices.ContainsFunc(res.Errors, func(e string) bool {
+		return strings.Contains(e, "cannot change while private differs")
+	}) {
+		t.Errorf("validate = %s, want new nodes with a moved private.ip refused", raw)
+	}
+	_, res, raw = validate(t, s, moved)
+	if !res.Valid || !slices.Equal(res.RestartRequired, []string{"private"}) {
+		t.Errorf("validate = %s, want the move alone valid, private to restart", raw)
 	}
 }
 

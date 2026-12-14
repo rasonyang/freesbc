@@ -278,8 +278,10 @@ type dialog struct {
 	// every fork. usesRemote counts it, so the stream connection a ringing
 	// call rides is not closed as idle before the final response (a carrier
 	// a reload removed is no longer kept busy as a carrier source, issue
-	// #424). Set by pumpInvite (setEarlyRemote).
-	earlyRemote, earlyTransport string
+	// #424). earlyPrivate is the private end, the switch node: privateIPs
+	// counts it, so a node a reload removed is not dropped under a call
+	// still ringing (issue #425). Set by pumpInvite (setEarlyRemote).
+	earlyRemote, earlyTransport, earlyPrivate string
 
 	// carrier names the carrier a carrier-originated call came from
 	// (edge.carriers name, or "unknown"); empty for every other call. Set
@@ -591,11 +593,31 @@ func (t *dialogTable) usesRemote(transport, remote string) bool {
 	return false
 }
 
-// setEarlyRemote records the public end of the INVITE leg (earlyRemote).
-func (d *dialog) setEarlyRemote(remote, transport string) {
+// setEarlyRemote records the two ends of the INVITE leg (earlyRemote,
+// earlyPrivate).
+func (d *dialog) setEarlyRemote(remote, transport, private string) {
 	d.tab.mu.Lock()
-	d.earlyRemote, d.earlyTransport = remote, transport
+	d.earlyRemote, d.earlyTransport, d.earlyPrivate = remote, transport, private
 	d.tab.mu.Unlock()
+}
+
+// privateIPs adds to into the IP of the private end of every live dialog,
+// confirmed (route.privateRemote) or still early (earlyPrivate): the switch
+// nodes the table refers to (sweepRetiring).
+func (t *dialogTable) privateIPs(into map[netip.Addr]struct{}) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, ds := range t.byCallID {
+		for _, d := range ds {
+			r := d.route.privateRemote
+			if d.state == dialogEarly {
+				r = d.earlyPrivate
+			}
+			if ap, err := netip.ParseAddrPort(r); err == nil && d.state != dialogEnded {
+				into[ap.Addr().Unmap()] = struct{}{}
+			}
+		}
+	}
 }
 
 // count is the number of calls that are up — the same number the dialog

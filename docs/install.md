@@ -247,17 +247,17 @@ Many stock Linux hosts cap socket buffers at 212992 bytes (`net.core.rmem_max`, 
 
 Buffer caps: see [UDP socket buffers](#udp-socket-buffers) above.
 
-There is no `ExecReload` (FreeSBC has no SIGHUP handler): a `shield.*`, `edge.carriers` or `edge.carrier_sources` edit reloads by itself when the file is saved, and any other key needs `systemctl restart freesbc`. A bad config or a bind error exits 1 and systemd retries every 5 s, so run `freesbc check` before a restart. The unit's comments cover `LimitNOFILE`, an optional `MemoryMax` with `GOMEMLIMIT`, and dropping the capability when no port is below 1024.
+There is no `ExecReload` (FreeSBC has no SIGHUP handler): a `shield.*`, `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` or `edge.carrier_sources` edit reloads by itself when the file is saved, and any other key needs `systemctl restart freesbc`. A bad config or a bind error exits 1 and systemd retries every 5 s, so run `freesbc check` before a restart. The unit's comments cover `LimitNOFILE`, an optional `MemoryMax` with `GOMEMLIMIT`, and dropping the capability when no port is below 1024.
 
 ## Reload and signals
 
-The config file is watched. A `shield`, `edge.carriers` or `edge.carrier_sources` edit is validated and applied atomically; a bad edit never takes down the process, because the previous config stays active and the error is logged. Everything else (addresses, `rtp`, `tls`, the rest of `edge`, `admin`) is read once at startup: a reload that edits it is logged as a warning listing the keys, and the running process keeps its startup values until restarted. The reload classes are in [config.md](config.md#reload-classes).
+The config file is watched. A `shield`, `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` or `edge.carrier_sources` edit is validated and applied atomically; a bad edit never takes down the process, because the previous config stays active and the error is logged. Everything else (addresses, `rtp`, `tls`, the rest of `edge`, `admin`) is read once at startup: a reload that edits it is logged as a warning listing the keys, and the running process keeps its startup values until restarted. The reload classes are in [config.md](config.md#reload-classes).
 
 On SIGINT or SIGTERM FreeSBC refuses new calls (`503` + `Retry-After: 30`), sends a BYE to both ends of every call still up, waits at most 2 s for the answers, then closes its sockets and releases the media. A call still ringing gets no CANCEL; it is dropped. A second SIGINT or SIGTERM exits at once, also during that wait (the BYEs have gone out by then, but a lost one is not retransmitted). To let calls finish before a restart, drain the node first (`POST /api/drain`, see [Restart and upgrade on one node](#restart-and-upgrade-on-one-node)).
 
 ## Restart and upgrade on one node
 
-Use this for an upgrade, a rollback, a restart-only config change (everything except `shield.*`, `edge.carriers` and `edge.carrier_sources`) or a renewed TLS certificate when there is one FreeSBC. With two nodes the other one takes the new calls during the drain: see "Rolling restart" in [two-node.md](two-node.md#rolling-restart).
+Use this for an upgrade, a rollback, a restart-only config change (everything except `shield.*`, `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` and `edge.carrier_sources`) or a renewed TLS certificate when there is one FreeSBC. With two nodes the other one takes the new calls during the drain: see "Rolling restart" in [two-node.md](two-node.md#rolling-restart).
 
 What the drain does on one node ([edge.md](edge.md#admission-and-abuse-controls), Drain mode):
 
