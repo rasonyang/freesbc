@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -148,6 +149,21 @@ func buildTestPool(t *testing.T, yaml string) *switchPool {
 func testPool(t *testing.T) *switchPool      { return buildTestPool(t, topoYAML) }
 func testMultiPool(t *testing.T) *switchPool { return buildTestPool(t, multiSwitchYAML) }
 
+// poolOfNames builds a pool directly from node names, without sockets or
+// config, for the pure-function hashing tests.
+func poolOfNames(t *testing.T, names ...string) *switchPool {
+	t.Helper()
+	nodes := make(map[string]endpoint, len(names))
+	for _, name := range names {
+		ap, err := netip.ParseAddrPort(name)
+		if err != nil {
+			t.Fatalf("parse %q: %v", name, err)
+		}
+		nodes[name] = endpoint{addr: ap, host: name, carrierPort: ap.Port()}
+	}
+	return newSwitchPool(nodes, nil)
+}
+
 func TestTopologyFromUpstream(t *testing.T) {
 	topo := testPool(t)
 	if !topo.fromUpstream(netip.MustParseAddr("10.77.0.10")) {
@@ -261,9 +277,9 @@ func TestHashUpstreamUser(t *testing.T) {
 	}
 }
 
-// upstreamDialOrder is the failover plan: the hash-chosen node first, the
-// rest of the available pool in rotation from it, and cooled nodes only
-// after every available one — and excluded from the hash pool entirely
+// upstreamDialOrder is the failover plan: the highest rendezvous score
+// first, the rest of the available pool in score order, and cooled nodes
+// only after every available one — and excluded from the hash pool entirely
 // (D6), so a sick node stops receiving its share of the users.
 func TestUpstreamDialOrder(t *testing.T) {
 	topo := testMultiPool(t)
@@ -284,18 +300,6 @@ func TestUpstreamDialOrder(t *testing.T) {
 			t.Fatalf("order repeats %s: %v", name, first)
 		}
 		seen[name] = true
-	}
-	// The head is the pure hash of the user modulo the pool, exactly as
-	// selectUpstream promises.
-	wantHead := topo.names[hashUpstreamUser("1001")%3]
-	if first[0] != wantHead {
-		t.Errorf("head = %s, want %s", first[0], wantHead)
-	}
-	// Rotation: the order is the sorted pool rotated to start at the head.
-	wantOrder := append(append([]string{}, topo.names[hashUpstreamUser("1001")%3:]...),
-		topo.names[:hashUpstreamUser("1001")%3]...)
-	if !equalStrings(first, wantOrder) {
-		t.Errorf("order = %v, want rotation %v", first, wantOrder)
 	}
 
 	// Spread: over the three pool sizes at least two distinct heads appear
@@ -319,9 +323,8 @@ func TestUpstreamDialOrder(t *testing.T) {
 	if order[len(order)-1] != nodeA {
 		t.Errorf("cooled node not last: %v", order)
 	}
-	// A user whose hash WOULD pick fs-a (over the two-node available pool)
-	// is remapped onto the available pool entirely — the cooled node cannot
-	// win by modulo.
+	// A user whose score WOULD pick fs-a is remapped onto the available pool
+	// entirely — the cooled node cannot win.
 	for _, user := range []string{"1001", "1002", "alice", "u0", "u1", "u2"} {
 		if got := topo.upstreamDialOrder(user, coolingA); got[0] == nodeA {
 			t.Errorf("user %q still hashed to a cooled node: %v", user, got)
@@ -329,23 +332,24 @@ func TestUpstreamDialOrder(t *testing.T) {
 	}
 
 	// All cooled: dial the full pool rather than nothing — a cooldown is a
-	// suspicion, not a verdict. The order is the user's normal hash order
-	// (the pool is the same), not the sorted order.
+	// suspicion, not a verdict. The order is the user's full score order,
+	// not the sorted order.
 	none := func(string) bool { return false }
 	if order := topo.upstreamDialOrder("1001", none); !equalStrings(order, first) {
-		t.Errorf("all-cooled order = %v, want the full-pool hash order %v", order, first)
+		t.Errorf("all-cooled order = %v, want the full-pool score order %v", order, first)
 	}
 }
 
 func TestSelectUpstream(t *testing.T) {
 	topo := testMultiPool(t)
 	all := func(string) bool { return true }
+	order := topo.upstreamDialOrder("1001", all)
 	name, entry, ok := topo.selectUpstream("1001", all)
 	if !ok {
 		t.Fatal("selectUpstream found no node")
 	}
-	if name != topo.names[hashUpstreamUser("1001")%3] {
-		t.Errorf("selected %s, want the hash head", name)
+	if name != order[0] {
+		t.Errorf("selected %s, want the dial order head %s", name, order[0])
 	}
 	if entry.host == "" || entry.addr.Addr().String() == "" {
 		t.Errorf("entry not resolved: %+v", entry)
@@ -363,6 +367,166 @@ func TestSelectUpstream(t *testing.T) {
 	if _, _, ok := empty.selectUpstream("1001", all); ok {
 		t.Error("empty pool reported a selection")
 	}
+}
+
+// TestUpstreamRendezvousHashing pins the consistent-hashing properties of
+// issue #442 as pure functions over the pool: no sockets, no server.
+func TestUpstreamRendezvousHashing(t *testing.T) {
+	const (
+		a = "10.77.0.10:5060"
+		b = "10.77.0.11:5060"
+		c = "10.77.0.12:5060"
+		d = "10.77.0.13:5060"
+	)
+	users := make([]string, 4000)
+	for i := range users {
+		users[i] = fmt.Sprintf("user%d", i)
+	}
+	none := func(string) bool { return false }
+
+	t.Run("removing one node moves only its users", func(t *testing.T) {
+		full := poolOfNames(t, a, b, c)
+		removals := []struct {
+			name      string
+			removed   string
+			remaining []string
+		}{
+			{"first", a, []string{b, c}},
+			{"second", b, []string{a, c}},
+			{"third", c, []string{a, b}},
+		}
+		for _, tc := range removals {
+			t.Run(tc.name, func(t *testing.T) {
+				smaller := poolOfNames(t, tc.remaining...)
+				readded := poolOfNames(t, a, b, c)
+				moved := 0
+				for _, user := range users {
+					before := full.upstreamDialOrder(user, alwaysAvailable)
+					after := smaller.upstreamDialOrder(user, alwaysAvailable)
+					if restored := readded.upstreamDialOrder(user, alwaysAvailable); !equalStrings(restored, before) {
+						t.Fatalf("user %q: re-added order %v != original %v", user, restored, before)
+					}
+					if before[0] == tc.removed {
+						moved++
+						if after[0] == tc.removed {
+							t.Fatalf("user %q still selects removed node %s", user, tc.removed)
+						}
+					} else if after[0] != before[0] {
+						t.Fatalf("user %q of node %s moved to %s after removing %s", user, before[0], after[0], tc.removed)
+					}
+				}
+				if moved == 0 {
+					t.Fatalf("no user selected %s before removal", tc.removed)
+				}
+			})
+		}
+	})
+
+	t.Run("adding a fourth node moves users only onto it", func(t *testing.T) {
+		three := poolOfNames(t, a, b, c)
+		four := poolOfNames(t, a, b, c, d)
+		moved := 0
+		for _, user := range users {
+			before := three.upstreamDialOrder(user, alwaysAvailable)[0]
+			after := four.upstreamDialOrder(user, alwaysAvailable)[0]
+			if before == after {
+				continue
+			}
+			moved++
+			if after != d {
+				t.Fatalf("user %q moved from %s to %s, want the added node %s", user, before, after, d)
+			}
+		}
+		if moved == 0 {
+			t.Fatal("adding a fourth node moved no users")
+		}
+	})
+
+	t.Run("cooling one node moves only its users", func(t *testing.T) {
+		pool := poolOfNames(t, a, b, c)
+		cooledNodes := []string{a, b, c}
+		for _, cooled := range cooledNodes {
+			t.Run(cooled, func(t *testing.T) {
+				available := func(name string) bool { return name != cooled }
+				moved := 0
+				for _, user := range users {
+					full := pool.upstreamDialOrder(user, alwaysAvailable)
+					order := pool.upstreamDialOrder(user, available)
+					if order[len(order)-1] != cooled {
+						t.Fatalf("user %q: cooled node %s not last in %v", user, cooled, order)
+					}
+					want := make([]string, 0, len(full))
+					for _, name := range full {
+						if name != cooled {
+							want = append(want, name)
+						}
+					}
+					want = append(want, cooled)
+					if !equalStrings(order, want) {
+						t.Fatalf("user %q: order %v, want %v", user, order, want)
+					}
+					if full[0] == cooled {
+						moved++
+						if order[0] == cooled {
+							t.Fatalf("user %q still starts on cooled node %s: %v", user, cooled, order)
+						}
+					} else if order[0] != full[0] {
+						t.Fatalf("user %q of available node %s moved to %s while %s cooled", user, full[0], order[0], cooled)
+					}
+				}
+				if moved == 0 {
+					t.Fatalf("no user selected %s before it cooled", cooled)
+				}
+			})
+		}
+	})
+
+	t.Run("all nodes cooling keeps the full score order", func(t *testing.T) {
+		pool := poolOfNames(t, a, b, c, d)
+		for _, user := range users[:100] {
+			full := pool.upstreamDialOrder(user, alwaysAvailable)
+			if allCooling := pool.upstreamDialOrder(user, none); !equalStrings(allCooling, full) {
+				t.Fatalf("user %q: all-cooling order %v, want %v", user, allCooling, full)
+			}
+		}
+	})
+
+	t.Run("four nodes spread users evenly", func(t *testing.T) {
+		pool := poolOfNames(t, a, b, c, d)
+		counts := map[string]int{}
+		for _, user := range users {
+			counts[pool.upstreamDialOrder(user, alwaysAvailable)[0]]++
+		}
+		for _, name := range []string{a, b, c, d} {
+			// 20% <= count/n <= 30%.
+			if counts[name]*5 < len(users) || counts[name]*10 > 3*len(users) {
+				t.Errorf("node %s holds %d of %d users (%.1f%%), want 20%% to 30%%",
+					name, counts[name], len(users), 100*float64(counts[name])/float64(len(users)))
+			}
+		}
+	})
+
+	t.Run("user case does not change the order", func(t *testing.T) {
+		pool := poolOfNames(t, a, b, c)
+		cases := []struct {
+			name     string
+			variants []string
+		}{
+			{"alice", []string{"alice", "Alice", "ALICE", "aLiCe"}},
+			{"Bob", []string{"Bob", "bob", "BOB"}},
+			{"Mixed-User", []string{"Mixed-User", "mixed-user", "MIXED-USER"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				want := pool.upstreamDialOrder(tc.variants[0], alwaysAvailable)
+				for _, user := range tc.variants[1:] {
+					if got := pool.upstreamDialOrder(user, alwaysAvailable); !equalStrings(got, want) {
+						t.Errorf("user %q order %v, want %v", user, got, want)
+					}
+				}
+			})
+		}
+	})
 }
 
 // alwaysAvailable is the availability oracle of a topology with nothing
