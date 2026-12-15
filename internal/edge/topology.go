@@ -436,10 +436,12 @@ func switchEndpoints(cfg *config.Config) map[string]endpoint {
 type switchPool struct {
 	// nodes is the hash pool, keyed by the node's "IP:port", which is also
 	// the name the cooldown table and the logs use. names is the same set's
-	// names, sorted once: hashing and failover order must be deterministic,
-	// and Go map iteration is not.
-	nodes map[string]endpoint
-	names []string
+	// names, sorted once: score ties are broken by name and Go map iteration
+	// is not. nodeHashes is each name's rendezvous hash, parallel to names,
+	// computed once here so a request only mixes and sorts.
+	nodes      map[string]endpoint
+	names      []string
+	nodeHashes []uint64
 	// retiring holds the nodes a reload removed, by name, until nothing
 	// refers to them any more (sweepRetiring). No dial order names one, nor
 	// does a carrier registration pin its calls to one (carrierRURI); their
@@ -467,10 +469,14 @@ func newSwitchPool(nodes map[string]endpoint, retiring map[string]retiringNode) 
 		p.names = append(p.names, name)
 		p.ips[e.addr.Addr().Unmap()] = struct{}{}
 	}
-	// Sorted once, here: the hash pool and the failover order are read from
+	// Sorted once, here: score ties and the failover order are read from
 	// this slice on the request path, where map iteration order must never
 	// leak into routing decisions.
 	sort.Strings(p.names)
+	p.nodeHashes = make([]uint64, len(p.names))
+	for i, name := range p.names {
+		p.nodeHashes[i] = hashUpstreamNode(name)
+	}
 	for name, r := range retiring {
 		if _, live := nodes[name]; live {
 			continue
@@ -555,15 +561,42 @@ func hashUpstreamUser(user string) uint64 {
 	return h.Sum64()
 }
 
-// upstreamDialOrder is the failover order for a user: the hash-chosen node
-// first, then the rest of the pool in rotation from it, then any cooled
-// nodes. Every name in it is a live node of p (p.nodes), and only of p: the
-// caller looks the names up in the same pool.
+// hashUpstreamNode maps a node name ("IP:port") to its rendezvous hash:
+// FNV-1a 64 over the name, computed once per pool in newSwitchPool rather
+// than on every request.
+func hashUpstreamNode(name string) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(name))
+	return h.Sum64()
+}
+
+// upstreamScore is the rendezvous (highest random weight) score of one node
+// for one user: the user hash and node hash are combined and passed through
+// the splitmix64 finalizer so nearby hashes avalanche across the 64 bits.
+// The node with the highest score wins.
+func upstreamScore(userHash, nodeHash uint64) uint64 {
+	h := userHash ^ nodeHash
+	h ^= h >> 30
+	h *= 0xbf58476d1ce4e5b9
+	h ^= h >> 27
+	h *= 0x94d049bb133111eb
+	h ^= h >> 31
+	return h
+}
+
+// upstreamDialOrder is the failover order for a user: the pool's nodes by
+// rendezvous score, highest first, with equal scores ordered by node name.
+// Available nodes come first in that score order and cooled nodes follow in
+// score order. Every name in it is a live node of p (p.nodes), and only of
+// p: the caller looks the names up in the same pool.
+//
+// Rendezvous hashing keeps the order a pure function of the user and the
+// node set, and a node change or cooldown moves only that node's users.
 //
 // The hash pool EXCLUDES cooled nodes whenever at least one node is
 // available (D6): leaving a sick node in the pool would keep routing it its
 // share of the users, which is the opposite of what a passive penalty is
-// for. It falls back to the full sorted set when everything is cooling — a
+// for. It falls back to the full score order when everything is cooling — a
 // cooldown must never make the proxy refuse to try anything at all.
 //
 // available reports whether a node may be used. In production it is the
@@ -572,11 +605,31 @@ func (p *switchPool) upstreamDialOrder(user string, available func(string) bool)
 	if len(p.names) == 0 {
 		return nil
 	}
-	pool, cooled := orderByAvailability(p.names, available)
-	idx := int(hashUpstreamUser(user) % uint64(len(pool)))
-	order := make([]string, 0, len(pool)+len(cooled))
-	order = append(order, pool[idx:]...)
-	order = append(order, pool[:idx]...)
+	type rankedNode struct {
+		name  string
+		score uint64
+	}
+	userHash := hashUpstreamUser(user)
+	ranked := make([]rankedNode, len(p.names))
+	for i, name := range p.names {
+		ranked[i] = rankedNode{name: name, score: upstreamScore(userHash, p.nodeHashes[i])}
+	}
+	slices.SortFunc(ranked, func(a, b rankedNode) int {
+		if a.score > b.score {
+			return -1
+		}
+		if a.score < b.score {
+			return 1
+		}
+		return strings.Compare(a.name, b.name)
+	})
+	names := make([]string, len(ranked))
+	for i, n := range ranked {
+		names[i] = n.name
+	}
+	pool, cooled := orderByAvailability(names, available)
+	order := make([]string, 0, len(names))
+	order = append(order, pool...)
 	order = append(order, cooled...)
 	return order
 }
@@ -594,6 +647,8 @@ func (p *switchPool) selectUpstream(user string, available func(string) bool) (s
 
 // orderByAvailability splits names into the ones the cooldown oracle says
 // may be used and the ones still cooling, preserving the input order.
+// upstreamDialOrder passes the names already ranked by score, so both
+// segments keep that order.
 //
 // When EVERY name is cooling it returns the whole set as available: a
 // cooldown is a suspicion, not a verdict, and a hard block would turn one

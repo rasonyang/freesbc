@@ -20,19 +20,22 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// userForNode returns a user whose hash names the pool node at idx
+// userForNode returns a user whose first choice is the pool node at idx
 // (names is sorted, so idx 0 is the alphabetically first node).
 // skip names users to avoid, which is how a test gets two DISTINCT users
 // that share a node.
 //
-// The search is a scan, not a magic constant: it stays correct if the hash
-// or the pool ever changes, and the bound is generous — with two or three
-// nodes a hit arrives within a couple of tries.
+// The search is a scan through selectUpstream with every node available, not
+// a magic constant: it stays correct if the hash or the pool ever changes,
+// and the bound is generous — with two or three nodes a hit arrives within a
+// few tries.
 func userForNode(t *testing.T, topo *switchPool, idx int, skip ...string) string {
 	t.Helper()
+	all := func(string) bool { return true }
 	for i := 0; i < 10000; i++ {
 		u := fmt.Sprintf("user%d", i)
-		if int(hashUpstreamUser(u)%uint64(len(topo.names))) != idx {
+		name, _, ok := topo.selectUpstream(u, all)
+		if !ok || name != topo.names[idx] {
 			continue
 		}
 		skipThis := false
@@ -46,12 +49,12 @@ func userForNode(t *testing.T, topo *switchPool, idx int, skip ...string) string
 			return u
 		}
 	}
-	t.Fatalf("no user hashing to node index %d of %v", idx, topo.names)
+	t.Fatalf("no user selecting node index %d of %v", idx, topo.names)
 	return ""
 }
 
 // nodeIndex is the position of a node in the sorted pool, which is the
-// index userForNode's hash test uses.
+// index userForNode targets.
 func nodeIndex(t *testing.T, topo *switchPool, name string) int {
 	t.Helper()
 	for i, n := range topo.names {

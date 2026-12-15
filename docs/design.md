@@ -1727,22 +1727,28 @@ the offer is the callee's first SDP (§7.9a).
 
 `hashUpstreamUser(user)` (`internal/edge/topology.go`) is FNV-1a 64 over the **lower-cased** user part —
 SIP user parts are case-insensitive, and a phone that REGISTERs as "Alice"
-and calls as "alice" must reach the switch holding its binding.
+and calls as "alice" must reach the switch holding its binding. Each node
+name (`IP:port`) is hashed once with FNV-1a 64 when the pool is built
+(`newSwitchPool`, `topology.go`).
 
 `upstreamDialOrder(user, available)`:
 
 ```
-pool, cooled := orderByAvailability(sortedNames, available)
-idx   := hash(user) % len(pool)
-order := pool[idx:] ++ pool[:idx] ++ cooled
+userHash := hashUpstreamUser(user)
+for each node: score[node] := finalizer(userHash XOR nodeHash[node])
+ranked := nodes sorted by (score desc, name asc)
+pool, cooled := orderByAvailability(ranked, available)
+order := pool ++ cooled
 ```
 
-So: the hash-chosen node first, the rest of the available pool in rotation,
-then every cooling node at the tail (`upstreamDialOrder`,
-`internal/edge/topology.go`). `orderByAvailability`
+The finalizer is the splitmix64 finalizer (`upstreamScore`, `topology.go`).
+So: the highest-scoring node first, then the rest of the available pool in
+score order, then every cooling node in score order at the tail
+(`upstreamDialOrder`, `internal/edge/topology.go`). `orderByAvailability`
 (`topology.go`) preserves input
 order and, **when every name is cooling, returns the whole set as
-available** — a cooldown is a suspicion, not a verdict.
+available** — a cooldown is a suspicion, not a verdict — so the order is then
+the full score order.
 
 `hashUserFor(req)` (`invite.go`) picks the From user part, falling back
 to the To user part and then the Call-ID. From is the caller's identity, so
@@ -1776,8 +1782,9 @@ order and every node's endpoint from that one pool (`inviteToUpstream`,
 without a destination. A reload of `edge.switch` or `edge.switch_carrier_port`
 stores a new pool (`Server.swapSwitches`, `switchreload.go`, from the `apply`
 of `Server.PrepareReload`, §4.4): new out-of-dialog requests hash over the
-new node list at once, so users move between nodes, which the shared
-registration database absorbs; a dialog or subscription keeps the route it
+new node list at once; rendezvous hashing moves only the users of a removed
+or added node (to their next-ranked node, or onto the added node), which the
+shared registration database absorbs; a dialog or subscription keeps the route it
 recorded and never migrates, and a live call keeps the carrier port it was
 sent to. The cooldown table is keyed by name, so a node that stays keeps its
 cooldown and breaker state. A removed node is in no dial order any more but
@@ -4258,7 +4265,7 @@ process, so a roots change takes effect only at the next `run`.
 | A peer's SDP cannot point FreeSBC's public media socket at the private LAN or a third party before it sends | **Enforced** on the public plane (§8.4): a registered client's early media goes to its signalling IP at its SDP port (`latch.seed`, `media/session.go`); a carrier's SDP address is refused when it is private, CGNAT or FreeSBC's own (`publicDestPolicy`, `edge/mediapool.go`), unless `public.ip` is itself private (a lab) |
 | Public and private media pools do not collide | **Enforced by construction**: different bind IPs |
 | Switch nodes are UDP at literal IPs | **Enforced** by validation (`check` and `run`) and at topology build |
-| Switch pool members share one registration database, and a carrier registration and its calls stay on the registering node | **Assumed** for client registrations: after a failover the new node re-challenges and the phone's answer is valid there too (one extra round trip), and the pool is hashed, so changing the node set, which a reload does at once (§7.6), reshuffles users. **Enforced** for carrier registrations: a request with a live token goes to the registering node only, while that node is in `edge.switch` |
+| Switch pool members share one registration database, and a carrier registration and its calls stay on the registering node | **Assumed** for client registrations: after a failover the new node re-challenges and the phone's answer is valid there too (one extra round trip), and the pool is rendezvous-hashed, so changing the node set, which a reload does at once (§7.6), moves only the users of the nodes that changed (and a cooldown moves only the cooled node's users). **Enforced** for carrier registrations: a request with a live token goes to the registering node only, while that node is in `edge.switch` |
 | RTP/RTCP ranges reachable end to end | **Assumed** |
 | IP fragmentation survives the path | **Assumed** |
 | Edge stream listeners (tcp, tls, ws, wss) are resource-capped | **Enforced** by constants: connection caps per source and in all, handshake, message and idle timeouts (§7.1a). The process file-descriptor limit is **assumed** to exceed the 10000-connection cap plus the RTP ports |
