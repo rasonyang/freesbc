@@ -142,6 +142,13 @@ type Server struct {
 	// setRTPTimeout. Pools read it for every new session.
 	rtpTimeout atomic.Int64
 
+	// iceDisconnectedTimeout and iceFailedTimeout override the ICE
+	// connection-state timers for new browser legs (nanoseconds). Zero
+	// means the production iceDisconnectedTimeout and iceFailedTimeout
+	// constants in internal/media; only tests set them with setICETimeout.
+	iceDisconnectedTimeout atomic.Int64
+	iceFailedTimeout       atomic.Int64
+
 	// inviteBackstop, when non-zero, replaces inviteTimeout as the INVITE
 	// backstop (nanoseconds). Only tests set it: the 5-minute default is
 	// otherwise untestable.
@@ -212,8 +219,9 @@ type Server struct {
 }
 
 const (
-	// rtpSilenceTimeout tears a call down after this much RTP silence. It
-	// is the only automatic reclaim for a confirmed call whose BYE was lost.
+	// rtpSilenceTimeout tears a call down after this much RTP silence. For
+	// a plain call, and for a browser call whose ICE checks still answer, it
+	// is the automatic reclaim of a confirmed call whose media stopped.
 	rtpSilenceTimeout = 5 * time.Minute
 
 	// switchCooldown is how long a switch node that answered nothing is
@@ -439,6 +447,21 @@ func (s *Server) mediaTimeout() time.Duration { return time.Duration(s.rtpTimeou
 // setRTPTimeout shortens the RTP silence timeout. Tests only: the
 // production value is the rtpSilenceTimeout constant.
 func (s *Server) setRTPTimeout(d time.Duration) { s.rtpTimeout.Store(int64(d)) }
+
+// setICETimeout shortens the ICE disconnected and failed timeouts for new
+// browser legs. Tests only: the production values are the
+// iceDisconnectedTimeout and iceFailedTimeout constants in
+// internal/media.
+func (s *Server) setICETimeout(disconnected, failed time.Duration) {
+	s.iceDisconnectedTimeout.Store(int64(disconnected))
+	s.iceFailedTimeout.Store(int64(failed))
+}
+
+// iceTimeouts returns the test overrides for new browser legs; zero means
+// the production defaults in internal/media.
+func (s *Server) iceTimeouts() (disconnected, failed time.Duration) {
+	return time.Duration(s.iceDisconnectedTimeout.Load()), time.Duration(s.iceFailedTimeout.Load())
+}
 
 // inviteBudget is the INVITE backstop: inviteTimeout unless a test
 // shortened it.

@@ -128,7 +128,7 @@ the kernel's side.
 | `level=WARN msg="webrtc leg failed" err="media: dtls handshake failed: …"` | the DTLS handshake failed for another reason |
 | `level=WARN msg="webrtc leg failed" err="media: dtls peer certificate does not match the signalled fingerprint: …"` | the fingerprint check failed inside the handshake (T5) |
 | `level=WARN msg="webrtc leg failed" err="media: webrtc session closed before establishment"` (or `…leg closed before it was established`) | the call ended while ICE/DTLS was still running (T6) |
-| `level=INFO msg="call ended" sip_call_id=… reason=… terminated_by=… duration=… webrtc=… carrier=… stats=…` | the dialog ended and its media counters were folded in; `reason` says why (`dtls_failure` for a failed browser leg) and `terminated_by` (`caller`, `callee` or `proxy`) who ended it and moves `freesbc_edge_calls_ended_total{reason}` |
+| `level=INFO msg="call ended" sip_call_id=… reason=… terminated_by=… duration=… webrtc=… carrier=… stats=…` | the dialog ended and its media counters were folded in; `reason` says why (`dtls_failure` when a browser leg failed to establish, `ice_failed` when an established browser leg's ICE checks stopped) and `terminated_by` (`caller`, `callee` or `proxy`) who ended it and moves `freesbc_edge_calls_ended_total{reason}` |
 | `level=WARN msg="media packets rejected by latch" plane=private …` | the private latch refused packets from a source other than the one it holds (not expected in a clean run) |
 | `level=WARN msg="rejecting call: media setup failed" err=…` | the browser's offer was refused with 488 before any media was set up, for example an offer without `a=rtcp-mux` |
 
@@ -276,9 +276,15 @@ switch leg is; packets still arrive at a steady rate during it.
    **Expected:** the browser gets a BYE and shows the call ended, the log
    shows `call ended`, and everything returns to baseline.
 3. Call `9196` again, then close the browser **tab** while the call is up.
-   **Expected:** there is no BYE from the browser. Media stops, so after
-   the 5-minute RTP silence timeout the silence watchdog ends the call. FreeSWITCH gets
-   a BYE, and everything returns to baseline.
+   **Expected:** there is no BYE from the browser. Its ICE checks stop, so
+   pion reports Disconnected after 10 s and Failed 25 s later (about 35 s
+   in all, well before the 5-minute RTP silence watchdog); FreeSBC ends the
+   call with `reason=ice_failed terminated_by=proxy`, moves
+   `freesbc_edge_calls_ended_total{reason="ice_failed"}` by 1 (the
+   establishment-only `freesbc_webrtc_ice_failure_total` does not move),
+   sends a BYE to FreeSWITCH, and everything returns to baseline. A browser
+   that stops sending RTP but keeps answering ICE checks stays up until the
+   silence watchdog (`reason=rtp_silence`).
 
 ### T5 (negative): mismatched fingerprint fails before any media
 

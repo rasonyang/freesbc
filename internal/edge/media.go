@@ -304,12 +304,15 @@ func (s *Server) parseSDP(body []byte) (*sdp.Session, error) {
 // has our ICE credentials, so waiting here would deadlock.
 func (s *Server) allocateWebRTC(ctx context.Context, offer *sdp.Session, log *slog.Logger) (*mediaSession, error) {
 	a := offer.Audio
+	iceDisconnected, iceFailed := s.iceTimeouts()
 	cfg := media.WebRTCLegConfig{
-		AdvertisedIP: s.topo.publicMediaIP,
-		RemoteUfrag:  a.ICEUfrag,
-		RemotePwd:    a.ICEPwd,
-		RemoteSetup:  a.Setup,
-		Identity:     s.identity,
+		AdvertisedIP:           s.topo.publicMediaIP,
+		RemoteUfrag:            a.ICEUfrag,
+		RemotePwd:              a.ICEPwd,
+		RemoteSetup:            a.Setup,
+		Identity:               s.identity,
+		ICEDisconnectedTimeout: iceDisconnected,
+		ICEFailedTimeout:       iceFailed,
 	}
 	// The a=fingerprint is checked inside the DTLS handshake, so a peer
 	// with the wrong certificate never gets a media path at all.
@@ -390,10 +393,13 @@ func (s *Server) startWebRTC(ctx context.Context, sess *media.WebRTCSession, fin
 // from there. Until then the leg has its socket and local credentials,
 // which is all the offer needs.
 func (s *Server) allocateOfferedWebRTC(log *slog.Logger) (*media.WebRTCSession, error) {
+	iceDisconnected, iceFailed := s.iceTimeouts()
 	leg, err := media.NewWebRTCLeg(s.pubPool, media.WebRTCLegConfig{
-		AdvertisedIP: s.topo.publicMediaIP,
-		Offerer:      true,
-		Identity:     s.identity,
+		AdvertisedIP:           s.topo.publicMediaIP,
+		Offerer:                true,
+		Identity:               s.identity,
+		ICEDisconnectedTimeout: iceDisconnected,
+		ICEFailedTimeout:       iceFailed,
 	})
 	if err != nil {
 		return nil, err

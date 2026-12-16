@@ -600,6 +600,10 @@ const (
 	// CloseLegFailed: a WebRTC leg failed to establish or to verify its peer
 	// (ICE, DTLS or fingerprint).
 	CloseLegFailed
+	// CloseICEFailed: an established WebRTC leg's ICE agent entered Failed;
+	// pion clears the selected pair and all candidates there, so the media
+	// path cannot recover.
+	CloseICEFailed
 	// CloseFault: a relay goroutine panicked.
 	CloseFault
 )

@@ -54,8 +54,11 @@ const (
 	endByeUnanswered
 	// endRTPSilence: the media silence watchdog fired.
 	endRTPSilence
-	// endDTLSFailure: the WebRTC leg failed (ICE, DTLS or fingerprint).
+	// endDTLSFailure: the WebRTC leg failed to establish (ICE, DTLS or
+	// fingerprint).
 	endDTLSFailure
+	// endICEFailed: an established WebRTC leg's ICE agent entered Failed.
+	endICEFailed
 	// endReinviteRefused: a re-INVITE 2xx whose answer could not be anchored.
 	endReinviteRefused
 	// endAnswerTimeout: the answer to a delayed offer never arrived.
@@ -84,6 +87,7 @@ var endReasonLabels = [numEndReasons]string{
 	endByeUnanswered:   "bye_unanswered",
 	endRTPSilence:      "rtp_silence",
 	endDTLSFailure:     "dtls_failure",
+	endICEFailed:       "ice_failed",
 	endReinviteRefused: "reinvite_refused",
 	endAnswerTimeout:   "answer_timeout",
 	endAnswerUnusable:  "answer_unusable",
@@ -126,6 +130,8 @@ func endReasonOf(c media.CloseCause) endReason {
 		return endRTPSilence
 	case media.CloseLegFailed:
 		return endDTLSFailure
+	case media.CloseICEFailed:
+		return endICEFailed
 	default:
 		return endMediaFault
 	}
@@ -395,9 +401,11 @@ type dialogTable struct {
 	sessions int
 
 	// onMediaEnd is called, once, for a confirmed dialog that ended because
-	// its media did (the silence watchdog, a DTLS fingerprint mismatch),
-	// rather than by signaling. Both endpoints still believe the call is
-	// up, so the server tells them. Set once, before any call exists.
+	// its media did (the silence watchdog, an established browser leg's ICE
+	// Failed, or a WebRTC leg that fails establishment or certificate
+	// verification), rather than by signaling. Both endpoints still believe
+	// the call is up, so the server tells them. Set once, before any call
+	// exists.
 	onMediaEnd func(d *dialog, why endReason)
 
 	metrics *Metrics
