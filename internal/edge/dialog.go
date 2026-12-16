@@ -401,9 +401,11 @@ type dialogTable struct {
 	sessions int
 
 	// onMediaEnd is called, once, for a confirmed dialog that ended because
-	// its media did (the silence watchdog, a DTLS fingerprint mismatch),
-	// rather than by signaling. Both endpoints still believe the call is
-	// up, so the server tells them. Set once, before any call exists.
+	// its media did (the silence watchdog, an established browser leg's ICE
+	// Failed, or a WebRTC leg that fails establishment or certificate
+	// verification), rather than by signaling. Both endpoints still believe
+	// the call is up, so the server tells them. Set once, before any call
+	// exists.
 	onMediaEnd func(d *dialog, why endReason)
 
 	metrics *Metrics

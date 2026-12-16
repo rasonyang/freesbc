@@ -155,8 +155,8 @@ func assertICEFailedCallEnded(t *testing.T, h *harness, rec *logRecorder, c *cli
 // ICE Failed well before the 5-minute silence watchdog, tell both ends,
 // record ice_failed by the proxy, and release everything.
 func TestICEFailedEndsInboundBrowserCall(t *testing.T) {
-	const disconnected = 200 * time.Millisecond
-	const failed = 300 * time.Millisecond
+	const disconnected = 2500 * time.Millisecond
+	const failed = 1000 * time.Millisecond
 	const total = disconnected + failed
 
 	h, rec := startHarnessRecorded(t, true)
@@ -246,8 +246,8 @@ func placeOutboundBrowserCall(t *testing.T, h *harness, setup string, rewriteAns
 // Test B (browser-originated direction): same as test A, with the browser as
 // the caller and FreeSWITCH as the callee.
 func TestICEFailedEndsOutboundBrowserCall(t *testing.T) {
-	const disconnected = 200 * time.Millisecond
-	const failed = 300 * time.Millisecond
+	const disconnected = 2500 * time.Millisecond
+	const failed = 1000 * time.Millisecond
 	const total = disconnected + failed
 
 	h, rec := startHarnessRecorded(t, true)
@@ -453,9 +453,10 @@ func TestICEDisconnectedDoesNotEndCall(t *testing.T) {
 	time.Sleep(blackout)
 	relay.setDrop(false)
 	// Let the browser's next keepalive reach FreeSBC and wait past the
-	// Failed deadline measured from the last pre-blackout packet, so a call
-	// that never recovered would be gone by now.
-	time.Sleep(total - blackout + 700*time.Millisecond)
+	// Failed deadline measured from the last pre-blackout packet, including
+	// pion's roughly 2 s state-check interval, so a call that never
+	// recovered would be gone by now.
+	time.Sleep(total - blackout + 4*time.Second)
 	if h.srv.ActiveCalls() != 1 {
 		t.Fatalf("call ended after a Disconnected interval recovered (active calls=%d)", h.srv.ActiveCalls())
 	}

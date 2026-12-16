@@ -2013,12 +2013,14 @@ arriving in that window still ends the series. `cancelSeries` removes and
 returns it, so exactly one caller ever cancels (see the CANCEL paragraph in
 §7.8 for `sent`/`cancelled`).
 
-**There is no SIP-level dialog expiry timer.** The only automatic
-reclamation of a confirmed dialog is the media silence watchdog, surfaced
-through `sess.Done()`. When it is the media that ends the dialog (the
-watchdog, or a WebRTC peer whose certificate does not match its
-fingerprint), `end()` reports it and the watcher calls the table's
-`onMediaEnd` — `byeBothEnds` (`indialog.go`, wired in `New`, `edge.go`) —
+**There is no SIP-level dialog expiry timer.** A confirmed dialog is
+reclaimed automatically only through its media session's `sess.Done()`: by
+the media silence watchdog, or for a browser leg by an established leg's
+ICE Failed (`CloseICEFailed`) or an establishment or relay failure. When
+media ends the dialog (silence, ICE failure, a WebRTC leg that fails to
+establish or certificate verification, or a relay fault), `end()` reports it
+and the watcher calls the table's `onMediaEnd` — `byeBothEnds`
+(`indialog.go`, wired in `New`, `edge.go`) —
 which sends **each endpoint a BYE on behalf of the other** (RFC 3261 §15):
 From/To and tags from the record, the Request-URI the endpoint's own
 Contact, the CSeq one above the highest the other endpoint used, out the
@@ -5298,7 +5300,7 @@ be used to read an environment variable.
 
 | Entity | Cleanup trigger(s) | Bound |
 |---|---|---|
-| Edge dialog + media session + ports | a tag-matched BYE the far end accepted, the media watchdog (then BYE to both ends, `Server.byeBothEnds`, `indialog.go`), `dialog.endUnlessUp` on a failed INVITE (`dialog.go`), at shutdown `Server.byeOnShutdown` (`edge.go`; confirmed calls, BYE to both ends) then `dialogTable.closeAll` (`dialog.go`) | early dialogs bounded by `inviteTimeout` (5 min, then CANCEL + 408); confirmed ones by `rtpSilenceTimeout` |
+| Edge dialog + media session + ports | a tag-matched BYE the far end accepted, the media watchdog (then BYE to both ends, `Server.byeBothEnds`, `indialog.go`), an established browser leg's ICE Failed (then `Server.byeBothEnds`, `indialog.go`), `dialog.endUnlessUp` on a failed INVITE (`dialog.go`), at shutdown `Server.byeOnShutdown` (`edge.go`; confirmed calls, BYE to both ends) then `dialogTable.closeAll` (`dialog.go`) | early dialogs bounded by `inviteTimeout` (5 min, then CANCEL + 408); confirmed ones by `rtpSilenceTimeout`, or for a browser leg whose peer stops answering checks by ICE Disconnected + Failed (35 s) |
 | Edge in-flight attempt | `untrack` on handler return, or `cancelSeries` on CANCEL / backstop | the series context |
 | Client binding | un-REGISTER, `granted <= 0`, WebSocket close, expiry + the 30 s prune ticker | the registrar's granted lifetime |
 | Subscription record | a terminated NOTIFY, a 481, a non-2xx final to the first SUBSCRIBE, removal of its registration binding (`Location` hook), `subTable.prune` on the 30 s ticker, `closeAll` at shutdown | 32 per binding, 20000 in all (503 + `Retry-After: 30` beyond); deadline granted `Expires` + 32 s |
@@ -5306,7 +5308,7 @@ be used to read an environment variable.
 | Switch node cooldown | `Recover` on any final response, or lazy expiry | `switchCooldown` (30 s) |
 | Switch node REGISTER breaker | `RegisterAnswered` on any response; open for `registerBreakerBackoff` (30 s, 1 m, 5 m) after 3 consecutive unanswered attempts, one half-open probe at a time | `registerBreakerThreshold`, `registerBreakerBackoff` (`cooldown.go`) |
 | Carrier DNS entry | refreshed when its cache window passes; a failed refresh keeps the last good set | 300 s, or 10 s after a failure |
-| WebRTC leg | `WebRTCSession.Close`, establishment failure, fingerprint mismatch | the establishment deadline (30 s) |
+| WebRTC leg | `WebRTCSession.Close`, establishment failure, fingerprint mismatch, an established leg's ICE Failed | the establishment deadline (30 s), or ICE Disconnected + Failed (35 s) on an established leg |
 | Shield ban | lazy expiry on lookup, the 1-minute prune tick, process exit | `shield.ban` (default 1 h); a UDP socket ban at most 1 min |
 | Rate-limit bucket | prune of buckets idle for their own refill interval; LRU eviction at 65536 buckets | the bucket's interval (1 s for `N/s`, 1 min for `N/m`, 1 h for `N/h`) |
 | Enumeration-limiter entry | LRU eviction at 4096 sources; its window restarts on the next rejection | `enumWindow` (10 min) |
@@ -5318,7 +5320,7 @@ code constant.
 
 | Timeout | Value | Scope |
 |---|---|---|
-| `rtpSilenceTimeout` (`edge.go`) | 5 min | media silence; the only automatic reclaim for a confirmed call whose BYE was lost |
+| `rtpSilenceTimeout` (`edge.go`) | 5 min | media silence; for a plain call, or a browser call whose ICE checks still answer, the automatic reclaim of a confirmed call whose media stopped |
 | `switchCooldown` (`edge.go`) | 30 s | a switch node that answered nothing is skipped while alternatives exist |
 | `switchRetireGrace` (`switchreload.go`) | 5 min (`inviteTimeout`) | the least time a switch node a reload removed stays retiring; it is dropped only after `cancelLinger` (32 s) unused as well (§7.6) |
 | `ack2xxDrainWait` (`edge.go`) | 8 s | how long `drainAcks` reads an INVITE server transaction's ACKs after a 2xx final (§7.8); a non-2xx keeps it to the transaction's end |

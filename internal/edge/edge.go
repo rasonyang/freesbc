@@ -219,8 +219,9 @@ type Server struct {
 }
 
 const (
-	// rtpSilenceTimeout tears a call down after this much RTP silence. It
-	// is the only automatic reclaim for a confirmed call whose BYE was lost.
+	// rtpSilenceTimeout tears a call down after this much RTP silence. For
+	// a plain call, and for a browser call whose ICE checks still answer, it
+	// is the automatic reclaim of a confirmed call whose media stopped.
 	rtpSilenceTimeout = 5 * time.Minute
 
 	// switchCooldown is how long a switch node that answered nothing is
