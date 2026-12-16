@@ -69,6 +69,11 @@ type WebRTCLeg struct {
 	// remoteFingerprint is the browser's signalled a=fingerprint, checked
 	// inside the DTLS handshake when set. Zero means none was given.
 	remoteFingerprint fingerprint
+	// iceDisconnectedTimeout and iceFailedTimeout are the ICE agent's
+	// connection-state timers; zero in the config means the production
+	// constants below.
+	iceDisconnectedTimeout time.Duration
+	iceFailedTimeout       time.Duration
 	// offerer marks a leg built for FreeSBC's own offer; remoteSet says
 	// the remote half above is known (always, for an answerer leg).
 	offerer   bool
@@ -105,8 +110,14 @@ type WebRTCLeg struct {
 	// cancel aborts an in-flight establish; Close calls it so ICE and the
 	// DTLS handshake stop at once instead of running to their deadline.
 	cancel context.CancelFunc
-	err    error
-	state  legState
+	// iceFailed records that pion's connection-state handler saw Failed;
+	// iceFailedReported makes the established-leg callback fire once.
+	// iceFailedHandler is installed by WebRTCSession.
+	iceFailed         bool
+	iceFailedReported bool
+	iceFailedHandler  func()
+	err               error
+	state             legState
 
 	closed chan struct{}
 }
@@ -187,6 +198,12 @@ type WebRTCLegConfig struct {
 	// VerifyFingerprint succeeds.
 	RemoteFingerprintHash  string
 	RemoteFingerprintValue string
+	// ICEDisconnectedTimeout and ICEFailedTimeout override the ICE agent's
+	// connection-state timers. Zero uses the production constants
+	// iceDisconnectedTimeout and iceFailedTimeout. Tests shorten them with
+	// Server.setICETimeout; production never sets them.
+	ICEDisconnectedTimeout time.Duration
+	ICEFailedTimeout       time.Duration
 }
 
 // Sentinels classifying how a browser leg failed. Every failure path below
@@ -258,12 +275,14 @@ func NewWebRTCLeg(pool *PlanePool, cfg WebRTCLegConfig) (*WebRTCLeg, error) {
 		// the conventional pick for a gateway with a stable address is the
 		// server role (a=setup:passive). Only an explicit a=setup:passive
 		// from the browser makes us the client.
-		dtlsClient:        cfg.RemoteSetup == "passive",
-		remoteFingerprint: fp,
-		offerer:           cfg.Offerer,
-		remoteSet:         !cfg.Offerer,
-		ready:             make(chan struct{}),
-		closed:            make(chan struct{}),
+		dtlsClient:             cfg.RemoteSetup == "passive",
+		remoteFingerprint:      fp,
+		iceDisconnectedTimeout: cfg.ICEDisconnectedTimeout,
+		iceFailedTimeout:       cfg.ICEFailedTimeout,
+		offerer:                cfg.Offerer,
+		remoteSet:              !cfg.Offerer,
+		ready:                  make(chan struct{}),
+		closed:                 make(chan struct{}),
 	}
 	return l, nil
 }
@@ -418,6 +437,10 @@ func (l *WebRTCLeg) Start(ctx context.Context, timeout time.Duration) {
 		}
 		l.setState(legEstablished, nil)
 		l.readyOnce.Do(func() { close(l.ready) })
+		// A Failed that landed while the last handshake step was finishing
+		// happened after connectivity had come up; report it now that the
+		// leg is established so it is not lost.
+		l.reportICEFailed()
 	}()
 }
 
@@ -439,6 +462,16 @@ func (l *WebRTCLeg) keep(store func()) bool {
 	return true
 }
 
+// ICE connection-state timers for a browser leg. They are explicit rather
+// than pion defaults so the consent-expiry budget is visible here: an
+// ICE-Lite peer is Disconnected after 10 s without a check and Failed 25 s
+// after that (35 s total), matching pion/ice's ICE-Lite defaults and
+// RFC 7675's consent expiry.
+const (
+	iceDisconnectedTimeout = 10 * time.Second
+	iceFailedTimeout       = 25 * time.Second
+)
+
 func (l *WebRTCLeg) establish(ctx context.Context) error {
 	// --- ICE-Lite ---
 	//
@@ -456,12 +489,21 @@ func (l *WebRTCLeg) establish(ctx context.Context) error {
 		_ = mux.Close()
 		return errLegClosed
 	}
+	disconnectedTimeout, failedTimeout := l.iceDisconnectedTimeout, l.iceFailedTimeout
+	if disconnectedTimeout <= 0 {
+		disconnectedTimeout = iceDisconnectedTimeout
+	}
+	if failedTimeout <= 0 {
+		failedTimeout = iceFailedTimeout
+	}
 	agent, err := ice.NewAgentWithOptions(
 		ice.WithICELite(true),
 		ice.WithCandidateTypes([]ice.CandidateType{ice.CandidateTypeHost}),
 		ice.WithNetworkTypes([]ice.NetworkType{ice.NetworkTypeUDP4, ice.NetworkTypeUDP6}),
 		ice.WithUDPMux(mux),
 		ice.WithLocalCredentials(l.localUfrag, l.localPwd),
+		ice.WithDisconnectedTimeout(disconnectedTimeout),
+		ice.WithFailedTimeout(failedTimeout),
 		ice.WithLoggerFactory(loggerFactory),
 		// A single-host deployment may legitimately serve media on
 		// loopback (an all-on-one-box lab, and every test in this
@@ -476,6 +518,9 @@ func (l *WebRTCLeg) establish(ctx context.Context) error {
 	if !l.keep(func() { l.agent = agent }) {
 		_ = agent.Close()
 		return errLegClosed
+	}
+	if err := agent.OnConnectionStateChange(l.onICEStateChange); err != nil {
+		return fmt.Errorf("%w: ice connection state handler: %w", ErrICEFailed, err)
 	}
 	// pion requires a candidate handler before gathering. FreeSBC does not
 	// use the gathered candidates in SDP — it advertises exactly one host
@@ -598,6 +643,50 @@ func (l *WebRTCLeg) establish(ctx context.Context) error {
 		l.verified.Store(true)
 	}
 	return nil
+}
+
+// onICEStateChange runs on pion's notifier goroutine. Only Failed matters
+// here: Disconnected can recover on the next consent check. The callback is
+// invoked after releasing l.mu, and it closes the leg with agent.Close,
+// never GracefulClose, because waiting for pion's notifier from inside the
+// notifier would deadlock.
+func (l *WebRTCLeg) onICEStateChange(state ice.ConnectionState) {
+	if state != ice.ConnectionStateFailed {
+		return
+	}
+	l.mu.Lock()
+	l.iceFailed = true
+	l.mu.Unlock()
+	l.reportICEFailed()
+}
+
+// setICEFailedHandler installs the established-leg Failed callback. If the
+// leg is already established and its ICE agent already failed, the handler
+// runs now.
+func (l *WebRTCLeg) setICEFailedHandler(h func()) {
+	l.mu.Lock()
+	l.iceFailedHandler = h
+	l.mu.Unlock()
+	l.reportICEFailed()
+}
+
+// reportICEFailed invokes the handler once, and only after the leg is
+// established: a failure during establishment stays an establishment
+// failure (CloseLegFailed) reported by Start.
+func (l *WebRTCLeg) reportICEFailed() {
+	l.mu.Lock()
+	if l.state != legEstablished || !l.iceFailed || l.iceFailedReported {
+		l.mu.Unlock()
+		return
+	}
+	h := l.iceFailedHandler
+	if h == nil {
+		l.mu.Unlock()
+		return
+	}
+	l.iceFailedReported = true
+	l.mu.Unlock()
+	h()
 }
 
 // deriveSRTP exports the DTLS keying material and splits it into the two

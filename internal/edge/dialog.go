@@ -54,8 +54,11 @@ const (
 	endByeUnanswered
 	// endRTPSilence: the media silence watchdog fired.
 	endRTPSilence
-	// endDTLSFailure: the WebRTC leg failed (ICE, DTLS or fingerprint).
+	// endDTLSFailure: the WebRTC leg failed to establish (ICE, DTLS or
+	// fingerprint).
 	endDTLSFailure
+	// endICEFailed: an established WebRTC leg's ICE agent entered Failed.
+	endICEFailed
 	// endReinviteRefused: a re-INVITE 2xx whose answer could not be anchored.
 	endReinviteRefused
 	// endAnswerTimeout: the answer to a delayed offer never arrived.
@@ -84,6 +87,7 @@ var endReasonLabels = [numEndReasons]string{
 	endByeUnanswered:   "bye_unanswered",
 	endRTPSilence:      "rtp_silence",
 	endDTLSFailure:     "dtls_failure",
+	endICEFailed:       "ice_failed",
 	endReinviteRefused: "reinvite_refused",
 	endAnswerTimeout:   "answer_timeout",
 	endAnswerUnusable:  "answer_unusable",
@@ -126,6 +130,8 @@ func endReasonOf(c media.CloseCause) endReason {
 		return endRTPSilence
 	case media.CloseLegFailed:
 		return endDTLSFailure
+	case media.CloseICEFailed:
+		return endICEFailed
 	default:
 		return endMediaFault
 	}

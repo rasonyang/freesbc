@@ -2060,7 +2060,8 @@ included):
 | `bye_caller`, `bye_callee` | the BYE path in `onInDialog` (`indialog.go`), for any final `byeEndsDialog` accepts; the side is the BYE's plane against `dialog.callerPlane` |
 | `bye_unanswered` | the same path when `forwardAndRelay` failed: the far side never answered the relayed BYE, the requester got a 200 and FreeSBC re-sent the BYE statelessly |
 | `rtp_silence` | the media watcher, the session closed by its silence watchdog (`media.CloseSilence`) |
-| `dtls_failure` | the media watcher, a browser leg that failed to establish or whose peer could not be verified (`media.CloseLegFailed`: ICE, DTLS or fingerprint) |
+| `dtls_failure` | the media watcher, a browser leg that failed to establish or whose peer was not verified (`media.CloseLegFailed`: ICE, DTLS or fingerprint) |
+| `ice_failed` | the media watcher, an established browser leg whose ICE agent entered Failed (`media.CloseICEFailed`): the selected pair and candidates are gone and media cannot resume |
 | `media_fault` | the media watcher, any other close the dialog did not ask for (a relay goroutine panicked, `media.CloseFault`) |
 | `reinvite_refused` | `onReInvite`, a re-INVITE 2xx whose answer cannot be anchored |
 | `ack_timeout` | `onInDialog` when the 2xx sender's BYE arrives while the caller's ACK is owed (terminated by the callee), or `ackExpired` (`ack.go`), the 32 s backstop (terminated by the proxy); see above |
@@ -2070,10 +2071,10 @@ included):
 
 `internal/media` reports why a session closed without knowing about SIP:
 `Session.Cause()` and `WebRTCSession.Cause()` return a `media.CloseCause`
-(`CloseRequested`, `CloseSilence`, `CloseLegFailed`, `CloseFault`) that the
-winning close stores before `Done` fires, so a later `Close` cannot rewrite
-it. `WebRTCSession.Fail` is the close the edge uses when it rejects a leg's
-peer itself. `end` logs `"call ended"` at Info for a confirmed dialog only,
+(`CloseRequested`, `CloseSilence`, `CloseLegFailed`, `CloseICEFailed`,
+`CloseFault`) that the winning close stores before `Done` fires, so a later
+`Close` cannot rewrite it. `WebRTCSession.Fail` is the close the edge uses
+when it rejects a leg's peer itself. `end` logs `"call ended"` at Info for a confirmed dialog only,
 with `sip_call_id`, `reason`, `terminated_by` (`caller`, `callee` or
 `proxy`: the side that sent the BYE for `bye_caller`, `bye_callee` and
 `bye_unanswered`, the callee for an `ack_timeout` caused by its BYE, the
@@ -3472,12 +3473,21 @@ its next check, so it loses inbound media only for as long as the requests
 keep coming; while they do, its own audio still reaches the switch and the
 call stays up, one-way. A browser that does not nominate again leaves the
 pair on the other address. Once that party stops, pion's lite agent hears
-nothing more from the selected pair's remote candidate and, on pion's
-default timeouts (`establish` sets none), reports ICE disconnected after
-5 s and failed 25 s later, dropping the selected pair and every candidate.
-FreeSBC has no ICE connection-state hook, so media then stops in both
-directions until the silence watchdog (`rtpSilenceTimeout`, `edge.go`;
-5 min) ends the call.
+nothing more from the selected pair's remote candidate and reports ICE
+Disconnected after `iceDisconnectedTimeout` (10 s) and Failed after
+`iceFailedTimeout` (25 s more, 35 s in all), dropping the selected pair and
+every candidate; `establish` sets both timers explicitly on the agent
+(`WithDisconnectedTimeout`, `WithFailedTimeout`), matching pion's ICE-Lite
+defaults rather than relying on them. `WebRTCLeg` registers
+`onICEStateChange`; `Disconnected` alone does nothing because the next
+check can recover, while `Failed` on an established leg invokes the
+`WebRTCSession` handler installed by `NewWebRTCSession`, which closes the
+session with `CloseICEFailed`. The dialog's media watcher maps that cause
+through `endReasonOf` to `endICEFailed` (`ice_failed`) and `byeBothEnds`
+sends both ends a BYE. A leg that fails during establishment stays
+`CloseLegFailed` (`dtls_failure`). Because pion runs the callback on its
+notifier goroutine, the close uses `WebRTCLeg.Close` (and pion's `Close`),
+never `GracefulClose`, which waits for that notifier and would deadlock.
 
 Before the leg is established, moving the pair sends FreeSBC's DTLS flights
 (it is the DTLS server unless the browser signalled `a=setup:passive`) to
@@ -3981,7 +3991,7 @@ If the forward fails, FreeSBC makes one stateless re-send attempt and answers
 | **media Session** | the dialog that allocated it | `media.AllocateAcross` (`media/session.go`) with `(pubPool, privPool, …)` | `sessAllocated` (`media/session.go`) → `sessRunning` → `sessClosed` | forward-only; `Start` starts the relay at most once; `Close` is idempotent and safe from any goroutine; an unstarted session has **no watchdog** | `SetRemote`, `SetExpectedRemote`, `SetSignallingSource`, `Relatch` from the signalling goroutine; `Close` from anywhere | `dialog.end()`, the watchdog, `recoverRelayPanic` | `state atomic.Int32` (CAS/Swap), `lastRx [2]atomic.Int64` (one per sending side), per-latch `mu` |
 | **port allocation** | `PlanePool.inUse` (`media/portpool.go`) | `allocatePair` / `allocateSingle` | reserved → released | RTP even, RTCP = RTP+1; a muxed WebRTC socket still reserves the odd port; a partial `AllocateAcross` releases side A; the public and private pools share the `rtp` range; in the two-address layout they bind different IPs and never collide, in the single-IP layout they share one address and learn of each other's ports through EADDRINUSE; the pair holding a SIP socket is excluded from each pool at construction (`NewPlanePool`) | the pool only | `Session.Close`, `WebRTCSession.Close`, `WebRTCLeg.Close`, the `AllocateAcross` failure path | `PlanePool.mu`, held only to reserve a candidate; binds run outside it |
 | **SRTP context** | one direction of one browser leg | `newSRTPContextFromKeys` (`media/srtp.go`) after the DTLS handshake (`WebRTCLeg.deriveSRTP`, `webrtcleg.go`) | installed once → dropped with the leg | keys come only from DTLS-SRTP key export and are never copied across legs; replay windows 64 (SRTP) / 128 (SRTCP) per context | the leg's `deriveSRTP`, exactly once | dropped with the leg | `SRTPContext.mu` serialising pion's lockless context; the leg holds the pair under `WebRTCLeg.mu` |
-| **WebRTC leg** | `WebRTCSession` (which closes it) | `NewWebRTCLeg` in `allocateWebRTC` (`edge/media.go`) or (offerer leg) `allocateOfferedWebRTC` (`edge/media.go`) | `legAllocated → legEstablishing → legEstablished \| legFailed → legClosed` | forward-only, `legClosed` terminal; first error wins; keys set exactly once — no re-keying, no ICE restart | `setState`/`set` only, under `mu` | `Close` from `WebRTCSession.Close`, the failure path in `Start`, or a fingerprint mismatch | `WebRTCLeg.mu` for agent/mux/demux/contexts/state; `readyOnce`; handles snapshotted under the lock and closed outside it |
+| **WebRTC leg** | `WebRTCSession` (which closes it) | `NewWebRTCLeg` in `allocateWebRTC` (`edge/media.go`) or (offerer leg) `allocateOfferedWebRTC` (`edge/media.go`) | `legAllocated → legEstablishing → legEstablished \| legFailed → legClosed` | forward-only, `legClosed` terminal; first error wins; keys set exactly once — no re-keying, no ICE restart; the Failed handler fires once, and only on an established leg | `setState`/`set` and the ICE-failure fields under `mu` (`onICEStateChange`, `setICEFailedHandler`, `reportICEFailed`) | `Close` from `WebRTCSession.Close`, the failure path in `Start`, a fingerprint mismatch, or an established leg's ICE Failed (`CloseICEFailed` through `WebRTCSession.closeWith`) | `WebRTCLeg.mu` for agent/mux/demux/contexts/state/ICE-failure callback; `readyOnce`; handles snapshotted under the lock and closed outside it; the ICE callback closes with `agent.Close`, never `GracefulClose` |
 | **shield ban entry** | `banList` (`shield/banlist.go`), three per `Shield`: `Shield.bans` (`shield/shield.go`) (bucketKey: IPv4 address or IPv6 /64, every transport), `Shield.socketBans` (`shield/shield.go`) (UDP IP:port) and `Shield.udpBans` (`shield/shield.go`) (bucketKey, UDP only) | `ban(key, dur, reason)` from `CheckScanner`'s scanner branch (`bans`, or `socketBans` for a UDP verdict), and from `Shield.Strike` and `Shield.StrikeOn` (`shield/offenders.go`), which ban into `bans` or, for a UDP strike, `udpBans` with reason `register`, `admission` or `malformed` | absent → banned (extendable) → expired (lazy) → removed | hard cap **65536** per table (`banCap`) with an overflow counter; a socket ban lasts at most 1 min (`socketBanMax`); carrier sources are never scanner-banned or struck | `ban`, `banned` (lazy delete), `prune` | lazy expiry on lookup, the 1-minute prune tick, or process exit | `banList.mu` |
 | **rate-limit bucket** | the one `rateLimiter` per `Shield` | first `allow` or `take` for that key (source IP and class, or a vouched socket's floor) | fresh (full) → drained → refilled | capacity equals rate; a fresh bucket starts full; parameters (`rate_limit` for ordinary sources, `carrier_rate_limit` for carrier sources) are passed per call so a reload applies immediately; a datagram flood cannot drain the stream-class bucket, and a vouched socket has its own floor bucket (§14.1) | `allow`, `take`, `prune` | `prune` drops a bucket once it has been idle for its own refill interval (so it is full); at **65536** buckets (`bucketCap`) the least recently used is evicted; the global bucket is never pruned | `rateLimiter.mu` |
 | **config snapshot** | `config.Store` (`config/store.go`) | `config.Load` → `NewStore` / `Replace` | published → superseded | a published `*Config` is **never mutated**; the compiled switch list, carrier list and source prefixes are populated by `validate` before publication | only `Replace` | garbage collection once no goroutine holds a reference | `atomic.Pointer[Config]` for the snapshot |
@@ -4035,7 +4045,7 @@ If the forward fails, FreeSBC makes one stateless re-send attempt and answers
 | `media.PlanePool.mu` | `inUse` and `released` (the quarantine stamps); held to reserve a candidate, never across a bind |
 | `media.latch.mu` (×4 per session) | mode, expected, signalled, sigSource, dst, remote, rank, learnedAt, lastSeen, exactLost, pinSeed and the probation candidate `cand`. An RTCP latch takes its side's RTP latch's mu while holding its own (`latch.besideRTP`, for an unvouched RTCP source only); an RTP latch never takes its RTCP latch's, so the order is fixed |
 | `media.SRTPContext.mu` | pion's lockless `*srtp.Context` |
-| `media.WebRTCLeg.mu` | agent, mux, demux, SRTP contexts, peer-cert getter, err, state |
+| `media.WebRTCLeg.mu` | agent, mux, demux, SRTP contexts, peer-cert getter, ICE-failure state/handler, err, state |
 | `shield.banList.mu` ×2, `shield.rateLimiter.mu`, `Shield.rlMu` | the IP and UDP-socket ban tables, the limiter's buckets and global bucket, and the cached rate-limit and strike-threshold parses |
 | `shield.offenderTable.mu` | the per-source strike counters (`offenders.go`); released before a ban is recorded |
 | `edge.regGuard.mu` | the REGISTER credential guard's per-source records (`regguard.go`); a leaf lock, taken from the read filter and `pumpRegister` |
@@ -4063,9 +4073,9 @@ If the forward fails, FreeSBC makes one stateless re-send attempt and answers
   view with its resolved set and source prefixes, replaced whole by the
   refresh goroutine and by a reload's `swap`, and read lock-free by the read
   path and every handler.
-- `edge.Server.rtpTimeout` and `inviteBackstop` are `atomic.Int64`: constants
-  in production (5 minutes), shortened only by tests through unexported
-  setters.
+- `edge.Server.rtpTimeout`, `iceDisconnectedTimeout` and `iceFailedTimeout` are
+  `atomic.Int64`: constants in production (5 minutes, 10 s and 25 s), shortened
+  only by tests through unexported setters; `inviteBackstop` is the same shape.
 - `config.Store.p atomic.Pointer[Config]` — `Current()` is lock-free.
 - `edge.Metrics` counts requests in a fixed array of `atomic.Uint64`
   (known method × known transport, each with an `OTHER` slot), responses and
@@ -4319,7 +4329,7 @@ permanent series per call."
 | `freesbc_udp_receive_buffer_errors_total` / `freesbc_udp_in_errors_total` | Counter | — | Linux only: the kernel's `RcvbufErrors` and `InErrors` from the `Udp:` lines of `/proc/net/snmp` plus `Udp6RcvbufErrors` and `Udp6InErrors` from `/proc/net/snmp6`, IPv4 + IPv6 summed, read at scrape time (`readUDPStats`, `udpstats.go`, called from `collector.Collect`, `admin/metrics.go`). The kernel keeps them per network namespace, so they cover every UDP socket in it, not only FreeSBC's, and `InErrors` already includes `RcvbufErrors`. A datagram dropped on a full receive buffer never reaches `freesbc_rtp_packets_rx_total`, so rx/tx 1.0 does not exclude kernel loss; these series do. An absent `snmp6` (IPv6 disabled) leaves IPv4 alone; an unreadable or unparsable `/proc/net/snmp`, or any other OS, exports neither series (no error metric, no log) |
 | `freesbc_udp_socket_drops_total` / `freesbc_udp_socket_rx_queue_bytes` | Counter / Gauge | `socket` (`public`, `private`, `shared`) | Linux only, per socket where the series above are per namespace: the `drops` (last) and `rx_queue` columns of `/proc/self/net/udp` and `udp6` for the edge's UDP SIP sockets, read at scrape time (`collector.collectUDPSockets`, `admin/metrics.go`; `readUDPSockets`, `udpstats.go`). The addresses come from `Deps.ListenerInfos` (transport `udp`: `public.bind` with the `edge.listen.udp` port, and the private socket, or the one `shared` socket in the single-IP layout), so `admin` never imports `edge`. `parseProcNetAddr` (`udpstats.go`) decodes the kernel's hex address words in host byte order and unmaps an IPv4-mapped `udp6` row; sockets on one address are summed. `drops` is the socket's `sk_drops`: mostly a full receive buffer, also checksum and socket-filter drops. A socket in neither table, an unreadable table, or any other OS exports nothing for it. `rx_queue` is the backlog at the instant of the scrape, not a peak |
 | `freesbc_media_port_allocation_failure_total` | Counter | — | edge `Server.rejectMedia` (`invite.go`) on `ErrPortsExhausted` |
-| `freesbc_webrtc_ice_failure_total` | Counter | — | edge `WebRTCFailure`: every leg failure that is not a DTLS one (`ErrICEFailed`, `ErrWebRTCNotReady`, a leg closed before it established) |
+| `freesbc_webrtc_ice_failure_total` | Counter | — | edge `WebRTCFailure`: every establishment failure that is not a DTLS one (`ErrICEFailed`, `ErrWebRTCNotReady`, a leg closed before it established); an established leg's later ICE Failed is counted as `freesbc_edge_calls_ended_total{reason="ice_failed"}` instead |
 | `freesbc_webrtc_dtls_failure_total` | Counter | — | edge, `ErrDTLSHandshake` and `ErrFingerprintMismatch` |
 | `freesbc_sip_handler_panics_total` | Counter | — | edge `guard`, one per recovered handler panic |
 | `freesbc_sip_parse_failures_total` | Counter | `transport` ∈ {`UDP`, `TCP`, `TLS`, `WS`, `WSS`, `OTHER`} | edge `sipgoHandler` (`sipgolog.go`), one per read sipgo's parser rejected; every transport is always exported |
@@ -4335,7 +4345,7 @@ permanent series per call."
 | `freesbc_edge_register_auth_failures_total` | Counter | — | edge `registerStrike` (`regguard.go`): one per failed REGISTER credential attempt struck against its source (§7.4), replays counted in the read filter included. No `source` label: the sources are in `GET /api/shield/offenders` |
 | `freesbc_edge_admission_drops_total` | Counter | `reason` ∈ {`invite_not_admitted`, `register_enumeration`, `subscribe_not_admitted`, `message_not_admitted`, `dialogless_not_admitted`, `options_not_admitted`, `method_not_admitted`, `register_aor_locked`} | edge `Server.dropSilently` (`admission.go`): a public out-of-dialog INVITE refused by admission (§7.5), a REGISTER from a source over the enumeration limit (§7.4) or for a locked AoR (`register_aor_locked`), an out-of-dialog SUBSCRIBE or MESSAGE from a source without a live registration (§7.8a), a BYE or INFO naming no dialog from a source that is neither a live registration nor a carrier (answered 481, §7.8a), or a public OPTIONS or unhandled method from an unadmitted source (§7.8a); every reason is always exported |
 | `freesbc_edge_structure_drops_total` | Counter | `limit` ∈ {`via`, `route`, `record_route`, `header_line`, `headers`} | edge `Server.structDropped` (`structcap.go`): one per public request or public party's response to the switch dropped over a structural cap (§14.1), carrier sources included; every limit is always exported |
-| `freesbc_edge_calls_ended_total` | Counter | `reason` ∈ {`bye_caller`, `bye_callee`, `bye_unanswered`, `rtp_silence`, `dtls_failure`, `reinvite_refused`, `answer_timeout`, `answer_unusable`, `media_fault`, `shutdown`, `ack_timeout`} | edge `dialog.end` (`dialog.go`), one per confirmed call that ended, by the reason of the `end` that won (§7.7); every reason is always exported |
+| `freesbc_edge_calls_ended_total` | Counter | `reason` ∈ {`bye_caller`, `bye_callee`, `bye_unanswered`, `rtp_silence`, `dtls_failure`, `ice_failed`, `reinvite_refused`, `answer_timeout`, `answer_unusable`, `media_fault`, `shutdown`, `ack_timeout`} | edge `dialog.end` (`dialog.go`), one per confirmed call that ended, by the reason of the `end` that won (§7.7); every reason is always exported |
 | `freesbc_edge_ack_missed_total` | Counter | `plane` ∈ {`public`, `private`}: the side that failed to ACK a 2xx | edge `noteAckMiss` (`ack.go`), once per missed ACK (§7.7); both planes are always exported |
 | `freesbc_edge_invite_rejects_total` | Counter | `reason` ∈ {`early_cap`, `shutting_down`, `loop_detected`, `no_public_side`, `webrtc_disabled`, `no_target`, `too_many_hops`, `media_failed`, `port_exhausted`, `upstream_failed`, `timeout`, `session_cap`, `invite_rate`, `draining`, `credential_mismatch`} | edge `Server.rejectInvite` (`invite.go`) / `Server.rejectBusy` (`invite.go`), one per final response the edge itself sends to an out-of-dialog INVITE (§7.7); every reason is always exported |
 | `freesbc_edge_invite_failures_total` | Counter | `leg` ∈ {`carrier`, `client`, `switch`}, `direction` ∈ {`inbound`, `outbound`}, `class` ∈ {`4xx`, `5xx`, `6xx`, `timeout`} | edge `Server.inviteFailed` (`invitefail.go`), one per out-of-dialog INVITE that ended without a confirmed dialog and not by the caller's own CANCEL (§7.7); all 24 combinations are always exported |
@@ -5361,6 +5371,7 @@ code constant.
 | `media.LatchProbationIdle` (`media/session.go`) | 2 s | an unvouched source's probation run (`LatchProbation`, 3 packets) restarts after this much silence (§8.4) |
 | `media.PortQuarantine` (`media/portpool.go`) | 2 s | a pair released at a session's end is passed over by allocations while another pair is free (§8.2) |
 | WebRTC establishment | 30 s (`WebRTCLeg.Start`'s default (`webrtcleg.go`); the edge passes none) | ICE **and** DTLS together, including the fingerprint check inside the handshake |
+| WebRTC ICE connection state | 10 s / 25 s (`iceDisconnectedTimeout` / `iceFailedTimeout`, `webrtcleg.go`) | the ICE-Lite agent's disconnected and failed timers, set explicitly with `WithDisconnectedTimeout`/`WithFailedTimeout` (35 s from last check to Failed); `Disconnected` ends nothing, `Failed` on an established leg closes the media session with `CloseICEFailed` (`reason=ice_failed`); tests shorten both with `Server.setICETimeout` (`edge.go`) |
 | config reload debounce `reloadDebounce` (`reload.go`) | 200 ms | fsnotify coalescing |
 | admin read-header / read / write / idle | 5 / 30 / 30 / 30 s | HTTP |
 | admin shutdown drain | 5 s | in-flight HTTP requests |

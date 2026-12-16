@@ -99,6 +99,9 @@ func NewWebRTCSession(leg *WebRTCLeg, privPool *PlanePool, cfg WebRTCSessionConf
 		log:      cfg.Log,
 		done:     make(chan struct{}),
 	}
+	if leg != nil {
+		leg.setICEFailedHandler(func() { _ = s.closeWith(CloseICEFailed) })
+	}
 	s.privRTP, s.privRTCP = newLatchPair(cfg.PrivateLatch, par.AllowLoopback, DestPolicy{})
 	s.rep = newLatchReporter(cfg.Log, &s.counters, [2]string{cfg.PublicPlane, privPool.name}, [2]*planeBudget{nil, &privPool.rejectBudget})
 	return s, nil

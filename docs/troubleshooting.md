@@ -16,7 +16,8 @@ call ended sip_call_id=... reason=ack_timeout terminated_by=proxy duration=32.1s
 | `rtp_silence` | `proxy` | No genuine RTP or RTCP from one side for 5 minutes | [RTP silence](#rtp-silence-reasonrtp_silence) |
 | `bye_caller`, `bye_callee` | `caller`, `callee` | A BYE from that side was accepted: a hangup, or that end's own timer | [A BYE you did not expect](#a-bye-you-did-not-expect-reasonbye_caller-or-bye_callee) |
 | `bye_unanswered` | `proxy` | A BYE was relayed, the far side never answered it, FreeSBC ended the dialog and re-sent the BYE | [A BYE you did not expect](#a-bye-you-did-not-expect-reasonbye_caller-or-bye_callee) |
-| `dtls_failure` | `proxy` | A WebRTC leg failed (ICE, DTLS or fingerprint) | `webrtc=true` on the line; see the `webrtc leg failed` WARN and `freesbc_webrtc_dtls_failure_total` |
+| `dtls_failure` | `proxy` | A WebRTC leg failed during establishment (ICE, DTLS or fingerprint) | `webrtc=true` on the line; see the `webrtc leg failed` WARN and `freesbc_webrtc_dtls_failure_total` |
+| `ice_failed` | `proxy` | An established WebRTC call stopped answering ICE checks: the ICE agent went Disconnected after 10 s and Failed 25 s later (about 35 s) | `webrtc=true` on the line; the browser is gone or the media path is broken; FreeSBC BYEs both ends |
 | `reinvite_refused`, `answer_unusable`, `answer_timeout` | `proxy` | The answer to a re-INVITE, UPDATE or delayed offer could not be anchored, or never came | [Reliable provisionals, UPDATE and delayed offers](edge.md#reliable-provisionals-update-and-delayed-offers) |
 | `media_fault` | `proxy` | The media session closed for another reason (a relay goroutine panicked) | A bug: keep the log around the line and report it |
 | `shutdown` | `proxy` | The process was stopping | Expected |
