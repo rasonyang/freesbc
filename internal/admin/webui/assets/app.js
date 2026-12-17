@@ -252,14 +252,14 @@
 
   // renderTLS shows the card only when a certificate is loaded. The banner
   // follows the server's expired / expiring_soon verdict (30 days), or a
-  // renewed certificate waiting on disk.
+  // failed reload of the files on disk.
   function renderTLS(t) {
     var card = $("tls-card");
     if (!t || !t.loaded) { card.hidden = true; return; }
     card.hidden = false;
     var badge = $("tls-badge");
     var banner = $("tls-banner");
-    var pending = t.disk_differs && !t.disk_error;
+    var loadFailed = !!(t.disk_differs || t.disk_error);
     var bad = t.expired || t.expiring_soon;
     if (t.expired) {
       badge.textContent = "Expired";
@@ -276,21 +276,31 @@
       $("tls-banner-title").textContent = t.days_to_expiry > 0
         ? "Certificate expires in " + fmtInt(t.days_to_expiry) + " day(s)"
         : "Certificate expires in less than a day";
-    } else {
-      badge.textContent = pending ? "Restart to apply" : "Valid · " + fmtInt(t.days_to_expiry) + "d left";
-      badge.setAttribute("data-variant", pending ? "warning" : "success");
+    } else if (t.disk_differs) {
+      badge.textContent = "Reload failed";
+      badge.setAttribute("data-variant", "warning");
       banner.setAttribute("data-variant", "warning");
-      $("tls-banner-title").textContent = "Renewed certificate on disk";
-    }
-    banner.hidden = !(bad || pending);
-    if (bad) {
-      $("tls-banner-text").textContent = pending
-        ? "A renewed certificate is already on disk at " + t.cert_file + "; a restart applies it. The running process keeps serving the old certificate until then."
-        : "Replace the files at " + t.cert_file + " and restart; the running process keeps serving the old certificate.";
+      $("tls-banner-title").textContent = "Renewed certificate could not be loaded";
+    } else if (t.disk_error) {
+      badge.textContent = "Disk error";
+      badge.setAttribute("data-variant", "warning");
+      banner.setAttribute("data-variant", "warning");
+      $("tls-banner-title").textContent = "TLS certificate files cannot be loaded";
     } else {
-      $("tls-banner-text").textContent = pending
-        ? "A different certificate is now at " + t.cert_file + "; a restart applies it. The running process keeps serving the loaded certificate until then."
-        : "";
+      badge.textContent = "Valid · " + fmtInt(t.days_to_expiry) + "d left";
+      badge.setAttribute("data-variant", "success");
+    }
+    banner.hidden = !(bad || loadFailed);
+    if (bad) {
+      $("tls-banner-text").textContent = t.disk_differs
+        ? "A renewed certificate is on disk at " + t.cert_file + ", but the pair could not be loaded (" + t.disk_error + "). Fix the files; FreeSBC checks every 10 minutes and applies a valid pair automatically."
+        : "Replace the certificate and key at " + t.cert_file + "; FreeSBC checks every 10 minutes and applies a valid pair automatically without a restart.";
+    } else if (t.disk_differs) {
+      $("tls-banner-text").textContent = "A different certificate is on disk at " + t.cert_file + ", but the pair could not be loaded (" + t.disk_error + "). Keeping the loaded certificate; FreeSBC retries every 10 minutes.";
+    } else if (t.disk_error) {
+      $("tls-banner-text").textContent = "The pair at " + t.cert_file + " could not be loaded (" + t.disk_error + "). Keeping the loaded certificate; FreeSBC retries every 10 minutes.";
+    } else {
+      $("tls-banner-text").textContent = "";
     }
 
     var key = t.key_type + (t.key_curve ? " " + t.key_curve : t.key_size ? " " + t.key_size : "");
@@ -307,8 +317,9 @@
       ["Loaded", t.loaded_at],
       ["Used by", (t.listeners || []).join(", ")]
     ];
-    if (t.disk_error) rows.push(["Disk", "cannot read: " + t.disk_error]);
-    else if (t.disk_differs) rows.push(["Disk", "differs from loaded: renewed on disk, restart to apply"]);
+    if (t.disk_differs && t.disk_error) rows.push(["Disk", "different certificate on disk, load failed: " + t.disk_error]);
+    else if (t.disk_error) rows.push(["Disk", "load failed: " + t.disk_error]);
+    else if (t.disk_differs) rows.push(["Disk", "different certificate on disk, could not be loaded"]);
     var ul = $("tls-fields");
     ul.textContent = "";
     rows.forEach(function (r) {

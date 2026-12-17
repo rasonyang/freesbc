@@ -82,10 +82,14 @@ type Deps struct {
 	// the state changed. Nil on either makes /api/drain answer 404.
 	DrainState  func() (draining bool, since time.Time)
 	SetDraining func(on bool) (changed bool)
-	// TLSCert reports the leaf of the top-level tls pair the edge's tls and
-	// wss listeners loaded, when, and which transports use it; a nil leaf
-	// means none did. Nil reports none. The pair is restart-only.
-	TLSCert func() (leaf *x509.Certificate, loadedAt time.Time, listeners []string)
+	// TLSCert reports the served leaf of the top-level tls pair, when it was
+	// loaded, which listeners use it, and the cached outcome of the last
+	// periodic disk check. Nil or a zero Leaf means no listener loaded it.
+	TLSCert func() TLSCertInfo
+	// UseTLS ensures the shared top-level tls pair is loaded, records "admin"
+	// as a listener using it, and returns the GetCertificate callback the
+	// HTTPS listener serves from. Called by Run when allow_remote is set.
+	UseTLS func() (func(*tls.ClientHelloInfo) (*tls.Certificate, error), error)
 	// Reload reports the config watcher's last outcome: the pending
 	// restart-only keys and the last failed reload. Nil reports none.
 	Reload func() config.ReloadStatus
@@ -113,6 +117,16 @@ type Deps struct {
 	// state with no memory of its own (since and the history are the admin
 	// tracker's, health.go). Nil reports none.
 	Health func() []HealthCondition
+}
+
+// TLSCertInfo is the served top-level tls leaf, when it was loaded, which
+// listeners use it, and the cached outcome of the last periodic disk check.
+type TLSCertInfo struct {
+	Leaf        *x509.Certificate
+	LoadedAt    time.Time
+	Listeners   []string
+	DiskDiffers bool
+	DiskError   string
 }
 
 // HEPStats are the cumulative counters of the HEP sender.
@@ -256,14 +270,6 @@ type Server struct {
 	health   healthTracker    // active conditions and their history (health.go)
 	now      func() time.Time // test seam for the limiter clock; nil is time.Now
 
-	// tlsLeaf is the leaf this server loaded for remote HTTPS, set by Run.
-	tlsMu     sync.Mutex
-	tlsLeaf   *x509.Certificate
-	tlsLoaded time.Time
-	tlsDisk   tlsDisk // last disk check, guarded by tlsMu
-
-	tlsDiskEvery time.Duration // test seam for tlsDiskInterval; 0 is the default
-
 	metricsOnce    sync.Once
 	metricsHandler http.Handler
 }
@@ -325,22 +331,17 @@ func (s *Server) useTLS() bool { return s.cfg.AllowRemote && s.tls != nil }
 // otherwise it serves plain HTTP, which validation only admits on loopback.
 func (s *Server) Run(ctx context.Context) error {
 	srv := s.newHTTPServer()
-	// The pair is loaded before the cert-on-disk check starts, so its first
-	// run already sees the leaf.
 	if s.useTLS() {
-		cert, err := tls.LoadX509KeyPair(s.tls.Cert, s.tls.Key)
+		if s.deps.UseTLS == nil {
+			return errors.New("admin tls: no certificate source wired")
+		}
+		getCert, err := s.deps.UseTLS()
 		if err != nil {
 			return fmt.Errorf("admin tls cert/key: %w", err)
 		}
-		if cert.Leaf == nil {
-			if cert.Leaf, err = x509.ParseCertificate(cert.Certificate[0]); err != nil {
-				return fmt.Errorf("admin tls cert/key: %w", err)
-			}
-		}
-		s.tlsMu.Lock()
-		s.tlsLeaf, s.tlsLoaded = cert.Leaf, time.Now()
-		s.tlsMu.Unlock()
-		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
+		// Leave Certificates empty so Go calls GetCertificate even when a
+		// client sends no SNI.
+		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: getCert}
 	}
 	// The tracker evaluates on a ticker too, so the history is accurate with
 	// nobody polling; Run does not return before that goroutine has.
@@ -350,12 +351,6 @@ func (s *Server) Run(ctx context.Context) error {
 	go func() {
 		defer hwg.Done()
 		s.health.run(hctx, healthInterval)
-	}()
-	// The cert-on-disk check shares the tracker's lifetime.
-	hwg.Add(1)
-	go func() {
-		defer hwg.Done()
-		s.runTLSDisk(hctx)
 	}()
 	defer func() { hcancel(); hwg.Wait() }()
 	errc := make(chan error, 1)

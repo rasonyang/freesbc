@@ -152,6 +152,7 @@ Created once, alive for the process lifetime:
 | `edge.Server` | edge | `edge.New` (`edge.go`) | binds nothing until `Run`; keeps its startup snapshot as `boot` |
 | `edge.topology` | edge | `edge.New` (`edge.go`) | built once from `boot` and the private socket; only its public side set grows (§7.2). The switch nodes are not in it: they are a `switchPool` behind `Server.pool`, replaced by a reload (§7.6) |
 | `edge.pubPool` / `privPool` | edge, media | `newMediaPools` (`mediapool.go`) | two `media.PlanePool`s over the one `rtp` range, bound to `public.bind` and the private IP; separate port namespaces |
+| `edge.tlsHolder` | edge | `edge.New` (`edge.go`) when `tls:` is set | owns the shared top-level `tls` pair (`atomic.Pointer[tlsSnapshot]`) behind `GetCertificate` for `tls`, `wss` and remote admin HTTPS, plus the cached 10-minute disk-check result (`tlsholder.go`) |
 | `edge.carrierDirectory` | edge | `edge.New` (`edge.go`) | carrier name to addresses, plus the carrier source set; refreshed by a goroutine started in `Run` (`carrierdns.go`); its carrier view is swapped by a reload (§6.4) |
 | `edge.carrierRegTable` | edge | `edge.New` (`edge.go`) | carrier registration token to binding (`carrierreg.go`) |
 | `edge.Location` | edge | `edge.New` (`edge.go`) | client registration binding table |
@@ -188,12 +189,10 @@ Created once, alive for the process lifetime:
 1. `config.Watch`: always; never fatal (`app.Run`'s wrapper logs whatever
    `Watch` returns and returns nil itself, see `Run`, `app.go`).
 2. `edge.Server.Run`: always; its error is fatal (`Run`, `app.go`).
-3. `admin.Server.Run`: if `admin:` exists at startup; fatal. It starts three
+3. `admin.Server.Run`: if `admin:` exists at startup; fatal. It starts two
    goroutines: the health tracker's ticker (every 5 s, `healthInterval`,
-   `admin/health.go`), the TLS cert-on-disk check (once at start, then
-   every 10 min, `tlsDiskInterval`, `Server.runTLSDisk`, `admin/tlscert.go`),
-   both of which `Run` cancels and waits for before it returns, and the HTTP
-   serve goroutine (`Server.Run`, `admin/server.go`).
+   `admin/health.go`), which `Run` cancels and waits for before it returns, and
+   the HTTP serve goroutine (`Server.Run`, `admin/server.go`).
 
 `cmd/freesbc`'s `withSignals` (`cmd/freesbc/main.go`) adds one more, which releases signal capture
 after the first SIGINT/SIGTERM.
@@ -205,6 +204,7 @@ after the first SIGINT/SIGTERM.
 | per listener: closer (`<-listenCtx.Done(); ln.Close()`) and `ln.Serve` | `Server.Run` (`edge.go`) | `listenCtx` cancel / serve error |
 | registration and carrier-token prune ticker (30 s): `Server.pruneExpiredRegistrations`, `carrierRegTable.prune`, then `publishCarrierRegistrations` | `Server.Run` (`edge.go`) | `listenCtx` cancel |
 | carrier directory refresh (`carrierDirectory.Run`) | `Server.Run` (`edge.go`) | `listenCtx` cancel |
+| top-level TLS certificate check ticker (10 min, `tlsCheckInterval`, `tlsHolder.run`, `tlsholder.go`; when `tls:` is set, even with no `admin:` or when admin is the only TLS user) | `Server.Run` (`edge.go`) | `listenCtx` cancel |
 | per confirmed dialog: media watcher (`<-sess.Done()`, then end the dialog) | `dialog.confirm` (`dialog.go`) | session `Done` closed |
 | WebRTC establishment | `Server.startWebRTC` (`edge/media.go`) | `WebRTCSession.Start` returns |
 | `ackThenBye` (a 2xx FreeSBC will not relay) / `ack2xx` (its retransmission) | `Server.refuse2xx` (`invite_leg.go`); `ack2xx` also from the re-INVITE relay, `Server.onReInvite` (`indialog.go`) | its 5 s BYE context / after one write |
@@ -435,7 +435,7 @@ Every top-level section is restart-only except `shield`, and so is every
 | `shield.register_ban`, `shield.register_ban_aor`, `shield.admission_ban` and their long stages `shield.register_ban_long`, `shield.register_ban_aor_long`, `shield.admission_ban_long`: `Shield.Strike` and `Shield.StrikeAOR` read `store.Current()` per strike, re-parsing each string only when it changes (`strikeLimits`, `cachedStrikeLimit`, `offenders.go`) | |
 | `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` (each carrier's `srtp`, transport and TLS files included) and `edge.carrier_sources`: applied by the watcher's hook, not read from the store. `Server.PrepareReload` (`edge.go`) has nothing to do when neither the switch nodes (`switchEndpoints`, `topology.go`) nor the carrier view differ from the running ones; otherwise it checks the candidate's four keys against `boot` (`config.ValidateReload`, `restart.go`; `validate` on the startup snapshot with those four keys replaced, so a node must not be the private socket and must fit the single-IP rules of the process, and a carrier must fit the listeners and addresses the process has); when the switch nodes change, fails a candidate that also moves the private socket (`config.ValidateSwitchSocket`, `restart.go`: `Config.PrivateAddr` differs from `boot`'s, so the new nodes would be reached from the old socket until a restart); in the single-IP layout fails a literal carrier or a carrier source covering the IP of a node that is retiring once the candidate applies (`Server.checkRetiringCarriers`, `switchreload.go`; the rule `validateSharedSocket` applies to the live nodes, which `ValidateReload` checks); and, when the carriers changed, builds the new view (`newCarrierView`, `carrierdns.go`; it loads every tls carrier's files). Any failure fails the reload. Its `apply` swaps the switch pool first (`Server.swapSwitches`, `switchreload.go`, §7.6), so new carrier names resolve against the new nodes, then adds a missing tcp or tls side (`topology.addCarrierSides`, §7.2) and swaps the carrier view in (`carrierDirectory.swap`, §6.4) | `private` (`ip`) |
 | | `rtp` (the media pools read the range from `boot` in `newMediaPools`, `mediapool.go`) |
-| | `tls` (certificates are loaded at bind: TLS and WSS in `openListener`; the admin in `admin.Server.Run`) |
+| | `tls` (file paths are restart-only; file contents at those paths are checked every 10 minutes by `tlsHolder.run`, `tlsholder.go`, and swapped atomically for `tls`, `wss` and remote admin HTTPS) |
 | | `edge.listen` |
 | | `edge.advertise` (read by `buildTopology` into each public side's `advPort`) |
 | | `edge.srtp` |
@@ -484,7 +484,8 @@ the app level; each component bounds its own steps as below.
 
 **Edge** (`Server.Run`, `edge.go`): `s.dialogs.close()` → `s.byeOnShutdown()`
 → `listenCancel()` → each listener's closer closes its socket → `wg.Wait()`
-(which also waits for the prune ticker and the carrier directory goroutine) →
+(which also waits for the prune ticker, the carrier directory goroutine and the
+TLS certificate check goroutine) →
 `s.dialogs.closeAll()`, which ends every dialog left and therefore closes
 every media session. Closing the dialog table first is what keeps an INVITE
 handler that is still in flight (sipgo runs handlers on their own goroutines,
@@ -4040,6 +4041,7 @@ If the forward fails, FreeSBC makes one stateless re-send attempt and answers
 | `edge.cooldownTable.mu` | the `until` map |
 | `edge.Server.earlyMu` | `early`, the per-source count of unanswered INVITEs holding media (`admitEarly`) |
 | `edge.Server.shieldMu` (RWMutex) | the assignment of `shield` in `Run` against `ShieldStats` |
+| `edge.tlsHolder.mu` | first-load serialisation, listener user list, cached disk-check state and last Warn error (`tlsholder.go`); TLS handshakes read `tlsHolder.snap` without locking |
 | `edge.Server.poolMu` | the replacement of the switch pool by a reload (`swapSwitches`) against the retiring sweep (`sweepRetiring`); readers load `pool` without it |
 | `edge.mediaSession.mu` | the negotiated codecs and the media address each side was last pointed at |
 | `edge.warnOnce.mu`, `edge.enumLimiter.mu` | the admission-drop WARN set and the REGISTER enumeration LRU (`admission.go`) |
@@ -4085,8 +4087,13 @@ If the forward fails, FreeSBC makes one stateless re-send attempt and answers
   and by carrier/direction/method), and keeps its gauges in `atomic.Int64`.
 - `shield.Shield` drop counters are `atomic.Int64`; `banList.overflow` is an
   `atomic.Int64`.
+- `edge.tlsHolder.snap atomic.Pointer[tlsSnapshot]`: the served top-level
+  `*tls.Certificate` and its load time (`tlsholder.go`), read lock-free by
+  `tlsHolder.getCertificate` on every TLS handshake and swapped by
+  `tlsHolder.check` when the full chain on disk changes.
 - Long-lived goroutines in the edge plane: the registration/carrier-table prune
-  ticker (30 s) and the carrier directory refresh loop (both in `Run`, exiting
+  ticker (30 s), the carrier directory refresh loop, and the 10-minute TLS
+  certificate check loop when `tls:` is set (all started in `Run`, exiting
   on `listenCtx`), one media watcher per confirmed dialog (exits on the
   session's `Done`), and the shield's 1-minute prune loop.
 
@@ -4236,8 +4243,8 @@ own firewall in front of FreeSBC.
 
 | Surface | Certificate | Minimum version | Client auth |
 |---|---|---|---|
-| Edge `tls` and `wss` listeners | top-level `tls.cert`/`tls.key`, loaded when the listener binds (`openListener`); `check` requires `tls` whenever `edge.listen.tls` or `edge.listen.wss` is set | TLS 1.2 | — |
-| Admin HTTPS | the same `tls` identity, served only when `admin.allow_remote` is set (`Server.useTLS`, `admin/server.go`); a loopback admin serves plain HTTP | TLS 1.2 | — |
+| Edge `tls` and `wss` listeners | top-level `tls.cert`/`tls.key`, loaded on first use into the shared `tlsHolder` (`Server.UseTLS`, `edge.go`; `tlsholder.go`) and served through `tls.Config.GetCertificate` (with `Certificates` left empty so clients without SNI also see rotations); `check` requires `tls` whenever `edge.listen.tls` or `edge.listen.wss` is set | TLS 1.2 | — |
+| Admin HTTPS | the same shared `tlsHolder` through `Deps.UseTLS` (`Server.Run`, `admin/server.go`, with `Certificates` empty), served only when `admin.allow_remote` is set (`Server.useTLS`, `admin/server.go`); a loopback admin serves plain HTTP | TLS 1.2 | — |
 | WebRTC DTLS | one per-process self-signed ECDSA P-256 certificate (CN "FreeSBC", 1-year validity, `generateDTLSIdentity`, `media/dtlscert.go`), created when `edge.listen.ws` or `wss` is set | — | `RequireAnyClientCert` (in `WebRTCLeg.establish`, `webrtcleg.go`), so there is always something to fingerprint |
 
 The DTLS certificate is never verified as a chain: the browser's identity
@@ -4245,10 +4252,17 @@ is its `a=fingerprint`, checked inside the handshake (§8.7). A missing or
 unreadable `tls` file is a startup error of `run`, not a fallback to a
 self-signed certificate.
 
-**No certificate file is watched.** Every TLS config but a carrier's is built
-once at startup. A carrier's is built through `carrierTLSConfig` with the
-carrier view (`newCarrierView`, `carrierdns.go`): in `edge.New`, and again in
-each reload that changes `edge.carriers` or `edge.carrier_sources` (§6.4). No
+**No certificate file is watched.** The top-level `tls` files are polled every
+10 minutes (`tlsCheckInterval`, `tlsHolder.run`, `tlsholder.go`) by the edge
+(whether or not `admin:` is configured, and also when remote admin HTTPS is the
+only TLS user): `tlsHolder.check` reloads the pair with `LoadTLSPair`
+(`tlsfiles.go`) and atomically swaps `tlsHolder.snap` when the full DER chain
+differs, leaving open connections untouched and keeping the previous certificate
+on any load error. The `tls.cert` and `tls.key` paths themselves remain
+restart-only (`boot.TLS`). A carrier's TLS config is built through
+`carrierTLSConfig` with the carrier view (`newCarrierView`, `carrierdns.go`): in
+`edge.New`, and again in each reload that changes `edge.carriers` or
+`edge.carrier_sources` (§6.4); carrier and HEP TLS files are not polled. No
 revocation is consulted anywhere: Go checks no CRL or OCSP responder and
 there is no key for one (`carrierTLSConfig`, `edge/carrierconn.go`;
 `hep.TLSConfig`, `hep/sender.go`). A revoked carrier certificate stays
@@ -4314,8 +4328,8 @@ permanent series per call."
 | `freesbc_edge_subscriptions` | Gauge | — | edge `subTable.total`: SUBSCRIBE dialog records, pending or active (`Metrics.SetSubscriptions`, `edge/metrics.go`; read through `Snapshot.ActiveSubscriptions` (`edge/metrics.go`) from `Metrics.Snapshot`, `edge/metrics.go`, which `adminDeps` (`internal/app/app.go`) copies into `ProxyStats.ActiveSubscriptions`, `internal/admin/server.go`; the collector is `newCollector`, `internal/admin/metrics.go`) |
 | `freesbc_active_sip_dialogs` | Gauge | — | edge dialogs started and not yet ended |
 | `freesbc_edge_sessions` | Gauge | — | edge `dialogTable.sessions`: calls holding a session slot, ringing or up; the number `shield.max_sessions` caps (`Metrics.SetSessions`) |
-| `freesbc_tls_cert_expiry_timestamp_seconds` | Gauge | `path` (the `tls.cert` file) | not-after of the loaded top-level `tls` leaf, Unix seconds; absent when no listener loaded it (`collector.Collect`, `Server.tlsRecord`) |
-| `freesbc_tls_cert_disk_differs` | Gauge | none | 1 when the cert file on disk holds a different leaf than the one being served (a renewal awaiting restart), else 0 (also on a disk error); read from the cache of the 10-minute disk check, never from the file; absent when no leaf is loaded (`Server.cachedTLSDisk`) |
+| `freesbc_tls_cert_expiry_timestamp_seconds` | Gauge | `path` (the `tls.cert` file) | not-after of the served top-level `tls` leaf, Unix seconds (updates on reload); absent when no listener loaded it (`collector.Collect`, `Server.tlsRecord`) |
+| `freesbc_tls_cert_disk_differs` | Gauge | none | 1 when the cert file on disk holds a different certificate chain than the one being served and the pair could not be loaded, else 0 (including after a successful reload, or when the cert file cannot be read or parsed); read from the cached outcome of the edge's 10-minute check, never from the file; absent when no leaf is loaded (`Server.tlsRecord`, `Deps.TLSCert`) |
 | `freesbc_config_restart_required` | Gauge | — | restart-only keys changed on disk and not applied until restart (`len(Deps.Reload().RestartRequired)`, §4.4); exported only when `Deps.Reload` is wired |
 | `freesbc_config_reload_failed` | Gauge | — | 1 while the last config reload failed and the previous config is still active, else 0 (`Deps.Reload().LastError`) |
 | `freesbc_edge_draining` | Gauge | — | 1 while the edge is in drain mode, else 0 (`Metrics.SetDraining`, read through `Snapshot().Draining`; `admin.ProxyStats.Draining`) |
@@ -4379,8 +4393,8 @@ There is no carrier DNS metric.
 | Level | Examples |
 |---|---|
 | `Error` | `"proxy handler panic"` (+ stack); `"registration binding rejected"`; `"rejecting call: media ports exhausted"`; media relay panic (`"media relay panic; killing session"`); `"admin handler panic"` (+ stack); `"config watcher error"`, `"config reload failed, keeping previous config"`; `"config watcher exited"`, `"edge proxy exited"`, `"admin server exited"` |
-| `Warn` | `"config reload changes restart-only settings; …"`; `shield banned scanner`; `shield banned source for repeated failures` (once per source key and stage window, attribute `stage` `short` or `long`, §14.1); `shield locked AoR for repeated failed REGISTER credentials; …` (once per lock, attribute `stage`, §7.4); `"public request dropped by admission; …"` (the first drop per source IP and reason, remembered in a FIFO set capped at 4096, `maxWarnedSources`, `admission.go`); `"REGISTER enumeration limit reached; …"`; `"rejecting call: too many unanswered calls from one source"`; `"upstream INVITE unanswered; entering cooldown"` / `"upstream REGISTER unanswered; entering cooldown"` / `"upstream REGISTER unanswered; breaker open, REGISTERs not dialed"` (at most one per node per 30 s, plus one at each breaker opening); `"forward INVITE upstream"` / `"forward INVITE to client"` / `"forward INVITE to carrier"` / `"forward carrier REGISTER"` failures; `"carrier has no resolved address"`; `"carrier DNS lookup failed; keeping the last good addresses"`; `"carrier request names an unknown or expired registration token, or one of a removed switch node; …"`; `"2xx ACK never arrived; …"` (the first miss per plane, then at most one per minute, with `suppressed`); `"webrtc leg failed"`; `"media packets rejected by latch"` (a latch that holds a source refused packets; at most one per second per session and ten per second per plane, with `count`, §8.4); the fingerprint-mismatch teardown; `"rejecting call to WebSocket client: …"` (a WebSocket client with no ws/wss listener cannot be offered DTLS-SRTP) |
-| `Info` | `"edge proxy listening"`, `"media planes ready"`, `"freesbc started"`, `"shutting down"`, `"admin server listening"`, `"config reloaded"`, `"carriers reloaded"`, `"switch nodes reloaded"`, `"retired switch nodes dropped: nothing uses them any more"`; `"proxying INVITE upstream"` / `"proxying INVITE to client"` / `"proxying INVITE to carrier"`; `"carrier registration"` with the granted expiry; `"carrier resolved"`; `"registration accepted"` / `"removed"` / `"rejected"`; `"webrtc media established"`; `"media latch moved"` (a better-ranked source replaced the latched one); `"rejecting call: media not negotiable"`; `"ending the call; sending BYE to both ends"` with the `reason`; `"call ended"` with `reason`, `terminated_by`, `duration`, `webrtc`, `carrier` and media stats |
+| `Warn` | `"config reload changes restart-only settings; …"`; `"TLS certificate reload failed; keeping current certificate"` (logged only when the error changes, never a key or PEM); `shield banned scanner`; `shield banned source for repeated failures` (once per source key and stage window, attribute `stage` `short` or `long`, §14.1); `shield locked AoR for repeated failed REGISTER credentials; …` (once per lock, attribute `stage`, §7.4); `"public request dropped by admission; …"` (the first drop per source IP and reason, remembered in a FIFO set capped at 4096, `maxWarnedSources`, `admission.go`); `"REGISTER enumeration limit reached; …"`; `"rejecting call: too many unanswered calls from one source"`; `"upstream INVITE unanswered; entering cooldown"` / `"upstream REGISTER unanswered; entering cooldown"` / `"upstream REGISTER unanswered; breaker open, REGISTERs not dialed"` (at most one per node per 30 s, plus one at each breaker opening); `"forward INVITE upstream"` / `"forward INVITE to client"` / `"forward INVITE to carrier"` / `"forward carrier REGISTER"` failures; `"carrier has no resolved address"`; `"carrier DNS lookup failed; keeping the last good addresses"`; `"carrier request names an unknown or expired registration token, or one of a removed switch node; …"`; `"2xx ACK never arrived; …"` (the first miss per plane, then at most one per minute, with `suppressed`); `"webrtc leg failed"`; `"media packets rejected by latch"` (a latch that holds a source refused packets; at most one per second per session and ten per second per plane, with `count`, §8.4); the fingerprint-mismatch teardown; `"rejecting call to WebSocket client: …"` (a WebSocket client with no ws/wss listener cannot be offered DTLS-SRTP) |
+| `Info` | `"edge proxy listening"`, `"media planes ready"`, `"freesbc started"`, `"shutting down"`, `"admin server listening"`, `"config reloaded"`, `"carriers reloaded"`, `"switch nodes reloaded"`, `"retired switch nodes dropped: nothing uses them any more"`, `"TLS certificate reloaded"` (with `subject`, `not_after` and `cert_file`, never a key or PEM); `"proxying INVITE upstream"` / `"proxying INVITE to client"` / `"proxying INVITE to carrier"`; `"carrier registration"` with the granted expiry; `"carrier resolved"`; `"registration accepted"` / `"removed"` / `"rejected"`; `"webrtc media established"`; `"media latch moved"` (a better-ranked source replaced the latched one); `"rejecting call: media not negotiable"`; `"ending the call; sending BYE to both ends"` with the `reason`; `"call ended"` with `reason`, `terminated_by`, `duration`, `webrtc`, `carrier` and media stats |
 | `Debug` | `"media latch set"` (a side's first latch); dialog ACK/BYE bookkeeping; `"2xx ACK never arrived"` for every miss; shield rate-limit drops and scanner-datagram drops; edge `"public request dropped by admission"` after the first per source; `"in-dialog request without a dialog record; hashing upstream"` and its carrier variant; `"pruned expired registration bindings"` / `"pruned expired carrier registrations"`; `"carrier DNS lookup still failing"`; `"forward carrier OPTIONS"`; dropped unroutable responses |
 
 sipgo's transport, transaction and server layers log through the same logger
@@ -4411,7 +4425,7 @@ Host and Origin checks (§14, Admin) before any auth work, on every route but
 | `/metrics` | any | Basic | Prometheus text |
 | `/api/status` | any | Basic | `{"version","uptime_seconds","active_calls","ports":{"in_use","total"},"listeners":[…],"listener_info":[{"transport","bind","advertised","private","shared"}]}`; `listener_info` pairs each bound socket with the address FreeSBC advertises for it (`public.ip` and the `edge.advertise` port, else the bound port, on a public listener, equal to `bind` outside NAT; `Deps.ListenerInfos`); `listeners` are the sockets the edge bound, from its startup snapshot (`Deps.Listeners`): `udp://`, `tcp://`, `tls://`, `ws://`, `wss://` on `public.bind`, then `udp://<private.ip>:5060 (private)`. In the single-IP layout there is no separate private entry: the udp listener reads `(public and private)` and its `listener_info` row has `shared: true`, `private: false`. It also carries `"reload":{"last_ok","restart_required","last_error","last_error_at"}` (`Deps.Reload`, §4.4): the times are RFC 3339 UTC and null until they apply (`last_ok` before the first reload; `last_error` and `last_error_at` while the last reload has not failed), `restart_required` is always an array |
 | `/api/calls` | any | Basic | array of `{"id","call_id","from","to","started" (RFC 3339),"duration_seconds"}`; always an array. Confirmed edge dialogs only, the set `active_calls` counts: `id` is `edge:<Call-ID>;<caller tag>`; `from`/`to` are `edge:public` / `edge:private` for a client call, and `carrier:<name>` / `switch:<ip:port>` for a carrier call, caller first (`dialogTable.calls`, `dialog.go`) |
-| `/api/tls` | GET (else 405 + `Allow: GET`) | Basic | `{"loaded": false}` when no listener loaded the top-level `tls` pair; else `{"loaded": true, "subject" (CN), "sans", "issuer", "not_before", "not_after" (RFC 3339 UTC), "key_type", "key_size", "key_curve", "fingerprint_sha256", "cert_file", "key_file", "loaded_at", "listeners" (`tls`/`wss` from the edge, `admin`), "days_to_expiry" (whole days, truncated toward zero, negative once expired, 0 within a day), "expired", "expiring_soon" (under 30 days, not expired), "disk_differs", "disk_error"}` (`handleTLS`, `tlscert.go`). The leaf is `Certificate[0]`, kept at load by `edge.noteTLSLeaf` (`Server.TLSCert`, wired as `Deps.TLSCert`) and by `Run` for remote admin HTTPS; the edge's wins, as both read the same pair. `disk_differs` re-reads the first certificate of the cert file on each request, so it is always current; the health conditions and the gauge use a separate cache refreshed every 10 minutes (`tlsDiskInterval`). Never the key or PEM |
+| `/api/tls` | GET (else 405 + `Allow: GET`) | Basic | `{"loaded": false}` when no listener loaded the top-level `tls` pair; else `{"loaded": true, "subject" (CN), "sans", "issuer", "not_before", "not_after" (RFC 3339 UTC), "key_type", "key_size", "key_curve", "fingerprint_sha256", "cert_file", "key_file", "loaded_at", "listeners" (`tls`, `wss`, `admin`), "days_to_expiry" (whole days, truncated toward zero, negative once expired, 0 within a day), "expired", "expiring_soon" (under 30 days, not expired), "disk_differs", "disk_error"}` (`handleTLS`, `tlscert.go`). All fields come from the shared `tlsHolder` (`edge.Server.TLSCert`, wired as `Deps.TLSCert`): the served leaf (`Certificate[0]`) and its load time update on reload, and `disk_differs` / `disk_error` carry the cached outcome of the edge's 10-minute disk check (`tlsHolder.check`, `tlsholder.go`), so `/api/tls`, `/api/health` and `/metrics` never read files. Never the key or PEM |
 | `/api/registrations` | GET (else 405 + `Allow: GET`) | Basic | `?user=&limit=&offset=` (`Server.handleRegistrations`, `state.go`): `{"items":[{"aor","user","transport","source" (IP:port),"expires_in" (seconds)}],"total","limit","offset"}`. `user` is a case-insensitive substring of the user part (at most 256 bytes); `limit` defaults to 100 and is clamped to 1000; a `limit` below 1 or non-numeric, a negative or non-numeric `offset` or an over-long `user` is 400. `total` counts the matches. Sorted by AoR, source, transport. Read from `Location.Registrations` (`location.go`) under its read lock. No Contact, token or Call-ID |
 | `/api/carrier-registrations` | GET (else 405) | Basic | array of `{"carrier","user","token","node","expires_in"}`; always an array. The switch's live registrations at carriers (`carrierRegTable.snapshot`, `carrierreg.go`); `token` is the opaque `fsbc` value in the carrier Contact, `node` the registering switch node |
 | `/api/shield/bans` | GET (else 405) | Basic | `?limit=&offset=` (`Server.handleBans`, `state.go`): `{"items":[{"source" (IPv4 address, IPv6 /64 prefix, or IP:port for `udp_socket`),"kind" ("ip", "udp_ip" or "udp_socket"),"reason","since" (RFC 3339),"remaining" (seconds)}],"total","limit","offset","ban_adds_rejected"}`. All three ban tables merged, newest first (`Shield.Bans`, `shield.go`); limit and offset as for registrations. `reason` is `scanner`, `register`, `admission`, `malformed` or `connection`; `udp_ip` is an IPv4 address or IPv6 /64 banned on UDP only (rate limiting and enumeration only drop). `ban_adds_rejected` is the cumulative additions refused at the 65536 cap |
@@ -4541,8 +4555,8 @@ verified still gets 429 while its source is over budget.
 `http.Server` timeouts (`Server.newHTTPServer`, `server.go`): `ReadHeaderTimeout`
 5 s, `ReadTimeout` 30 s, `WriteTimeout` 30 s, `IdleTimeout` 30 s. Shutdown
 gets a 5 s drain. With `admin.allow_remote` the listener serves HTTPS (TLS 1.2
-minimum) using the top-level `tls` identity, loaded when the admin server
-starts (`Server.Run`, `server.go`); otherwise it serves plain HTTP, which validation
+minimum) using the top-level `tls` identity from the shared holder (`Deps.UseTLS`,
+`Server.Run`, `admin/server.go`); otherwise it serves plain HTTP, which validation
 admits only on a loopback address.
 
 
@@ -4639,16 +4653,14 @@ record an outcome, never across a DNS lookup, so `Server.Carriers` (and with it
 | `rtp_ports` | `degraded` at 90 % or more of the pairs in use; `critical` at 100 % | `edge.Server.PortStats`; `portsDegradedPercent` is a constant, not a config key |
 | `shield_ban_cap` | `degraded` | `Shield.Stats().BanAddsRejected` rose since the previous evaluation; cleared when it has not risen for `banCapQuiet` = **60 s** (state in `healthSource`, which sees every evaluation) |
 | `ack_missed:<plane>` (`public` or `private`) | `degraded` | `edge.Server.AckMisses`: at least `ackMissThreshold` = **3** 2xx ACK misses of that plane within `ackMissWindow` = **10 min** (`ackMissTracker` keeps the last 32 miss times per plane); the message names the advertised Contact/Record-Route URI to check for NAT/firewall reachability. Clears when the window holds fewer |
-| `tls_cert_expiry` | `degraded` under 30 days to not-after (`tlsExpiryWarn`); `critical` once expired | the top-level `tls` leaf the process loaded (the same record as `/api/tls`, `Server.tlsRecord`); added by admin itself (`Server.healthConditions`, `tlscert.go`) on top of `Deps.Health`. While a renewal is pending (`tls_cert_renewed`) its message also says the certificate was renewed on disk and a restart applies it. Absent when no leaf is loaded |
-| `tls_cert_renewed` | `degraded` | the first certificate in the `tls.cert` file differs from the loaded leaf: a renewal is on disk and only a restart serves it. From the cache of the disk check (`Server.refreshTLSDisk`, once at admin start and then every `tlsDiskInterval` = **10 min**), the one timer-driven read of the cert file; `healthConditions` and `/metrics` read only the cache, so a renewal can take up to 10 min to appear (`/api/tls` re-reads per request). Absent when no leaf is loaded |
-| `tls_cert_disk_error` | `degraded` | the same check could not read or parse the `tls.cert` file (the next restart would fail); `detail` is the error |
+| `tls_cert_expiry` | `degraded` under 30 days to not-after (`tlsExpiryWarn`); `critical` once expired | the served top-level `tls` leaf (the same record as `/api/tls`, `Server.tlsRecord`); added by admin itself (`Server.healthConditions`, `tlscert.go`) on top of `Deps.Health`. While `tls_cert_renewed` is active its message also says a renewed certificate is on disk but could not be loaded. Absent when no leaf is loaded |
+| `tls_cert_renewed` | `degraded` | the edge's periodic check (`tlsHolder.check`, every `tlsCheckInterval` = **10 min**, `tlsholder.go`) found a different valid certificate chain in `tls.cert` than the served one, but `LoadTLSPair` failed (for example a mismatched or missing key); the previous certificate stays served and both `tls_cert_renewed` and `tls_cert_disk_error` are raised. Cleared once a valid pair loads and swaps in. `healthConditions` and `/metrics` read only the cached outcome (`Deps.TLSCert`), never files. Absent when no leaf is loaded |
+| `tls_cert_disk_error` | `degraded` | the same check could not load the `tls.cert` / `tls.key` pair (unreadable/malformed file or mismatched pair); the previous certificate stays served and `detail` is the error. Cleared on the next successful load |
 | `admin_plain_remote` | `critical` | admin would serve plain HTTP on a non-loopback address; validation makes it impossible, so this is a sanity check |
 
 Absent on purpose: a listener that is not bound (every listener is bound before
 `ready`, and a serve error afterwards ends `edge.Server.Run` and so the process,
-so a running process has none to report); a certificate renewed on disk and
-awaiting restart (it needs a file read, which the tracker's ticker must not do;
-`/api/tls` reports it); drain mode (its own gauge and endpoint). No placeholder entries stand in for them.
+so a running process has none to report); drain mode (its own gauge and endpoint). No placeholder entries stand in for them.
 
 Thresholds and notification stay in Prometheus Alertmanager. The WebUI header
 shows the status as a badge linking to the Health tab (§13.7).
@@ -5351,6 +5363,7 @@ code constant.
 | carrier DNS cache | 300 s (`carrierDNSTTL`, `carrierdns.go`) | a good SRV/A/AAAA answer |
 | carrier DNS negative cache | 10 s (`carrierDNSNegTTL`, `carrierdns.go`) | a failed or empty lookup; the directory checks for expired entries every 5 s |
 | carrier DNS lookup | 3 s (`carrierLookupTimeout`, `carrierdns.go`) | one DNS query |
+| `tlsCheckInterval` (`tlsholder.go`) | 10 min | periodic reload check of the top-level `tls.cert` and `tls.key` files (§12.5) |
 | `healthInterval` (`admin/health.go`) | 5 s | the admin health tracker's own evaluation tick (§13.6) |
 | `ackMissThreshold` (`app/health.go`), `ackMissWindow` (`app/health.go`) | 3 misses, 10 min | when `ack_missed:<plane>` is raised and cleared |
 | `ackMissWarnEvery` (`ack.go`) | 1 min per plane | spacing of the missed-ACK WARN lines |
@@ -5536,9 +5549,11 @@ Stated because the code establishes them, not as future work.
 **Process and operations**
 
 - **No SIGHUP.** Reload is fsnotify-only.
-- **No certificate hot rotation** (a carrier's files are loaded again only by
-  a reload that changes the carrier keys, §12.5) and no listener rebinding on
-  reload.
+- **No carrier or HEP certificate hot rotation** (the top-level `tls` pair
+  rotates automatically every 10 minutes, §12.5; a carrier's `ca_file` or
+  `client_cert`/`client_key` is loaded again only by a reload that changes the
+  carrier keys, and HEP TLS files are restart-only) and no listener rebinding
+  on reload.
 - **No hot reload of the admin section**, including its password hash.
 - **No persistence and no clustering.** A restart drops every call, dialog,
   binding and ban; the shared state the switch pool depends on lives outside
