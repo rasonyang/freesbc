@@ -37,19 +37,19 @@ type Server struct {
 
 	// boot is the snapshot the plane was built from (store.Current() in
 	// New). Restart-only settings are read from it and never from the
-	// store: the listener set, the WSS certificate, the media planes. The
-	// shield reads its hot settings from the store itself; edge.switch,
-	// edge.switch_carrier_port, edge.carriers and edge.carrier_sources are
-	// applied by a reload through PrepareReload. Written once in New.
+	// store: the listener set, the TLS certificate file paths, the media
+	// planes. The shield reads its hot settings from the store itself;
+	// edge.switch, edge.switch_carrier_port, edge.carriers and
+	// edge.carrier_sources are applied by a reload through PrepareReload.
+	// Written once in New.
 	boot *config.Config
 
-	// tlsLeaf is the leaf (Certificate[0]) of the top-level tls pair, kept
-	// the first time a tls or wss listener loads it, with the load time and
-	// the transports that loaded it. Read by TLSCert for the admin surface.
-	tlsMu     sync.Mutex
-	tlsLeaf   *x509.Certificate
-	tlsLoaded time.Time
-	tlsUsers  []string
+	// tls holds the top-level tls pair shared by the edge's tls and wss
+	// listeners and the remote admin HTTPS listener (tlsholder.go); nil
+	// when the top-level tls section is absent. tlsCheckEvery overrides
+	// tlsCheckInterval in tests when non-zero.
+	tls           *tlsHolder
+	tlsCheckEvery time.Duration
 
 	// privAddr is the private SIP socket: Config.PrivateAddr, unless a test
 	// overrode it with WithPrivateAddr. Written once in New.
@@ -239,9 +239,10 @@ const (
 type Option func(*options)
 
 type options struct {
-	privateAddr netip.AddrPort
-	isLocal     func(netip.Addr) bool
-	hep         *hep.Sender
+	privateAddr   netip.AddrPort
+	isLocal       func(netip.Addr) bool
+	hep           *hep.Sender
+	tlsCheckEvery time.Duration
 }
 
 // WithPrivateAddr overrides the private SIP socket, which is otherwise the
@@ -252,6 +253,12 @@ type options struct {
 // advertised side, and its IP replaces private.ip for media.
 func WithPrivateAddr(a netip.AddrPort) Option {
 	return func(o *options) { o.privateAddr = a }
+}
+
+// WithTLSCheckInterval overrides how often the background TLS check re-reads
+// the top-level tls files from disk (tlsCheckInterval). It is a TEST SEAM.
+func WithTLSCheckInterval(d time.Duration) Option {
+	return func(o *options) { o.tlsCheckEvery = d }
 }
 
 // withLocalAddrs overrides what counts as a local address for the same-host
@@ -352,7 +359,9 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 		isLocal:          o.isLocal,
 		streamLim:        defaultStreamLimits(),
 		ack2xxWait:       ack2xxDrainWait,
+		tlsCheckEvery:    o.tlsCheckEvery,
 	}
+	s.tls = newTLSHolder(cfg.TLS, s.log)
 	if s.isLocal == nil {
 		s.isLocal = snapshotLocalAddrs().isLocal
 	}
@@ -610,38 +619,33 @@ func (s *Server) Listeners() []string {
 	return out
 }
 
-// noteTLSLeaf records the leaf of a pair a tls or wss listener just loaded.
-// The pair is the one top-level tls pair, so the first load is the record
-// and later ones only add their transport.
-func (s *Server) noteTLSLeaf(cert tls.Certificate, transport string) {
-	s.tlsMu.Lock()
-	defer s.tlsMu.Unlock()
-	if s.tlsLeaf == nil {
-		leaf := cert.Leaf
-		if leaf == nil {
-			var err error
-			if leaf, err = x509.ParseCertificate(cert.Certificate[0]); err != nil {
-				return // LoadX509KeyPair already parsed it; unreachable
-			}
-		}
-		s.tlsLeaf, s.tlsLoaded = leaf, time.Now()
+// UseTLS ensures the top-level tls pair is loaded, records user as a listener
+// using it (e.g. "tls", "wss", "admin"), and returns the GetCertificate
+// callback that serves the current pair. Safe for concurrent calls at startup.
+func (s *Server) UseTLS(user string) (func(*tls.ClientHelloInfo) (*tls.Certificate, error), error) {
+	if s.tls == nil {
+		return nil, fmt.Errorf("%s needs the top-level tls cert and key", user)
 	}
-	for _, u := range s.tlsUsers {
-		if u == transport {
-			return
-		}
-	}
-	s.tlsUsers = append(s.tlsUsers, transport)
+	return s.tls.use(user)
 }
 
-// TLSCert returns the leaf of the top-level tls pair the tls and wss
-// listeners loaded, when it was loaded and which transports use it. The
-// leaf is nil when no listener loaded it. The pair is restart-only, so this
-// is what the process serves, whatever is on disk now.
-func (s *Server) TLSCert() (leaf *x509.Certificate, loadedAt time.Time, users []string) {
-	s.tlsMu.Lock()
-	defer s.tlsMu.Unlock()
-	return s.tlsLeaf, s.tlsLoaded, append([]string(nil), s.tlsUsers...)
+// TLSCert returns the served leaf of the top-level tls pair, when it was
+// loaded, which listeners use it, and the cached outcome of the last periodic
+// disk check. Leaf is nil when no listener has loaded the pair.
+func (s *Server) TLSCert() TLSCertInfo {
+	if s.tls == nil {
+		return TLSCertInfo{}
+	}
+	return s.tls.info()
+}
+
+// CheckTLS runs one check of the top-level tls files on disk and swaps the
+// served pair if the certificate chain changed and loaded cleanly. Safe to
+// call directly in tests without waiting for tlsCheckInterval.
+func (s *Server) CheckTLS() {
+	if s.tls != nil {
+		s.tls.check()
+	}
 }
 
 // ListenerInfo is one bound socket and the address FreeSBC advertises for
@@ -1027,6 +1031,17 @@ func (s *Server) Run(ctx context.Context) error {
 		s.carriers.Run(listenCtx)
 	}()
 
+	// Re-read the top-level tls files periodically so a renewed cert/key pair
+	// is applied without a restart, even when admin is off or admin is the
+	// only TLS user.
+	if s.tls != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.tls.run(listenCtx, s.tlsCheckEvery)
+		}()
+	}
+
 	var runErr error
 	select {
 	case <-ctx.Done():
@@ -1244,15 +1259,16 @@ func (s *Server) openListener(transport, addr string) (listener, error) {
 		return l, nil
 	case "tls", "wss":
 		// validate guarantees tls is set whenever tls or wss is.
-		if s.boot.TLS == nil {
+		if s.tls == nil {
 			return l, fmt.Errorf("%s needs the top-level tls cert and key", transport)
 		}
-		cert, err := LoadTLSPair(s.boot.TLS.Cert, s.boot.TLS.Key)
+		getCert, err := s.UseTLS(transport)
 		if err != nil {
 			return l, fmt.Errorf("%s certificate: %w", transport, err)
 		}
-		s.noteTLSLeaf(cert, transport)
-		tlsConf := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		// Leave Certificates empty so Go calls GetCertificate even when a
+		// client sends no SNI.
+		tlsConf := &tls.Config{GetCertificate: getCert, MinVersion: tls.VersionTLS12}
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			return l, err

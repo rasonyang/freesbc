@@ -169,9 +169,10 @@ groups:
         annotations:
           summary: The TLS certificate expires within 14 days
           description: >-
-            The loaded tls leaf is near not-after; renew it and restart to
-            serve the renewal. The series is absent when no tls pair is
-            loaded (docs/config.md#tls).
+            The served tls leaf is near not-after; replace the cert and key
+            files and FreeSBC will apply the renewal automatically within 10
+            minutes. The series is absent when no tls pair is loaded
+            (docs/config.md#tls).
 
       - alert: FreeSBCCertRenewalPending
         expr: freesbc_tls_cert_disk_differs == 1
@@ -179,8 +180,10 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: A renewed TLS certificate waits for a restart
+          summary: A renewed TLS certificate on disk could not be applied
           description: >-
-            The tls cert file on disk holds a different leaf than the one
-            being served; restart (drain first) to apply it
+            The tls cert file on disk holds a different certificate chain than
+            the one being served, but loading the cert/key pair failed (for
+            example a mismatched or unreadable key); FreeSBC keeps serving the
+            previous certificate and retries every 10 minutes
             (docs/config.md#tls).

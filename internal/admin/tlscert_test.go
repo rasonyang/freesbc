@@ -10,6 +10,8 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -18,7 +20,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,8 +31,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// writeTLSPair writes a self-signed ECDSA leaf valid until notAfter (and
-// since an hour earlier than the earlier of now and notAfter-2h) to
+// writeTLSPair writes a self-signed ECDSA leaf valid until notAfter to
 // dir/cert.pem and its key to dir/key.pem. With chain, a CA certificate is
 // appended after the leaf, as a chain file has it.
 func writeTLSPair(t *testing.T, dir, cn string, notAfter time.Time, chain bool) (certPath, keyPath string) {
@@ -78,27 +82,46 @@ func writeTLSPair(t *testing.T, dir, cn string, notAfter time.Time, chain bool) 
 	return certPath, keyPath
 }
 
-// tlsServer builds a server whose Deps.TLSCert reports the pair on disk as
-// loaded now, as the edge does at bind. Building another one afterwards is
-// the restart.
-func tlsServer(t *testing.T, certPath, keyPath string) *Server {
+func loadPair(t *testing.T, certPath, keyPath string) tls.Certificate {
 	t.Helper()
 	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf, err := x509.ParseCertificate(pair.Certificate[0])
-	if err != nil {
-		t.Fatal(err)
+	if pair.Leaf == nil {
+		pair.Leaf, err = x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
+	return pair
+}
+
+// tlsServerWithState builds a server whose Deps.TLSCert reads from a mutable
+// state cell, mirroring what edge.Server.TLSCert provides.
+func tlsServerWithState(t *testing.T, certPath, keyPath string, state *atomic.Pointer[TLSCertInfo]) *Server {
+	t.Helper()
 	deps := emptyDeps()
-	deps.TLSCert = func() (*x509.Certificate, time.Time, []string) {
-		return leaf, time.Now(), []string{"wss"}
+	deps.TLSCert = func() TLSCertInfo {
+		if p := state.Load(); p != nil {
+			return *p
+		}
+		return TLSCertInfo{}
 	}
 	hash, _ := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
 	cfg := &config.AdminConfig{Listen: "127.0.0.1:0", PasswordHash: string(hash)}
 	return New(cfg, &config.TLSConfig{Cert: certPath, Key: keyPath}, config.NewStore(mustCfg(t)), deps,
 		slog.New(slog.NewTextHandler(io.Discard, nil)), "")
+}
+
+// tlsServer builds a server whose Deps.TLSCert reports the pair on disk as
+// loaded now, as the edge does at bind.
+func tlsServer(t *testing.T, certPath, keyPath string) *Server {
+	t.Helper()
+	pair := loadPair(t, certPath, keyPath)
+	var state atomic.Pointer[TLSCertInfo]
+	state.Store(&TLSCertInfo{Leaf: pair.Leaf, LoadedAt: time.Now(), Listeners: []string{"wss"}})
+	return tlsServerWithState(t, certPath, keyPath, &state)
 }
 
 func getTLS(t *testing.T, s *Server) (tlsBody, string) {
@@ -159,43 +182,6 @@ func TestAPITLSChainFileLeafIsFirst(t *testing.T) {
 	}
 }
 
-// disk_differs turns true once the files are replaced and false again for a
-// server built from the new files (the restart). The file is read per
-// request, so the same server flips without any timer.
-func TestAPITLSDiskDiffersUntilRestart(t *testing.T) {
-	dir := t.TempDir()
-	cert, key := writeTLSPair(t, dir, "old.example.test", time.Now().Add(5*24*time.Hour), false)
-	s := tlsServer(t, cert, key)
-	if b, _ := getTLS(t, s); b.DiskDiffers {
-		t.Fatal("disk_differs before any change")
-	}
-	writeTLSPair(t, dir, "new.example.test", time.Now().Add(80*24*time.Hour), false)
-	b, _ := getTLS(t, s)
-	if !b.DiskDiffers || b.Subject != "old.example.test" || !b.ExpiringSoon {
-		t.Fatalf("after renewal on disk: %+v (the loaded leaf must stay the old one)", b)
-	}
-	b, _ = getTLS(t, tlsServer(t, cert, key))
-	if b.DiskDiffers || b.Subject != "new.example.test" || b.ExpiringSoon {
-		t.Fatalf("after restart: %+v", b)
-	}
-}
-
-// An unreadable or unparsable file on disk is reported, not an error.
-func TestAPITLSDiskError(t *testing.T) {
-	cert, key := writeTLSPair(t, t.TempDir(), "x.example.test", time.Now().Add(60*24*time.Hour), false)
-	s := tlsServer(t, cert, key)
-	for name, mutate := range map[string]func(){
-		"garbage": func() { _ = os.WriteFile(cert, []byte("junk"), 0o600) },
-		"missing": func() { _ = os.Remove(cert) },
-	} {
-		mutate()
-		b, raw := getTLS(t, s)
-		if !b.Loaded || b.DiskError == "" || b.DiskDiffers {
-			t.Fatalf("%s: want disk_error and a still-loaded record, got %s", name, raw)
-		}
-	}
-}
-
 // With nothing loaded the endpoint answers {"loaded": false}, and other
 // methods are refused.
 func TestAPITLSNotConfigured(t *testing.T) {
@@ -208,7 +194,7 @@ func TestAPITLSNotConfigured(t *testing.T) {
 	}
 	// tls configured but no listener loaded it: still nothing.
 	deps := emptyDeps()
-	deps.TLSCert = func() (*x509.Certificate, time.Time, []string) { return nil, time.Time{}, nil }
+	deps.TLSCert = func() TLSCertInfo { return TLSCertInfo{} }
 	s2 := New(&config.AdminConfig{Listen: "127.0.0.1:0", PasswordHash: s.cfg.PasswordHash},
 		&config.TLSConfig{Cert: "c", Key: "k"}, config.NewStore(mustCfg(t)), deps, slog.New(slog.NewTextHandler(io.Discard, nil)), "")
 	if got := strings.TrimSpace(string(authGET(t, s2, "/api/tls"))); got != `{"loaded":false}` {
@@ -224,37 +210,148 @@ func TestAPITLSRequiresAuth(t *testing.T) {
 	}
 }
 
-// Remote admin HTTPS loads the pair itself: the record then lists "admin",
-// and a malformed pair still fails Run.
-func TestAdminRunRecordsTLSLeaf(t *testing.T) {
-	cert, key := writeTLSPair(t, t.TempDir(), "admin.example.test", time.Now().Add(60*24*time.Hour), false)
-	hash, _ := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
-	cfg := &config.AdminConfig{Listen: "127.0.0.1:10101", AllowRemote: true, PasswordHash: string(hash)}
-	s := New(cfg, &config.TLSConfig{Cert: cert, Key: key}, config.NewStore(mustCfg(t)), emptyDeps(),
-		slog.New(slog.NewTextHandler(io.Discard, nil)), "")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = s.Run(ctx) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for s.tlsRecord() == nil {
-		if time.Now().After(deadline) {
-			t.Fatal("admin never recorded its leaf")
-		}
-		time.Sleep(10 * time.Millisecond)
+// Remote admin HTTPS obtains its certificate through Deps.UseTLS (never
+// loading the files itself), serves a swapped leaf without a restart even
+// when a client sends no SNI, and fails Run if Deps.UseTLS returns an error.
+func TestAdminRunServesRotatedTLS(t *testing.T) {
+	dir := t.TempDir()
+	notAfter1 := time.Now().Add(40 * 24 * time.Hour).Truncate(time.Second)
+	cert1Path, key1Path := writeTLSPair(t, dir, "old-admin.example.test", notAfter1, false)
+	pair1 := loadPair(t, cert1Path, key1Path)
+
+	var (
+		mu       sync.Mutex
+		cur      *tls.Certificate
+		loadedAt time.Time
+		users    []string
+	)
+	deps := emptyDeps()
+	deps.UseTLS = func() (func(*tls.ClientHelloInfo) (*tls.Certificate, error), error) {
+		mu.Lock()
+		cur = &pair1
+		loadedAt = time.Now().Add(-time.Minute).Truncate(time.Second)
+		users = []string{"admin"}
+		mu.Unlock()
+		return func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return cur, nil
+		}, nil
 	}
-	b := s.tlsRecord().body(time.Now())
-	if b.Subject != "admin.example.test" || strings.Join(b.Listeners, ",") != "admin" || b.DiskDiffers {
-		t.Fatalf("body %+v", b)
+	deps.TLSCert = func() TLSCertInfo {
+		mu.Lock()
+		defer mu.Unlock()
+		if cur == nil {
+			return TLSCertInfo{}
+		}
+		return TLSCertInfo{Leaf: cur.Leaf, LoadedAt: loadedAt, Listeners: append([]string(nil), users...)}
 	}
 
-	if err := os.WriteFile(cert, []byte("junk"), 0o600); err != nil {
+	hash, _ := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	cfg := &config.AdminConfig{Listen: "127.0.0.1:10101", AllowRemote: true, PasswordHash: string(hash)}
+	s := New(cfg, &config.TLSConfig{Cert: cert1Path, Key: key1Path}, config.NewStore(mustCfg(t)), deps,
+		slog.New(slog.NewTextHandler(io.Discard, nil)), "")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	dialCN := func() string {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			// Empty ServerName: client sends no SNI.
+			conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", cfg.Listen,
+				&tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true})
+			if err == nil {
+				cn := conn.ConnectionState().PeerCertificates[0].Subject.CommonName
+				_ = conn.Close()
+				return cn
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("tls dial %s: %v", cfg.Listen, err)
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+
+	httpsGet := func(path string) string {
+		t.Helper()
+		cli := &http.Client{
+			Timeout: 3 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true},
+			},
+		}
+		req, err := http.NewRequest("GET", "https://"+cfg.Listen+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.SetBasicAuth("admin", "secret")
+		resp, err := cli.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status %d body=%s", path, resp.StatusCode, body)
+		}
+		return string(body)
+	}
+
+	if got := dialCN(); got != "old-admin.example.test" {
+		t.Fatalf("initial HTTPS (no SNI) CN = %q, want old-admin.example.test", got)
+	}
+	var b1 tlsBody
+	if err := json.Unmarshal([]byte(httpsGet("/api/tls")), &b1); err != nil {
 		t.Fatal(err)
 	}
+	if b1.Subject != "old-admin.example.test" || strings.Join(b1.Listeners, ",") != "admin" {
+		t.Fatalf("initial /api/tls = %+v", b1)
+	}
+
+	// Swap the served certificate to a new leaf with a later load time.
+	notAfter2 := time.Now().Add(85 * 24 * time.Hour).Truncate(time.Second)
+	cert2Path, key2Path := writeTLSPair(t, t.TempDir(), "new-admin.example.test", notAfter2, false)
+	pair2 := loadPair(t, cert2Path, key2Path)
+	mu.Lock()
+	cur = &pair2
+	loadedAt = time.Now().Truncate(time.Second)
+	mu.Unlock()
+
+	if got := dialCN(); got != "new-admin.example.test" {
+		t.Fatalf("rotated HTTPS (no SNI) CN = %q, want new-admin.example.test", got)
+	}
+	var b2 tlsBody
+	if err := json.Unmarshal([]byte(httpsGet("/api/tls")), &b2); err != nil {
+		t.Fatal(err)
+	}
+	if b2.Subject != "new-admin.example.test" || b2.LoadedAt == b1.LoadedAt {
+		t.Fatalf("rotated /api/tls = %+v (old loaded_at %s)", b2, b1.LoadedAt)
+	}
+	metrics := httpsGet("/metrics")
+	wantExpiry := fmt.Sprintf("freesbc_tls_cert_expiry_timestamp_seconds{path=%q} %s",
+		cert1Path, strconv.FormatFloat(float64(notAfter2.Unix()), 'g', -1, 64))
+	if !strings.Contains(metrics, wantExpiry) {
+		t.Fatalf("/metrics missing updated expiry %q:\n%s", wantExpiry, metrics)
+	}
+
+	// Failing UseTLS still fails Run fatally.
+	badDeps := emptyDeps()
+	badDeps.UseTLS = func() (func(*tls.ClientHelloInfo) (*tls.Certificate, error), error) {
+		return nil, errors.New("broken pair")
+	}
 	cfg2 := &config.AdminConfig{Listen: "127.0.0.1:10102", AllowRemote: true, PasswordHash: string(hash)}
-	bad := New(cfg2, &config.TLSConfig{Cert: cert, Key: key}, config.NewStore(mustCfg(t)), emptyDeps(),
+	bad := New(cfg2, &config.TLSConfig{Cert: cert1Path, Key: key1Path}, config.NewStore(mustCfg(t)), badDeps,
 		slog.New(slog.NewTextHandler(io.Discard, nil)), "")
-	if err := bad.Run(context.Background()); err == nil || bad.tlsRecord() != nil {
-		t.Fatalf("malformed pair: Run err=%v, record=%v", err, bad.tlsRecord())
+	if err := bad.Run(context.Background()); err == nil {
+		t.Fatal("failing UseTLS did not fail Run")
 	}
 }
 
@@ -320,114 +417,122 @@ func differsGauge(t *testing.T, s *Server) string {
 	return ""
 }
 
-// The same cert on disk raises nothing and exports 0; a different one raises
-// tls_cert_renewed only after the cache refreshes, sets the gauge to 1 and
-// makes the expiry message mention the renewal.
-func TestHealthTLSCertRenewedOnDisk(t *testing.T) {
+// Health conditions and freesbc_tls_cert_disk_differs match the 4-row check
+// table, and never read files from disk (only cached state from Deps.TLSCert).
+func TestHealthAndMetricsTLSCertStatusTable(t *testing.T) {
 	dir := t.TempDir()
 	cert, key := writeTLSPair(t, dir, "old.example.test", time.Now().Add(5*24*time.Hour), false)
-	s := tlsServer(t, cert, key)
-	s.refreshTLSDisk()
+	oldPair := loadPair(t, cert, key)
+
+	var state atomic.Pointer[TLSCertInfo]
+	state.Store(&TLSCertInfo{
+		Leaf:      oldPair.Leaf,
+		LoadedAt:  time.Now().Add(-time.Hour),
+		Listeners: []string{"wss"},
+	})
+	s := tlsServerWithState(t, cert, key, &state)
+
+	// Row 1: Same pair -> renewed clear (0), disk_error clear.
 	if got := healthByID(t, s, "tls_cert_renewed"); len(got) != 0 {
-		t.Fatalf("same cert on disk: %+v", got)
+		t.Fatalf("row 1 tls_cert_renewed = %+v", got)
+	}
+	if got := healthByID(t, s, "tls_cert_disk_error"); len(got) != 0 {
+		t.Fatalf("row 1 tls_cert_disk_error = %+v", got)
 	}
 	if g := differsGauge(t, s); g != "0" {
-		t.Fatalf("gauge = %q, want 0", g)
-	}
-	exp := healthByID(t, s, "tls_cert_expiry")
-	if len(exp) != 1 || strings.Contains(exp[0].Message, "renewed") {
-		t.Fatalf("expiry before renewal: %+v", exp)
+		t.Fatalf("row 1 gauge = %q, want 0", g)
 	}
 
-	// The file changes but nothing refreshed the cache: health and metrics
-	// must not notice (they never read the file).
-	writeTLSPair(t, dir, "new.example.test", time.Now().Add(80*24*time.Hour), false)
-	if got := healthByID(t, s, "tls_cert_renewed"); len(got) != 0 {
-		t.Fatalf("health read the file: %+v", got)
+	// Mutating files on disk must NOT change health or /metrics (they read cached state only).
+	if err := os.Remove(cert); err != nil {
+		t.Fatal(err)
+	}
+	if got := healthByID(t, s, "tls_cert_disk_error"); len(got) != 0 {
+		t.Fatalf("health read disk directly: %+v", got)
 	}
 	if g := differsGauge(t, s); g != "0" {
-		t.Fatalf("metrics read the file: gauge = %q", g)
+		t.Fatalf("metrics read disk directly: gauge = %q", g)
 	}
 
-	s.refreshTLSDisk()
-	got := healthByID(t, s, "tls_cert_renewed")
-	if len(got) != 1 || got[0].Severity != HealthDegraded {
-		t.Fatalf("after refresh: %+v", got)
+	// Row 3: Cert file unreadable or not a certificate -> renewed clear (0), disk_error raised.
+	state.Store(&TLSCertInfo{
+		Leaf:        oldPair.Leaf,
+		LoadedAt:    time.Now().Add(-time.Hour),
+		Listeners:   []string{"wss"},
+		DiskDiffers: false,
+		DiskError:   "open cert.pem: no such file or directory",
+	})
+	if got := healthByID(t, s, "tls_cert_renewed"); len(got) != 0 {
+		t.Fatalf("row 3 tls_cert_renewed = %+v, want none", got)
+	}
+	if got := healthByID(t, s, "tls_cert_disk_error"); len(got) != 1 || got[0].Severity != HealthDegraded {
+		t.Fatalf("row 3 tls_cert_disk_error = %+v, want 1 degraded", got)
+	}
+	if g := differsGauge(t, s); g != "0" {
+		t.Fatalf("row 3 gauge = %q, want 0", g)
+	}
+	if b, _ := getTLS(t, s); b.DiskDiffers || b.DiskError == "" {
+		t.Fatalf("row 3 /api/tls = %+v", b)
+	}
+
+	// Row 4: Different cert, but pair does not load -> renewed raised (1), disk_error raised.
+	state.Store(&TLSCertInfo{
+		Leaf:        oldPair.Leaf,
+		LoadedAt:    time.Now().Add(-time.Hour),
+		Listeners:   []string{"wss"},
+		DiskDiffers: true,
+		DiskError:   "tls: private key does not match public key",
+	})
+	if got := healthByID(t, s, "tls_cert_renewed"); len(got) != 1 || got[0].Severity != HealthDegraded {
+		t.Fatalf("row 4 tls_cert_renewed = %+v, want 1 degraded", got)
+	} else if strings.Contains(strings.ToLower(got[0].Message), "restart") {
+		t.Fatalf("row 4 tls_cert_renewed message mentions restart: %q", got[0].Message)
+	}
+	if got := healthByID(t, s, "tls_cert_disk_error"); len(got) != 1 || got[0].Severity != HealthDegraded {
+		t.Fatalf("row 4 tls_cert_disk_error = %+v, want 1 degraded", got)
+	} else if strings.Contains(strings.ToLower(got[0].Message), "restart") {
+		t.Fatalf("row 4 tls_cert_disk_error message mentions restart: %q", got[0].Message)
 	}
 	if g := differsGauge(t, s); g != "1" {
-		t.Fatalf("gauge = %q, want 1", g)
+		t.Fatalf("row 4 gauge = %q, want 1", g)
 	}
-	exp = healthByID(t, s, "tls_cert_expiry")
-	if len(exp) != 1 || !strings.Contains(exp[0].Message, "renewed on disk") {
-		t.Fatalf("expiry message lacks the renewal: %+v", exp)
+	exp := healthByID(t, s, "tls_cert_expiry")
+	if len(exp) != 1 || strings.Contains(strings.ToLower(exp[0].Message), "restart") || !strings.Contains(exp[0].Message, "could not be loaded") {
+		t.Fatalf("row 4 expiry message = %+v", exp)
+	}
+	if b, _ := getTLS(t, s); !b.DiskDiffers || b.DiskError == "" {
+		t.Fatalf("row 4 /api/tls = %+v", b)
 	}
 
-	// A restart loads the new file: back to quiet.
-	s2 := tlsServer(t, cert, key)
-	s2.refreshTLSDisk()
-	if got := healthByID(t, s2, "tls_cert_renewed"); len(got) != 0 {
-		t.Fatalf("after restart: %+v", got)
+	// Row 2: New valid pair applied -> new leaf, renewed clear (0), disk_error clear, expiry clear.
+	newCert, newKey := writeTLSPair(t, dir, "new.example.test", time.Now().Add(80*24*time.Hour), false)
+	newPair := loadPair(t, newCert, newKey)
+	state.Store(&TLSCertInfo{
+		Leaf:      newPair.Leaf,
+		LoadedAt:  time.Now(),
+		Listeners: []string{"wss"},
+	})
+	if got := healthByID(t, s, "tls_cert_renewed"); len(got) != 0 {
+		t.Fatalf("row 2 tls_cert_renewed = %+v, want none", got)
 	}
-}
-
-// A missing or unparsable cert file is a degraded condition once the cache
-// refreshes, and clears when a valid file is back.
-func TestHealthTLSCertDiskError(t *testing.T) {
-	dir := t.TempDir()
-	cert, key := writeTLSPair(t, dir, "x.example.test", time.Now().Add(60*24*time.Hour), false)
-	s := tlsServer(t, cert, key)
-	for name, mutate := range map[string]func(){
-		"garbage": func() { _ = os.WriteFile(cert, []byte("junk"), 0o600) },
-		"missing": func() { _ = os.Remove(cert) },
-	} {
-		writeTLSPair(t, dir, "x.example.test", time.Now().Add(60*24*time.Hour), false)
-		s.refreshTLSDisk()
-		mutate()
-		if got := healthByID(t, s, "tls_cert_disk_error"); len(got) != 0 {
-			t.Fatalf("%s: raised before refresh: %+v", name, got)
-		}
-		s.refreshTLSDisk()
-		got := healthByID(t, s, "tls_cert_disk_error")
-		if len(got) != 1 || got[0].Severity != HealthDegraded {
-			t.Fatalf("%s: %+v", name, got)
-		}
-		if g := differsGauge(t, s); g != "0" {
-			t.Fatalf("%s: gauge = %q, want 0", name, g)
-		}
+	if got := healthByID(t, s, "tls_cert_disk_error"); len(got) != 0 {
+		t.Fatalf("row 2 tls_cert_disk_error = %+v, want none", got)
+	}
+	if got := healthByID(t, s, "tls_cert_expiry"); len(got) != 0 {
+		t.Fatalf("row 2 tls_cert_expiry = %+v, want none", got)
+	}
+	if g := differsGauge(t, s); g != "0" {
+		t.Fatalf("row 2 gauge = %q, want 0", g)
+	}
+	if b, _ := getTLS(t, s); b.Subject != "new.example.test" || b.DiskDiffers || b.DiskError != "" {
+		t.Fatalf("row 2 /api/tls = %+v", b)
 	}
 }
 
 // With no certificate loaded there is no gauge and no disk condition.
 func TestHealthTLSCertDiskNotLoaded(t *testing.T) {
 	s := testServer(t)
-	s.refreshTLSDisk()
 	if g := differsGauge(t, s); g != "" {
 		t.Fatalf("gauge exported with no certificate: %q", g)
-	}
-}
-
-// Run checks once at start and then on the interval, and Run returns only
-// after the checker has stopped.
-func TestRunRefreshesTLSDisk(t *testing.T) {
-	dir := t.TempDir()
-	cert, key := writeTLSPair(t, dir, "old.example.test", time.Now().Add(60*24*time.Hour), false)
-	s := tlsServer(t, cert, key)
-	s.tlsDiskEvery = 20 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- s.Run(ctx) }()
-	writeTLSPair(t, dir, "new.example.test", time.Now().Add(80*24*time.Hour), false)
-	deadline := time.Now().Add(5 * time.Second)
-	for !s.cachedTLSDisk().differs {
-		if time.Now().After(deadline) {
-			t.Fatal("timer never refreshed the cache")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run did not return")
 	}
 }

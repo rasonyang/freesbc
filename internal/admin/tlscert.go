@@ -1,17 +1,14 @@
 package admin
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/pem"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 )
@@ -20,26 +17,17 @@ import (
 // expiring soon (the WebUI banner and expiring_soon).
 const tlsExpiryWarn = 30 * 24 * time.Hour
 
-// tlsDiskInterval is how often the background check re-reads the cert file
-// to compare it with the loaded leaf. It is the only timer-driven read of
-// that file; the health tracker and /metrics read the cached result only.
-const tlsDiskInterval = 10 * time.Minute
-
-// tlsDisk is the cached outcome of the last disk check.
-type tlsDisk struct {
-	differs bool   // the first cert in the file is not the loaded leaf
-	err     string // the file could not be read or parsed; differs is false
-}
-
-// tlsRecord is the one top-level tls leaf the process loaded, shared by
-// every listener that uses it. Only the parsed leaf is kept, never the key
-// or the PEM.
+// tlsRecord is the one top-level tls leaf the process serves, shared by every
+// listener that uses it, with the cached result of the edge's last periodic
+// disk check. Only the parsed leaf is kept, never the key or the PEM.
 type tlsRecord struct {
-	leaf      *x509.Certificate
-	certFile  string
-	keyFile   string
-	loadedAt  time.Time
-	listeners []string
+	leaf        *x509.Certificate
+	certFile    string
+	keyFile     string
+	loadedAt    time.Time
+	listeners   []string
+	diskDiffers bool
+	diskError   string
 }
 
 // tlsBody is the /api/tls response when a leaf is loaded. When none is, the
@@ -68,9 +56,9 @@ type tlsBody struct {
 	// ExpiringSoon is true within 30 days of not-after, expired excluded.
 	ExpiringSoon bool `json:"expiring_soon"`
 
-	// DiskDiffers is true when the first certificate in the file now on disk
-	// is not the loaded leaf: renewed, restart to apply. DiskError is set
-	// instead when the file cannot be read or parsed.
+	// DiskDiffers is true when the last periodic disk check found a different
+	// certificate chain on disk that could not be loaded as a valid pair.
+	// DiskError carries the load failure from that check.
 	DiskDiffers bool   `json:"disk_differs"`
 	DiskError   string `json:"disk_error,omitempty"`
 }
@@ -108,25 +96,7 @@ func expiry(c *x509.Certificate, now time.Time) (days int, expired, soon bool) {
 	return days, expired, !expired && left < tlsExpiryWarn
 }
 
-// firstCertOnDisk parses the first CERTIFICATE block of the file at path.
-func firstCertOnDisk(path string) (*x509.Certificate, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		var blk *pem.Block
-		blk, data = pem.Decode(data)
-		if blk == nil {
-			return nil, fmt.Errorf("no certificate in %s", path)
-		}
-		if blk.Type == "CERTIFICATE" {
-			return x509.ParseCertificate(blk.Bytes)
-		}
-	}
-}
-
-// body renders the record at now. The file is read here, on request only.
+// body renders the record at now from cached state only; it reads no file.
 func (r *tlsRecord) body(now time.Time) tlsBody {
 	c := r.leaf
 	b := tlsBody{
@@ -140,6 +110,8 @@ func (r *tlsRecord) body(now time.Time) tlsBody {
 		KeyFile:     r.keyFile,
 		LoadedAt:    r.loadedAt.UTC().Format(time.RFC3339),
 		Listeners:   r.listeners,
+		DiskDiffers: r.diskDiffers,
+		DiskError:   r.diskError,
 	}
 	if b.Subject == "" {
 		b.Subject = c.Subject.String()
@@ -150,45 +122,32 @@ func (r *tlsRecord) body(now time.Time) tlsBody {
 	}
 	b.KeyType, b.KeySize, b.KeyCurve = keyInfo(c)
 	b.DaysToExpiry, b.Expired, b.ExpiringSoon = expiry(c, now)
-	if d, err := firstCertOnDisk(r.certFile); err != nil {
-		b.DiskError = err.Error()
-	} else {
-		b.DiskDiffers = fingerprint(d) != b.Fingerprint
-	}
 	return b
 }
 
-// tlsRecord merges what the edge loaded (Deps.TLSCert) with what this
-// server loaded for remote HTTPS. Both read the same top-level pair, so
-// there is one leaf; the edge's wins when both exist. Nil when neither
-// loaded it.
+// tlsRecord reads the served leaf and cached disk-check outcome from
+// Deps.TLSCert. Nil when tls is not configured or no listener has loaded it.
 func (s *Server) tlsRecord() *tlsRecord {
-	if s.tls == nil {
+	if s.tls == nil || s.deps.TLSCert == nil {
 		return nil
 	}
-	var rec *tlsRecord
-	if s.deps.TLSCert != nil {
-		if leaf, at, users := s.deps.TLSCert(); leaf != nil {
-			rec = &tlsRecord{leaf: leaf, loadedAt: at, listeners: users}
-		}
+	info := s.deps.TLSCert()
+	if info.Leaf == nil {
+		return nil
 	}
-	s.tlsMu.Lock()
-	own, ownAt := s.tlsLeaf, s.tlsLoaded
-	s.tlsMu.Unlock()
-	if own != nil {
-		if rec == nil {
-			rec = &tlsRecord{leaf: own, loadedAt: ownAt}
-		}
-		rec.listeners = append(rec.listeners, "admin")
+	return &tlsRecord{
+		leaf:        info.Leaf,
+		certFile:    s.tls.Cert,
+		keyFile:     s.tls.Key,
+		loadedAt:    info.LoadedAt,
+		listeners:   append([]string(nil), info.Listeners...),
+		diskDiffers: info.DiskDiffers,
+		diskError:   info.DiskError,
 	}
-	if rec != nil {
-		rec.certFile, rec.keyFile = s.tls.Cert, s.tls.Key
-	}
-	return rec
 }
 
-// handleTLS serves GET /api/tls: the loaded leaf with its expiry and
-// whether the file on disk now differs, or {"loaded": false}.
+// handleTLS serves GET /api/tls: the served leaf with its expiry and the
+// cached disk-check status, or {"loaded": false}.
 func (s *Server) handleTLS(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
@@ -203,56 +162,10 @@ func (s *Server) handleTLS(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, rec.body(s.clock()))
 }
 
-// refreshTLSDisk re-reads the cert file once and caches whether it differs
-// from the loaded leaf (or why it cannot be read). With no leaf loaded it
-// clears the cache.
-func (s *Server) refreshTLSDisk() {
-	var d tlsDisk
-	if rec := s.tlsRecord(); rec != nil {
-		if c, err := firstCertOnDisk(rec.certFile); err != nil {
-			d.err = err.Error()
-		} else {
-			d.differs = fingerprint(c) != fingerprint(rec.leaf)
-		}
-	}
-	s.tlsMu.Lock()
-	s.tlsDisk = d
-	s.tlsMu.Unlock()
-}
-
-// cachedTLSDisk returns the last refreshTLSDisk result without touching the
-// file. Zero before the first check.
-func (s *Server) cachedTLSDisk() tlsDisk {
-	s.tlsMu.Lock()
-	defer s.tlsMu.Unlock()
-	return s.tlsDisk
-}
-
-// runTLSDisk checks once at start and then every tlsDiskInterval until ctx
-// is done.
-func (s *Server) runTLSDisk(ctx context.Context) {
-	every := s.tlsDiskEvery
-	if every <= 0 {
-		every = tlsDiskInterval
-	}
-	s.refreshTLSDisk()
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			s.refreshTLSDisk()
-		}
-	}
-}
-
 // healthConditions is the health tracker's source: Deps.Health plus the
 // certificate conditions. It reads no file (the tracker runs every few
-// seconds and on every scrape): the disk conditions come from the cache
-// runTLSDisk keeps, so a renewal can take up to tlsDiskInterval to appear.
-// /api/tls re-reads the file per request and is always current.
+// seconds and on every scrape): the disk conditions come from the cached
+// outcome of the edge's periodic check.
 func (s *Server) healthConditions() []HealthCondition {
 	var out []HealthCondition
 	if s.deps.Health != nil {
@@ -262,14 +175,13 @@ func (s *Server) healthConditions() []HealthCondition {
 	if rec == nil {
 		return out
 	}
-	disk := s.cachedTLSDisk()
 	days, expired, soon := expiry(rec.leaf, s.clock())
 	notAfter := rec.leaf.NotAfter.UTC().Format(time.RFC3339)
 	switch {
 	case expired:
 		msg := "the loaded TLS certificate has expired"
-		if disk.differs {
-			msg += "; a renewed certificate is on disk, restart to apply it"
+		if rec.diskDiffers {
+			msg += "; a renewed certificate is on disk but could not be loaded"
 		}
 		out = append(out, HealthCondition{
 			ID:       "tls_cert_expiry",
@@ -279,8 +191,8 @@ func (s *Server) healthConditions() []HealthCondition {
 		})
 	case soon:
 		msg := fmt.Sprintf("the loaded TLS certificate expires in %d day(s)", days)
-		if disk.differs {
-			msg = fmt.Sprintf("the loaded TLS certificate expires in %d day(s); it was renewed on disk, restart to apply it", days)
+		if rec.diskDiffers {
+			msg = fmt.Sprintf("the loaded TLS certificate expires in %d day(s); a renewed certificate is on disk but could not be loaded", days)
 		}
 		out = append(out, HealthCondition{
 			ID:       "tls_cert_expiry",
@@ -289,20 +201,20 @@ func (s *Server) healthConditions() []HealthCondition {
 			Detail:   "not after " + notAfter,
 		})
 	}
-	if disk.differs {
+	if rec.diskDiffers {
 		out = append(out, HealthCondition{
 			ID:       "tls_cert_renewed",
 			Severity: HealthDegraded,
-			Message:  "a renewed certificate is on disk; restart to apply",
+			Message:  "a renewed TLS certificate is on disk but could not be loaded; keeping the previous certificate",
 			Detail:   rec.certFile,
 		})
 	}
-	if disk.err != "" {
+	if rec.diskError != "" {
 		out = append(out, HealthCondition{
 			ID:       "tls_cert_disk_error",
 			Severity: HealthDegraded,
-			Message:  "the TLS certificate file cannot be read; the next restart would fail",
-			Detail:   disk.err,
+			Message:  "the TLS certificate/key pair on disk could not be loaded; keeping the previous certificate",
+			Detail:   rec.diskError,
 		})
 	}
 	return out

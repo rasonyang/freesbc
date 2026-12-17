@@ -257,7 +257,7 @@ On SIGINT or SIGTERM FreeSBC refuses new calls (`503` + `Retry-After: 30`), send
 
 ## Restart and upgrade on one node
 
-Use this for an upgrade, a rollback, a restart-only config change (everything except `shield.*`, `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` and `edge.carrier_sources`) or a renewed TLS certificate when there is one FreeSBC. With two nodes the other one takes the new calls during the drain: see "Rolling restart" in [two-node.md](two-node.md#rolling-restart).
+Use this for an upgrade, a rollback, or a restart-only config change (everything except `shield.*`, `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` and `edge.carrier_sources`) when there is one FreeSBC. A renewed top-level `tls` certificate at the same file paths does not need a restart: FreeSBC picks it up automatically within 10 minutes. With two nodes the other one takes the new calls during the drain: see "Rolling restart" in [two-node.md](two-node.md#rolling-restart).
 
 What the drain does on one node ([edge.md](edge.md#admission-and-abuse-controls), Drain mode):
 

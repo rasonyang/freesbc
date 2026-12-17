@@ -398,7 +398,15 @@ func TestAdminServesTLS(t *testing.T) {
 		t.Fatalf("generate hash: %v", err)
 	}
 	cfg := &config.AdminConfig{Listen: "127.0.0.1:10100", AllowRemote: true, PasswordHash: string(hash)}
-	s := New(cfg, &config.TLSConfig{Cert: certPath, Key: keyPath}, config.NewStore(mustCfg(t)), emptyDeps(), slog.New(slog.NewTextHandler(io.Discard, nil)), "")
+	deps := emptyDeps()
+	deps.UseTLS = func() (func(*tls.ClientHelloInfo) (*tls.Certificate, error), error) {
+		pair, err := tls.LoadX509KeyPair(certPath, keyPath)
+		if err != nil {
+			return nil, err
+		}
+		return func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &pair, nil }, nil
+	}
+	s := New(cfg, &config.TLSConfig{Cert: certPath, Key: keyPath}, config.NewStore(mustCfg(t)), deps, slog.New(slog.NewTextHandler(io.Discard, nil)), "")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	errc := make(chan error, 1)

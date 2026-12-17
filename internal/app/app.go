@@ -238,8 +238,20 @@ func adminDeps(edgeSrv *edge.Server, version string, running *config.Config, sto
 			}
 			return out
 		},
-		TLSCert: edgeSrv.TLSCert,
-		Health:  newHealthSource(edgeSrv, running, store.ReloadStatus).conditions,
+		TLSCert: func() admin.TLSCertInfo {
+			c := edgeSrv.TLSCert()
+			return admin.TLSCertInfo{
+				Leaf:        c.Leaf,
+				LoadedAt:    c.LoadedAt,
+				Listeners:   c.Users,
+				DiskDiffers: c.DiskDiffers,
+				DiskError:   c.DiskError,
+			}
+		},
+		UseTLS: func() (func(*tls.ClientHelloInfo) (*tls.Certificate, error), error) {
+			return edgeSrv.UseTLS("admin")
+		},
+		Health: newHealthSource(edgeSrv, running, store.ReloadStatus).conditions,
 		Shield: func() admin.ShieldStats {
 			st := edgeSrv.ShieldStats()
 			return admin.ShieldStats{
