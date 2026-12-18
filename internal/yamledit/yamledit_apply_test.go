@@ -610,6 +610,16 @@ func TestEmptyFlowMapOnSeparateLineAndImplicitNullParents(t *testing.T) {
 		if err != nil || string(docHdrOut) != "---\n# only\n\na: 1\n" {
 			t.Fatalf("Set on ---\\n# only\\n: out=%q err=%v", docHdrOut, err)
 		}
+
+		// Blank-only documents already have a blank line, so no extra one is added.
+		lfBlank, err := Apply([]byte("\n"), Set(KeyPath("a"), IntValue(1)))
+		if err != nil || string(lfBlank) != "\na: 1\n" {
+			t.Fatalf("Set on \\n: out=%q err=%v", lfBlank, err)
+		}
+		crlfBlank, err := Apply([]byte("\r\n"), Set(KeyPath("a"), IntValue(1)))
+		if err != nil || string(crlfBlank) != "\r\na: 1\r\n" {
+			t.Fatalf("Set on \\r\\n: out=%q err=%v", crlfBlank, err)
+		}
 	})
 
 	t.Run("nested_empty_flow_map", func(t *testing.T) {

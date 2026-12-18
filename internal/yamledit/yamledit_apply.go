@@ -1119,6 +1119,9 @@ func appendTopLevel(src []byte, li *lineIndex, block string) []byte {
 }
 
 func endsWithBlankLine(src []byte) bool {
+	if bytes.Equal(src, []byte("\n")) || bytes.Equal(src, []byte("\r\n")) {
+		return true
+	}
 	if bytes.HasSuffix(src, []byte("\r\n\r\n")) {
 		return true
 	}
