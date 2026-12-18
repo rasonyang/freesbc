@@ -18,9 +18,12 @@ var (
 	ErrAnchor            = errors.New("yamledit: anchor on path is not supported")
 	ErrAlias             = errors.New("yamledit: alias on path is not supported")
 	ErrMergeKey          = errors.New("yamledit: merge key on path is not supported")
+	ErrTag               = errors.New("yamledit: YAML tag on path is not supported")
 	ErrPathThroughScalar = errors.New("yamledit: path runs through a scalar")
 	ErrBlockScalar       = errors.New("yamledit: block scalar target is not supported")
 	ErrTabIndentation    = errors.New("yamledit: tab in indentation is not supported")
+	ErrDocumentEnd       = errors.New("yamledit: document end marker is not supported")
+	ErrUnsupportedShape  = errors.New("yamledit: unsupported YAML shape")
 )
 
 // RefusalError describes a YAML construct that yamledit refuses to edit or

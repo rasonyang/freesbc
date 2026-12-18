@@ -188,6 +188,7 @@ func TestGoccyTokenBehaviorCheck(t *testing.T) {
 		{"anchor_alias_merge", "base: &b\n  x: 1\nsub:\n  <<: *b\n  y: *b\n"},
 		{"multi_doc", "a: 1\n---\nb: 2\n"},
 		{"single_doc_header", "---\na: 1\n...\n"},
+		{"implicit_null_sibling", "edge:\n  listen:\ncarrier_sources:\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

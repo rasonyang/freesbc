@@ -21,21 +21,18 @@ import (
 // identically through lineIndex.
 func parseSource(src []byte) (file *ast.File, li *lineIndex, err error) {
 	li = newLineIndex(src)
-	if line, col, found := li.findTabIndentation(); found {
-		return nil, nil, refuse(ErrTabIndentation, nil, line, col, "")
-	}
 	norm := src
 	if bytes.Index(src, []byte("\r\n")) >= 0 {
 		norm = bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n"))
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			file = nil
-			err = fmt.Errorf("%w: parser panic", ErrInvalidYAML)
-		}
-	}()
-	f, perr := parser.ParseBytes(norm, parser.ParseComments)
+	f, perr := parseBytesSafe(norm)
 	if perr != nil {
+		// Check whether a tab in indentation of a content line caused the parse
+		// failure so we return the typed ErrTabIndentation rather than an
+		// opaque syntax error.
+		if line, col, found := li.findTabIndentation(nil); found {
+			return nil, nil, refuse(ErrTabIndentation, nil, line, col, "")
+		}
 		return nil, nil, fmt.Errorf("%w: %v", ErrInvalidYAML, perr)
 	}
 	if len(f.Docs) > 1 {
@@ -49,7 +46,23 @@ func parseSource(src []byte) (file *ast.File, li *lineIndex, err error) {
 		}
 		return nil, nil, refuse(ErrMultiDocument, nil, line, col, "")
 	}
+	// Check tab indentation on content lines outside block scalars and
+	// multi-line quoted scalars.
+	skipLines := li.collectScalarBodyLines(f)
+	if line, col, found := li.findTabIndentation(skipLines); found {
+		return nil, nil, refuse(ErrTabIndentation, nil, line, col, "")
+	}
 	return f, li, nil
+}
+
+func parseBytesSafe(norm []byte) (f *ast.File, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			f = nil
+			err = fmt.Errorf("parser panic")
+		}
+	}()
+	return parser.ParseBytes(norm, parser.ParseComments)
 }
 
 // lineIndex maps 1-based (line, rune-column) positions from goccy/go-yaml to
@@ -185,22 +198,127 @@ func (li *lineIndex) tokenOffset(tk *token.Token) (int, bool) {
 	return li.byteOffset(tk.Position.Line, tk.Position.Column)
 }
 
-// findTabIndentation scans the leading whitespace of every line and returns
-// the 1-based (line, col) of the first tab character found in indentation.
-func (li *lineIndex) findTabIndentation() (line, col int, found bool) {
+// findTabIndentation scans the leading whitespace of non-blank, non-comment
+// content lines (excluding any lines in skipLines, such as block scalar
+// bodies) and returns the 1-based (line, col) of the first tab found.
+func (li *lineIndex) findTabIndentation(skipLines map[int]bool) (line, col int, found bool) {
 	for l := 1; l <= len(li.starts); l++ {
+		if skipLines[l] {
+			continue
+		}
 		b := li.lineContent(l)
-		for i, c := range b {
-			if c == ' ' {
-				continue
+		firstTab := -1
+		i := 0
+		for i < len(b) && (b[i] == ' ' || b[i] == '\t') {
+			if b[i] == '\t' && firstTab < 0 {
+				firstTab = i
 			}
-			if c == '\t' {
-				return l, i + 1, true
-			}
-			break
+			i++
+		}
+		// Blank lines and comment-only lines are not content indentation.
+		if i >= len(b) || b[i] == '#' {
+			continue
+		}
+		if firstTab >= 0 {
+			return l, firstTab + 1, true
 		}
 	}
 	return 0, 0, false
+}
+
+// collectScalarBodyLines returns the set of 1-based lines that are interior
+// body lines of block scalars (| / >) or multi-line quoted scalars, where
+// leading tabs are content rather than YAML indentation.
+func (li *lineIndex) collectScalarBodyLines(f *ast.File) map[int]bool {
+	var skip map[int]bool
+	mark := func(fromLine, toLine int) {
+		if fromLine > toLine {
+			return
+		}
+		if skip == nil {
+			skip = make(map[int]bool)
+		}
+		for l := fromLine; l <= toLine; l++ {
+			skip[l] = true
+		}
+	}
+	var walk func(ast.Node)
+	walk = func(n ast.Node) {
+		if n == nil {
+			return
+		}
+		switch x := n.(type) {
+		case *ast.LiteralNode:
+			if x.Start != nil && x.Start.Position != nil {
+				if last, ok := li.literalLastLine(x); ok {
+					mark(x.Start.Position.Line+1, last)
+				}
+			}
+		case *ast.StringNode:
+			tk := x.GetToken()
+			if tk != nil && tk.Position != nil && (tk.Type == token.DoubleQuoteType || tk.Type == token.SingleQuoteType) {
+				if last, ok := li.scalarEndLine(tk); ok && last > tk.Position.Line {
+					mark(tk.Position.Line+1, last)
+				}
+			}
+		case *ast.MappingNode:
+			for _, mv := range x.Values {
+				walk(mv.Key)
+				walk(mv.Value)
+			}
+		case *ast.MappingValueNode:
+			walk(x.Key)
+			walk(x.Value)
+		case *ast.SequenceNode:
+			for _, v := range x.Values {
+				walk(v)
+			}
+		case *ast.AnchorNode:
+			walk(x.Value)
+		case *ast.TagNode:
+			walk(x.Value)
+		}
+	}
+	for _, d := range f.Docs {
+		walk(d.Body)
+	}
+	return skip
+}
+
+// findTabInCommentIndent returns the 1-based (line, col) of the first tab
+// appearing in the leading whitespace of a comment-only line.
+func (li *lineIndex) findTabInCommentIndent() (line, col int, found bool) {
+	for l := 1; l <= len(li.starts); l++ {
+		b := li.lineContent(l)
+		firstTab := -1
+		i := 0
+		for i < len(b) && (b[i] == ' ' || b[i] == '\t') {
+			if b[i] == '\t' && firstTab < 0 {
+				firstTab = i
+			}
+			i++
+		}
+		if i < len(b) && b[i] == '#' && firstTab >= 0 {
+			return l, firstTab + 1, true
+		}
+	}
+	return 0, 0, false
+}
+
+// hasNonSpacePrefixOnLine reports whether the bytes on 1-based line before
+// 1-based col contain any byte other than ASCII space (for example a parent
+// sequence's "- " indicator on the same line as a mapping key or nested "-").
+func (li *lineIndex) hasNonSpacePrefixOnLine(line, col int) bool {
+	off, ok := li.byteOffset(line, col)
+	if !ok {
+		return false
+	}
+	for _, b := range li.src[li.lineStart(line):off] {
+		if b != ' ' {
+			return true
+		}
+	}
+	return false
 }
 
 // isCommentOnlyLine reports whether 1-based line contains only leading spaces

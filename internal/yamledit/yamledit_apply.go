@@ -89,22 +89,39 @@ func applyOne(src []byte, op Op) ([]byte, error) {
 		return nil, err
 	}
 	root := docRoot(f)
+	var docEnd *token.Token
+	if f != nil && len(f.Docs) > 0 {
+		docEnd = f.Docs[0].End
+	}
 
+	var out []byte
 	switch op.kind {
 	case opSet:
-		return applySet(src, li, root, op.path, op.val)
+		out, err = applySet(src, li, root, docEnd, op.path, op.val)
 	case opDelete:
-		return applyDelete(src, li, root, op.path)
+		out, err = applyDelete(src, li, root, op.path)
 	case opListAppend:
-		return applyListAppend(src, li, root, op.path, op.scalar)
+		out, err = applyListAppend(src, li, root, docEnd, op.path, op.scalar)
 	case opListRemove:
-		return applyListRemove(src, li, root, op.path, op.scalar)
+		out, err = applyListRemove(src, li, root, op.path, op.scalar)
 	default:
 		return nil, fmt.Errorf("yamledit: unknown operation %d", op.kind)
 	}
+	if err != nil {
+		return nil, err
+	}
+	// If the source had a tab in the leading whitespace of a comment-only line,
+	// verify the edited output still parses (creating an indented block above
+	// such a line causes goccy/go-yaml to reject the tab as invalid indentation).
+	if line, col, hasTab := li.findTabInCommentIndent(); hasTab && !bytes.Equal(out, src) {
+		if _, _, perr := parseSource(out); perr != nil {
+			return nil, refuse(ErrTabIndentation, op.path, line, col, "tab before comment is rejected after indent change")
+		}
+	}
+	return out, nil
 }
 
-func applySet(src []byte, li *lineIndex, root ast.Node, path Path, val Value) ([]byte, error) {
+func applySet(src []byte, li *lineIndex, root ast.Node, docEnd *token.Token, path Path, val Value) ([]byte, error) {
 	if val.kind == 0 {
 		return nil, fmt.Errorf("yamledit: empty value for %s", path)
 	}
@@ -112,6 +129,10 @@ func applySet(src []byte, li *lineIndex, root ast.Node, path Path, val Value) ([
 
 	// Empty or comment-only document.
 	if root == nil {
+		if docEnd != nil {
+			line, col := tokenPos(docEnd)
+			return nil, refuse(ErrDocumentEnd, path, line, col, "")
+		}
 		keys, err := pathKeysOnly(path, 0)
 		if err != nil {
 			return nil, err
@@ -129,12 +150,36 @@ func applySet(src []byte, li *lineIndex, root ast.Node, path Path, val Value) ([
 		return replaceExisting(src, li, res, path, val, step)
 	}
 
+	// Out-of-range index on an existing sequence is ErrNotFound, not
+	// ErrNotSequence.
+	if _, isSeq := res.deepestNode.(*ast.SequenceNode); isSeq && res.depth < len(path) && path[res.depth].IsIndex {
+		return nil, ErrNotFound
+	}
+
 	// Path not found: create missing parent mappings and leaf key under
 	// res.deepestNode.
 	keys, err := pathKeysOnly(path, res.depth)
 	if err != nil {
 		return nil, err
 	}
+
+	// Implicit null parent (e.g. `edge:\n  listen:\n` with Set(edge.listen.udp, 5060)):
+	// keep the parent key line and insert the new children beneath it.
+	if isImplicitNull(res.deepestNode) {
+		if res.deepestEntry == nil {
+			line, col := nodeLocation(res.deepestEntry, res.deepestNode)
+			return nil, refuse(ErrUnsupportedShape, path[:res.depth], line, col, "cannot create mapping under empty sequence item")
+		}
+		keyPos := res.deepestEntry.Key.GetToken().Position
+		childIndent := (keyPos.Column - 1) + step
+		_, insertOff, ok := li.entryExtent(res.deepestEntry)
+		if !ok {
+			return nil, ErrInvalidYAML
+		}
+		block := renderNewNestedEntry(keys, val, childIndent, step, li.lineBreak())
+		return insertBlockAt(src, li, insertOff, block), nil
+	}
+
 	parentMap, ok := res.deepestNode.(*ast.MappingNode)
 	if !ok {
 		line, col := nodeLocation(res.deepestEntry, res.deepestNode)
@@ -148,6 +193,10 @@ func applySet(src []byte, li *lineIndex, root ast.Node, path Path, val Value) ([
 	if res.depth == 0 {
 		if parentMap.IsFlowStyle {
 			return insertIntoFlowMap(src, li, parentMap, res.deepestEntry, keys, val, step)
+		}
+		if docEnd != nil {
+			line, col := tokenPos(docEnd)
+			return nil, refuse(ErrDocumentEnd, path, line, col, "")
 		}
 		block := renderNewNestedEntry(keys, val, 0, step, li.lineBreak())
 		return appendTopLevel(src, li, block), nil
@@ -188,7 +237,7 @@ func replaceExisting(src []byte, li *lineIndex, res pathResult, path Path, val V
 		if !ok {
 			return nil, ErrInvalidYAML
 		}
-		return replaceSequenceItem(src, li, seq, path[len(path)-1].Index, val, step)
+		return replaceSequenceItem(src, li, seq, path, path[len(path)-1].Index, val)
 	}
 
 	mv := res.entry
@@ -254,9 +303,21 @@ func replaceExisting(src []byte, li *lineIndex, res pathResult, path Path, val V
 		}
 
 		// Case 2: existing value is a scalar, implicit null, or flow collection.
-		valEnd, valLastLine, err := inlineValueEnd(li, mv, afterColon)
+		valEnd, valStartLine, valLastLine, err := inlineValueBounds(li, mv, afterColon)
 		if err != nil {
 			return nil, err
+		}
+		if valStartLine > keyLine {
+			// Value sits on line(s) below keyLine (e.g. `a: # comment\n  {}\n`):
+			// keep keyLine untouched and replace only the value's own lines.
+			if bytes.IndexByte(src[valEnd:li.lineEnd(valLastLine)], '#') >= 0 {
+				return nil, refuse(ErrUnsupportedShape, path, valLastLine, 0, "multi-line value has trailing comment")
+			}
+			repl := childBlock
+			if valLastLine < li.lineCount() || li.hasTrailingNewline {
+				repl += eol
+			}
+			return splice(src, li.lineStart(valStartLine), li.lineTermEnd(valLastLine), repl), nil
 		}
 		afterVal := src[valEnd:li.lineEnd(valLastLine)]
 		var tailComment string
@@ -335,29 +396,37 @@ func replaceEntryWithInline(
 	return splice(src, startOff, endOff, render(tokenQuoteStyle(valTk))), nil
 }
 
-func inlineValueEnd(li *lineIndex, mv *ast.MappingValueNode, afterColon int) (endOff int, lastLine int, err error) {
+func inlineValueBounds(li *lineIndex, mv *ast.MappingValueNode, afterColon int) (endOff, startLine, lastLine int, err error) {
 	keyLine := mv.Key.GetToken().Position.Line
-	if nullNode, ok := mv.Value.(*ast.NullNode); ok && nullNode.GetToken() != nil && nullNode.GetToken().Type == token.ImplicitNullType {
-		return afterColon, keyLine, nil
+	if isImplicitNull(mv.Value) {
+		return afterColon, keyLine, keyLine, nil
 	}
 	if _, flowEnd, ok := flowCollectionSpan(li, mv.Value); ok {
+		sl := keyLine
+		if tk := mv.Value.GetToken(); tk != nil && tk.Position != nil {
+			sl = tk.Position.Line
+		}
 		l, _ := li.nodeLastLine(mv.Value)
-		return flowEnd, l, nil
+		return flowEnd, sl, l, nil
 	}
 	valTk := mv.Value.GetToken()
 	startOff, ok := li.tokenOffset(valTk)
 	if !ok {
-		return 0, 0, ErrInvalidYAML
+		return 0, 0, 0, ErrInvalidYAML
 	}
 	endOff, ok = li.scalarEndOffset(valTk, startOff)
 	if !ok {
-		return 0, 0, ErrInvalidYAML
+		return 0, 0, 0, ErrInvalidYAML
+	}
+	sl := keyLine
+	if valTk != nil && valTk.Position != nil {
+		sl = valTk.Position.Line
 	}
 	l, ok := li.nodeLastLine(mv.Value)
 	if !ok {
-		l = keyLine
+		l = sl
 	}
-	return endOff, l, nil
+	return endOff, sl, l, nil
 }
 
 func applyDelete(src []byte, li *lineIndex, root ast.Node, path Path) ([]byte, error) {
@@ -407,6 +476,10 @@ func applyDelete(src []byte, li *lineIndex, root ast.Node, path Path) ([]byte, e
 	}
 
 	// Block mapping parent.
+	keyPos := mv.Key.GetToken().Position
+	if li.hasNonSpacePrefixOnLine(keyPos.Line, keyPos.Column) {
+		return nil, refuse(ErrUnsupportedShape, path, keyPos.Line, keyPos.Column, "cannot delete key sharing a line with a sequence indicator")
+	}
 	entryStart, entryEnd, ok := li.entryExtent(mv)
 	if !ok {
 		return nil, ErrInvalidYAML
@@ -423,8 +496,16 @@ func applyDelete(src []byte, li *lineIndex, root ast.Node, path Path) ([]byte, e
 		}
 		// Find the enclosing MappingValueNode whose value is parentMap.
 		pr, err := resolvePath(root, path[:len(path)-1])
-		if err != nil || !pr.found || pr.entry == nil {
+		if err != nil || !pr.found {
 			return nil, ErrInvalidYAML
+		}
+		if pr.entry == nil {
+			// Mapping is a standalone block sequence item (`-\n  name: a`).
+			repl := strings.Repeat(" ", keyPos.Column-1) + "{}"
+			if entryEnd < len(src) || li.hasTrailingNewline {
+				repl += li.lineBreak()
+			}
+			return splice(src, entryStart, entryEnd, repl), nil
 		}
 		return replaceBlockWithEmpty(src, li, pr.entry, entryStart, entryEnd, "{}")
 	}
@@ -432,16 +513,19 @@ func applyDelete(src []byte, li *lineIndex, root ast.Node, path Path) ([]byte, e
 	return deleteLineSpan(src, li, entryStart, entryEnd), nil
 }
 
-func applyListAppend(src []byte, li *lineIndex, root ast.Node, path Path, item Scalar) ([]byte, error) {
+func applyListAppend(src []byte, li *lineIndex, root ast.Node, docEnd *token.Token, path Path, item Scalar) ([]byte, error) {
 	if root == nil {
-		return applySet(src, li, root, path, ListValue(item))
+		return applySet(src, li, root, docEnd, path, ListValue(item))
 	}
 	res, err := resolvePath(root, path)
 	if err != nil {
 		return nil, err
 	}
 	if !res.found {
-		return applySet(src, li, root, path, ListValue(item))
+		return applySet(src, li, root, docEnd, path, ListValue(item))
+	}
+	if isImplicitNull(res.node) {
+		return replaceExisting(src, li, res, path, ListValue(item), detectIndentStep(root))
 	}
 	if _, ok := res.node.(*ast.LiteralNode); ok {
 		line, col := nodeLocation(res.entry, res.node)
@@ -520,7 +604,7 @@ func applyListRemove(src []byte, li *lineIndex, root ast.Node, path Path, item S
 	if err != nil {
 		return nil, err
 	}
-	if !res.found {
+	if !res.found || isImplicitNull(res.node) {
 		return src, nil
 	}
 	if _, ok := res.node.(*ast.LiteralNode); ok {
@@ -612,6 +696,9 @@ func removeSequenceItemAt(src []byte, li *lineIndex, seq *ast.SequenceNode, pare
 	}
 	dashLine := dashTk.Position.Line
 	dashCol := dashTk.Position.Column
+	if li.hasNonSpacePrefixOnLine(dashLine, dashCol) {
+		return nil, refuse(ErrUnsupportedShape, nil, dashLine, dashCol, "cannot delete sequence item sharing a line with an outer sequence indicator")
+	}
 	lastLine, ok := li.nodeLastLine(ent.Value)
 	if !ok {
 		lastLine = dashLine
@@ -623,7 +710,7 @@ func removeSequenceItemAt(src []byte, li *lineIndex, seq *ast.SequenceNode, pare
 	// Removing the last item leaves [].
 	if len(seq.Values) == 1 {
 		if parentEntry == nil {
-			repl := "[]"
+			repl := strings.Repeat(" ", dashCol-1) + "[]"
 			if itemEnd < len(src) || li.hasTrailingNewline {
 				repl += li.lineBreak()
 			}
@@ -635,18 +722,21 @@ func removeSequenceItemAt(src []byte, li *lineIndex, seq *ast.SequenceNode, pare
 	return deleteLineSpan(src, li, itemStart, itemEnd), nil
 }
 
-func replaceSequenceItem(src []byte, li *lineIndex, seq *ast.SequenceNode, idx int, val Value, step int) ([]byte, error) {
+func replaceSequenceItem(src []byte, li *lineIndex, seq *ast.SequenceNode, path Path, idx int, val Value) ([]byte, error) {
 	if idx < 0 || idx >= len(seq.Values) {
 		return nil, ErrNotFound
 	}
 	target := seq.Values[idx]
+	line, col := nodeLocation(nil, target)
 	if val.kind != valueScalar {
-		if seq.IsFlowStyle {
-			return nil, ErrInvalidYAML
-		}
-		// Block sequence item replaced with a list or mapping is not needed for
-		// now; keep simple for scalar replacements.
-		return nil, ErrInvalidYAML
+		return nil, refuse(ErrUnsupportedShape, path, line, col, "replacing a sequence item with a non-scalar is not supported")
+	}
+	switch target.(type) {
+	case *ast.MappingNode, *ast.SequenceNode:
+		return nil, refuse(ErrUnsupportedShape, path, line, col, "replacing a collection sequence item is not supported")
+	}
+	if isImplicitNull(target) {
+		return nil, refuse(ErrUnsupportedShape, path, line, col, "replacing an empty sequence item is not supported")
 	}
 	if seq.IsFlowStyle {
 		startOff, ok := li.tokenOffset(target.GetToken())
@@ -719,24 +809,49 @@ func insertIntoFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, parentEntr
 
 	// Empty flow mapping {}: convert to block mapping when under a key or at root.
 	if len(m.Values) == 0 {
+		startLine := m.Start.Position.Line
+		endLine := m.End.Position.Line
+		if hasCommentInFlowSpan(m.Start, m.End) {
+			return nil, refuse(ErrUnsupportedShape, nil, startLine, m.Start.Position.Column, "flow mapping contains comments")
+		}
 		if parentEntry == nil {
+			if li.hasNonSpacePrefixOnLine(startLine, m.Start.Position.Column) {
+				return nil, refuse(ErrUnsupportedShape, nil, startLine, m.Start.Position.Column, "empty flow mapping shares line with sequence indicator")
+			}
 			block := renderNewNestedEntry(keys, val, 0, step, eol)
 			return splice(src, openOff, closeOff, block), nil
 		}
+		keyPos := parentEntry.Key.GetToken().Position
+		keyLine := keyPos.Line
+		childIndent := (keyPos.Column - 1) + step
+		block := renderNewNestedEntry(keys, val, childIndent, step, eol)
+
+		// {} is on line(s) below the parent key (e.g. `a:\n  {}\n`).
+		if startLine > keyLine || endLine > keyLine {
+			if li.hasNonSpacePrefixOnLine(startLine, m.Start.Position.Column) {
+				return nil, refuse(ErrUnsupportedShape, nil, startLine, m.Start.Position.Column, "empty flow mapping shares line with sequence indicator")
+			}
+			if bytes.IndexByte(src[closeOff:li.lineEnd(endLine)], '#') >= 0 {
+				return nil, refuse(ErrUnsupportedShape, nil, endLine, m.End.Position.Column, "empty flow mapping on separate line has trailing comment")
+			}
+			repl := block
+			if endLine < li.lineCount() || li.hasTrailingNewline {
+				repl += eol
+			}
+			return splice(src, li.lineStart(startLine), li.lineTermEnd(endLine), repl), nil
+		}
+
+		// {} is on the same line as the parent key (`a: {} # comment\n`).
 		colonOff, ok := li.tokenOffset(parentEntry.Start)
 		if !ok {
 			return nil, ErrInvalidYAML
 		}
 		afterColon := colonOff + 1
-		keyPos := parentEntry.Key.GetToken().Position
-		keyLine := keyPos.Line
-		childIndent := (keyPos.Column - 1) + step
 		afterBrace := src[closeOff:li.lineEnd(keyLine)]
 		var tailComment string
 		if bytes.IndexByte(afterBrace, '#') >= 0 {
 			tailComment = string(afterBrace)
 		}
-		block := renderNewNestedEntry(keys, val, childIndent, step, eol)
 		var b strings.Builder
 		b.WriteString(tailComment)
 		b.WriteString(eol)
@@ -766,7 +881,10 @@ func insertIntoFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, parentEntr
 	}
 
 	// Fallback for multi-line flow mapping or nested insertion: re-render just
-	// this flow mapping's own span.
+	// this flow mapping's own span (refusing if it contains comments).
+	if hasCommentInFlowSpan(m.Start, m.End) {
+		return nil, refuse(ErrUnsupportedShape, nil, m.Start.Position.Line, m.Start.Position.Column, "flow mapping contains comments")
+	}
 	var parts []string
 	for _, mv := range m.Values {
 		parts = append(parts, formatMappingKey(keyString(mv.Key))+": "+li.nodeText(mv.Value))
@@ -777,7 +895,7 @@ func insertIntoFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, parentEntr
 
 func replaceInFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, mv *ast.MappingValueNode, val Value) ([]byte, error) {
 	// Single-line scalar replacement inside a flow mapping: surgical splice.
-	if val.kind == valueScalar && !isBlockCollection(mv.Value) {
+	if val.kind == valueScalar && !isBlockCollection(mv.Value) && !isImplicitNull(mv.Value) {
 		valTk := mv.Value.GetToken()
 		if startOff, ok := li.tokenOffset(valTk); ok {
 			if endOff, err := flowItemEndOffset(li, mv.Value); err == nil {
@@ -786,10 +904,14 @@ func replaceInFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, mv *ast.Map
 			}
 		}
 	}
-	// Otherwise re-render only this flow mapping's own span.
+	// Otherwise re-render only this flow mapping's own span (refusing if it
+	// contains comments).
 	openOff, closeOff, ok := flowCollectionSpan(li, m)
 	if !ok {
 		return nil, ErrInvalidYAML
+	}
+	if hasCommentInFlowSpan(m.Start, m.End) {
+		return nil, refuse(ErrUnsupportedShape, nil, m.Start.Position.Line, m.Start.Position.Column, "flow mapping contains comments")
 	}
 	var parts []string
 	for _, entry := range m.Values {
@@ -806,6 +928,9 @@ func deleteFromFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, mv *ast.Ma
 	openOff, closeOff, ok := flowCollectionSpan(li, m)
 	if !ok {
 		return nil, ErrInvalidYAML
+	}
+	if hasCommentInFlowSpan(m.Start, m.End) {
+		return nil, refuse(ErrUnsupportedShape, nil, m.Start.Position.Line, m.Start.Position.Column, "flow mapping contains comments")
 	}
 	if len(m.Values) == 1 {
 		return splice(src, openOff, closeOff, "{}"), nil
@@ -825,6 +950,9 @@ func rerenderFlowSequence(src []byte, li *lineIndex, seq *ast.SequenceNode, remo
 	if !ok {
 		return nil, ErrInvalidYAML
 	}
+	if hasCommentInFlowSpan(seq.Start, seq.End) {
+		return nil, refuse(ErrUnsupportedShape, nil, seq.Start.Position.Line, seq.Start.Position.Column, "multi-line flow sequence contains comments")
+	}
 	var parts []string
 	for i, v := range seq.Values {
 		if i == removeIdx {
@@ -836,6 +964,20 @@ func rerenderFlowSequence(src []byte, li *lineIndex, seq *ast.SequenceNode, remo
 		parts = append(parts, *appendItem)
 	}
 	return splice(src, openOff, closeOff, "["+strings.Join(parts, ", ")+"]"), nil
+}
+
+// hasCommentInFlowSpan reports whether any YAML comment token appears strictly
+// between the opening and closing delimiters of a flow collection.
+func hasCommentInFlowSpan(startTok, endTok *token.Token) bool {
+	if startTok == nil || endTok == nil {
+		return false
+	}
+	for tk := startTok.Next; tk != nil && tk != endTok; tk = tk.Next {
+		if tk.Type == token.CommentType {
+			return true
+		}
+	}
+	return false
 }
 
 // Rendering helpers.

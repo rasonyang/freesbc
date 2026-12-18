@@ -254,10 +254,14 @@ func (li *lineIndex) nodeText(node ast.Node) string {
 		if len(n.Values) == 0 {
 			return ""
 		}
-		firstLine := n.Values[0].Key.GetToken().Position.Line
+		firstTk := n.Values[0].Key.GetToken()
+		firstLine := firstTk.Position.Line
 		lastLine, ok := li.nodeLastLine(n)
 		if !ok {
 			return ""
+		}
+		if li.hasNonSpacePrefixOnLine(firstLine, firstTk.Position.Column) {
+			return li.dedentedBlockText(firstLine, firstTk.Position.Column, lastLine)
 		}
 		return string(li.src[li.lineStart(firstLine):li.lineEnd(lastLine)])
 
@@ -272,13 +276,17 @@ func (li *lineIndex) nodeText(node ast.Node) string {
 		if len(n.Values) == 0 {
 			return ""
 		}
-		firstLine := n.Start.Position.Line
+		firstTk := n.Start
 		if len(n.Entries) > 0 && n.Entries[0].Start != nil && n.Entries[0].Start.Position != nil {
-			firstLine = n.Entries[0].Start.Position.Line
+			firstTk = n.Entries[0].Start
 		}
+		firstLine := firstTk.Position.Line
 		lastLine, ok := li.nodeLastLine(n)
 		if !ok {
 			return ""
+		}
+		if li.hasNonSpacePrefixOnLine(firstLine, firstTk.Position.Column) {
+			return li.dedentedBlockText(firstLine, firstTk.Position.Column, lastLine)
 		}
 		return string(li.src[li.lineStart(firstLine):li.lineEnd(lastLine)])
 
@@ -319,6 +327,36 @@ func (li *lineIndex) nodeText(node ast.Node) string {
 		return ""
 	}
 	return string(li.src[start:end])
+}
+
+// dedentedBlockText extracts a block node that starts on a line shared with an
+// outer sequence indicator (e.g. "  - name: a\n    addr: x"), starting at
+// (firstLine, firstCol) and stripping up to firstCol-1 leading spaces from
+// subsequent lines so the returned text is valid standalone YAML.
+func (li *lineIndex) dedentedBlockText(firstLine, firstCol, lastLine int) string {
+	startOff, ok := li.byteOffset(firstLine, firstCol)
+	if !ok {
+		return ""
+	}
+	var b strings.Builder
+	b.Write(li.src[startOff:li.lineEnd(firstLine)])
+	indent := firstCol - 1
+	eol := li.lineBreak()
+	for l := firstLine + 1; l <= lastLine; l++ {
+		b.WriteString(eol)
+		lineBytes := li.lineContent(l)
+		trim := 0
+		for trim < indent && trim < len(lineBytes) && lineBytes[trim] == ' ' {
+			trim++
+		}
+		b.Write(lineBytes[trim:])
+	}
+	return b.String()
+}
+
+func isImplicitNull(node ast.Node) bool {
+	nn, ok := node.(*ast.NullNode)
+	return ok && nn.GetToken() != nil && nn.GetToken().Type == token.ImplicitNullType
 }
 
 func docRoot(f *ast.File) ast.Node {
@@ -406,6 +444,14 @@ func resolvePath(root ast.Node, path Path) (pathResult, error) {
 			line, col := nodeLocation(curEntry, cur)
 			return pathResult{}, refuse(ErrPathThroughScalar, prefix, line, col, "cannot look up key in a sequence")
 		default:
+			if isImplicitNull(cur) {
+				return pathResult{
+					found:        false,
+					depth:        i,
+					deepestNode:  cur,
+					deepestEntry: curEntry,
+				}, nil
+			}
 			line, col := nodeLocation(curEntry, cur)
 			return pathResult{}, refuse(ErrPathThroughScalar, prefix, line, col, "")
 		}
@@ -442,6 +488,9 @@ func checkNodeNotAnchorAlias(node ast.Node, path Path) error {
 	case *ast.AliasNode:
 		line, col := tokenPos(n.Start)
 		return refuse(ErrAlias, path, line, col, "")
+	case *ast.TagNode:
+		line, col := tokenPos(n.Start)
+		return refuse(ErrTag, path, line, col, "")
 	}
 	return nil
 }
@@ -556,6 +605,9 @@ func checkKeyNotAnchorAlias(k ast.MapKeyNode, parentPath Path) error {
 	case *ast.AliasNode:
 		line, col := tokenPos(kn.Start)
 		return refuse(ErrAlias, parentPath, line, col, "")
+	case *ast.TagNode:
+		line, col := tokenPos(kn.Start)
+		return refuse(ErrTag, parentPath, line, col, "")
 	}
 	return nil
 }

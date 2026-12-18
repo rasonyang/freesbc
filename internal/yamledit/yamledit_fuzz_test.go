@@ -28,6 +28,16 @@ func buildFuzzCorpus() [][]byte {
 		[]byte("# non-ASCII — 中文\na: 'single'\nb: \"double\"\nc: [x, y] # tail\n"),
 		[]byte("a: 1\nb: {x: 1, y: 2}\n"),
 		[]byte("only: 1"),
+		[]byte("a:\n  {}\n"),
+		[]byte("carriers:\n  - name: a\n    addr: x\n"),
+		[]byte("list:\n  - [a, b]\n  - c\n"),
+		[]byte("nested:\n  - - a\n    - b\n"),
+		[]byte("foo: !!str bar\nother: 1\n"),
+		[]byte("foo: !!map\n  a: 1\nother: 2\n"),
+		[]byte("a: 1\n...\n"),
+		[]byte("edge:\n  listen:\ncarrier_sources:\n"),
+		[]byte("switch: [\n  \"10.0.0.1:5060\", # primary\n  \"10.0.0.2:5060\"\n]\n"),
+		[]byte("a: 1\n  \t# note\nb: 2\n"),
 	)
 	return docs
 }
@@ -39,6 +49,8 @@ var fuzzPaths = []Path{
 	KeyPath("edge", "switch"),
 	KeyPath("edge", "switch_carrier_port"),
 	KeyPath("edge", "carrier_sources"),
+	KeyPath("edge", "listen"),
+	KeyPath("edge", "listen", "udp"),
 	KeyPath("edge", "carriers", "mobile"),
 	KeyPath("edge", "carriers", "fixed"),
 	KeyPath("edge", "carriers", "carrier-a"),
@@ -49,12 +61,26 @@ var fuzzPaths = []Path{
 	KeyPath("shield", "ban"),
 	KeyPath("shield", "rate_limit"),
 	KeyPath("a"),
+	KeyPath("a", "b"),
 	KeyPath("b"),
 	KeyPath("b", "x"),
 	KeyPath("b", "z"),
 	KeyPath("c"),
 	KeyPath("only"),
 	KeyPath("fresh"),
+	KeyPath("foo"),
+	KeyPath("other"),
+	KeyPath("carrier_sources"),
+	KeyPath("switch"),
+	Path{Key("carriers"), Index(0)},
+	Path{Key("carriers"), Index(0), Key("name")},
+	Path{Key("carriers"), Index(0), Key("addr")},
+	Path{Key("list"), Index(0)},
+	Path{Key("list"), Index(1)},
+	Path{Key("list"), Index(5)},
+	Path{Key("nested"), Index(0)},
+	Path{Key("nested"), Index(0), Index(0)},
+	Path{Key("nested"), Index(0), Index(1)},
 }
 
 func FuzzApply(f *testing.F) {
@@ -70,6 +96,18 @@ func FuzzApply(f *testing.F) {
 	f.Add(uint8(6), []byte{0, 15, 0, 0, 16, 0}, "it's ok", "line1\nline2")
 	f.Add(uint8(7), []byte{0, 18, 0, 1, 17, 0}, "hello", "world")
 	f.Add(uint8(8), []byte{1, 20, 0}, "x", "y")
+	// Seeds for review edge cases (empty {} on own line, mapping in list,
+	// nested list, tags, ..., implicit null parent/list, commented flow list).
+	f.Add(uint8(9), []byte{0, 18, 0}, "c", "d")
+	f.Add(uint8(10), []byte{1, 30, 0, 1, 31, 0}, "b", "y")
+	f.Add(uint8(11), []byte{0, 32, 0, 0, 33, 0}, "x", "y")
+	f.Add(uint8(12), []byte{1, 36, 0, 1, 37, 0}, "x", "y")
+	f.Add(uint8(13), []byte{0, 25, 0, 0, 26, 0}, "x", "y")
+	f.Add(uint8(14), []byte{0, 25, 0, 0, 26, 0}, "x", "y")
+	f.Add(uint8(15), []byte{0, 19, 0, 0, 17, 0}, "x", "y")
+	f.Add(uint8(16), []byte{0, 7, 2, 3, 27, 0}, "198.51.100.0/24", "x")
+	f.Add(uint8(17), []byte{4, 28, 0, 3, 28, 0}, "10.0.0.2:5060", "10.0.0.3:5060")
+	f.Add(uint8(18), []byte{0, 19, 0}, "x", "y")
 
 	f.Fuzz(func(t *testing.T, docIdx uint8, opStream []byte, s1, s2 string) {
 		if len(corpus) == 0 || len(opStream) < 3 {
@@ -221,8 +259,9 @@ func FuzzApply(f *testing.F) {
 					t.Fatalf("invariant 3: no semantic change but bytes differed\nop=%+v\nin:\n%q\nout:\n%q", op, cur, out)
 				}
 			}
-			// Re-applying Set or Delete must be a no-op.
-			if op.kind == opSet || op.kind == opDelete {
+			// Re-applying Set or key-Delete must be a no-op (index-Delete shifts
+			// subsequent elements, so it is not idempotent).
+			if op.kind == opSet || (op.kind == opDelete && !op.path[len(op.path)-1].IsIndex) {
 				again, aerr := Apply(out, op)
 				if aerr != nil {
 					t.Fatalf("invariant 3: re-apply failed: %v", aerr)
@@ -432,6 +471,14 @@ func normalizeTree(v any) any {
 func treeGet(m map[string]any, path Path) (any, bool) {
 	var cur any = m
 	for _, seg := range path {
+		if seg.IsIndex {
+			sl, ok := cur.([]any)
+			if !ok || seg.Index < 0 || seg.Index >= len(sl) {
+				return nil, false
+			}
+			cur = sl[seg.Index]
+			continue
+		}
 		cm, ok := cur.(map[string]any)
 		if !ok {
 			return nil, false
@@ -446,100 +493,196 @@ func treeGet(m map[string]any, path Path) (any, bool) {
 }
 
 func treeSet(m map[string]any, path Path, val any) (map[string]any, bool) {
-	cur := m
+	var cur any = m
 	for i := 0; i < len(path)-1; i++ {
-		k := path[i].Key
-		next, exists := cur[k]
-		if !exists {
-			nm := map[string]any{}
-			cur[k] = nm
-			cur = nm
+		seg := path[i]
+		if seg.IsIndex {
+			sl, ok := cur.([]any)
+			if !ok || seg.Index < 0 || seg.Index >= len(sl) {
+				return nil, false
+			}
+			cur = sl[seg.Index]
 			continue
 		}
-		nm, ok := next.(map[string]any)
+		cm, ok := cur.(map[string]any)
 		if !ok {
 			return nil, false
 		}
-		cur = nm
+		next, exists := cm[seg.Key]
+		if !exists || next == nil {
+			nm := map[string]any{}
+			cm[seg.Key] = nm
+			cur = nm
+			continue
+		}
+		cur = next
 	}
-	cur[path[len(path)-1].Key] = val
+	last := path[len(path)-1]
+	if last.IsIndex {
+		sl, ok := cur.([]any)
+		if !ok || last.Index < 0 || last.Index >= len(sl) {
+			return nil, false
+		}
+		sl[last.Index] = val
+		return m, true
+	}
+	cm, ok := cur.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	cm[last.Key] = val
 	return m, true
 }
 
 func treeDelete(m map[string]any, path Path) map[string]any {
-	cur := m
+	var cur any = m
 	for i := 0; i < len(path)-1; i++ {
-		next, exists := cur[path[i].Key]
-		if !exists {
-			return m
+		seg := path[i]
+		if seg.IsIndex {
+			sl, ok := cur.([]any)
+			if !ok || seg.Index < 0 || seg.Index >= len(sl) {
+				return m
+			}
+			cur = sl[seg.Index]
+			continue
 		}
-		nm, ok := next.(map[string]any)
+		cm, ok := cur.(map[string]any)
 		if !ok {
 			return m
 		}
-		cur = nm
+		next, exists := cm[seg.Key]
+		if !exists {
+			return m
+		}
+		cur = next
 	}
-	delete(cur, path[len(path)-1].Key)
+	last := path[len(path)-1]
+	if last.IsIndex {
+		sl, ok := cur.([]any)
+		if !ok || last.Index < 0 || last.Index >= len(sl) {
+			return m
+		}
+		newSl := append(sl[:last.Index], sl[last.Index+1:]...)
+		if len(path) >= 2 {
+			treeSet(m, path[:len(path)-1], newSl)
+		}
+		return m
+	}
+	if cm, ok := cur.(map[string]any); ok {
+		delete(cm, last.Key)
+	}
 	return m
 }
 
 func treeListAppend(m map[string]any, path Path, item any) (map[string]any, bool) {
-	cur := m
+	var cur any = m
 	for i := 0; i < len(path)-1; i++ {
-		k := path[i].Key
-		next, exists := cur[k]
-		if !exists {
-			nm := map[string]any{}
-			cur[k] = nm
-			cur = nm
+		seg := path[i]
+		if seg.IsIndex {
+			sl, ok := cur.([]any)
+			if !ok || seg.Index < 0 || seg.Index >= len(sl) {
+				return nil, false
+			}
+			cur = sl[seg.Index]
 			continue
 		}
-		nm, ok := next.(map[string]any)
+		cm, ok := cur.(map[string]any)
 		if !ok {
 			return nil, false
 		}
-		cur = nm
+		next, exists := cm[seg.Key]
+		if !exists || next == nil {
+			nm := map[string]any{}
+			cm[seg.Key] = nm
+			cur = nm
+			continue
+		}
+		cur = next
 	}
-	last := path[len(path)-1].Key
-	existing, exists := cur[last]
-	if !exists {
-		cur[last] = []any{item}
+	last := path[len(path)-1]
+	if last.IsIndex {
+		sl, ok := cur.([]any)
+		if !ok || last.Index < 0 || last.Index >= len(sl) {
+			return nil, false
+		}
+		inner, ok := sl[last.Index].([]any)
+		if !ok {
+			return nil, false
+		}
+		sl[last.Index] = append(inner, item)
+		return m, true
+	}
+	cm, ok := cur.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	existing, exists := cm[last.Key]
+	if !exists || existing == nil {
+		cm[last.Key] = []any{item}
 		return m, true
 	}
 	sl, ok := existing.([]any)
 	if !ok {
 		return nil, false
 	}
-	cur[last] = append(sl, item)
+	cm[last.Key] = append(sl, item)
 	return m, true
 }
 
 func treeListRemove(m map[string]any, path Path, item any) (map[string]any, bool) {
-	cur := m
+	var cur any = m
 	for i := 0; i < len(path)-1; i++ {
-		next, exists := cur[path[i].Key]
-		if !exists {
-			return m, true
+		seg := path[i]
+		if seg.IsIndex {
+			sl, ok := cur.([]any)
+			if !ok || seg.Index < 0 || seg.Index >= len(sl) {
+				return m, true
+			}
+			cur = sl[seg.Index]
+			continue
 		}
-		nm, ok := next.(map[string]any)
+		cm, ok := cur.(map[string]any)
 		if !ok {
 			return nil, false
 		}
-		cur = nm
+		next, exists := cm[seg.Key]
+		if !exists {
+			return m, true
+		}
+		cur = next
 	}
-	last := path[len(path)-1].Key
-	existing, exists := cur[last]
-	if !exists {
-		return m, true
-	}
-	sl, ok := existing.([]any)
-	if !ok {
-		return nil, false
+	last := path[len(path)-1]
+	var sl []any
+	if last.IsIndex {
+		outer, ok := cur.([]any)
+		if !ok || last.Index < 0 || last.Index >= len(outer) {
+			return m, true
+		}
+		inner, ok := outer[last.Index].([]any)
+		if !ok {
+			return nil, false
+		}
+		sl = inner
+	} else {
+		cm, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		existing, exists := cm[last.Key]
+		if !exists || existing == nil {
+			return m, true
+		}
+		var okSl bool
+		sl, okSl = existing.([]any)
+		if !okSl {
+			return nil, false
+		}
 	}
 	normItem := normalizeTree(item)
 	for i, e := range sl {
 		if reflect.DeepEqual(normalizeTree(e), normItem) {
-			cur[last] = append(sl[:i], sl[i+1:]...)
+			newSl := append(sl[:i], sl[i+1:]...)
+			treeSet(m, path, newSl)
 			return m, true
 		}
 	}

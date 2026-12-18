@@ -428,6 +428,103 @@ func TestApplyAllOrNothing(t *testing.T) {
 	}
 }
 
+func TestEmptyFlowMapOnSeparateLineAndImplicitNullParents(t *testing.T) {
+	t.Run("empty_flow_map_on_own_line", func(t *testing.T) {
+		src := []byte("a:\n  {}\n")
+		out, err := Apply(src, Set(KeyPath("a", "b"), StringValue("c")))
+		if err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		if string(out) != "a:\n  b: c\n" {
+			t.Fatalf("got %q, want %q", string(out), "a:\n  b: c\n")
+		}
+		dec := decodeAny(t, out).(map[string]any)
+		if !reflect.DeepEqual(dec, map[string]any{"a": map[string]any{"b": "c"}}) {
+			t.Fatalf("decoded = %#v", dec)
+		}
+	})
+
+	t.Run("empty_flow_map_on_own_line_with_parent_comment", func(t *testing.T) {
+		src := []byte("a: # keep parent comment\n  {}\nother: 1\n")
+		out, err := Apply(src, Set(KeyPath("a", "b"), StringValue("c")))
+		if err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		want := "a: # keep parent comment\n  b: c\nother: 1\n"
+		if string(out) != want {
+			t.Fatalf("got %q, want %q", string(out), want)
+		}
+	})
+
+	t.Run("implicit_null_parent_mapping", func(t *testing.T) {
+		src := []byte("edge:\n  listen: # public ports\n  srtp: optional\n")
+		out, err := Apply(src, Set(KeyPath("edge", "listen", "udp"), IntValue(5060)))
+		if err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		want := "edge:\n  listen: # public ports\n    udp: 5060\n  srtp: optional\n"
+		if string(out) != want {
+			t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+		}
+	})
+
+	t.Run("implicit_null_parent_at_eof", func(t *testing.T) {
+		src := []byte("edge:\n  listen:\n")
+		out, err := Apply(src, Set(KeyPath("edge", "listen", "udp"), IntValue(5060)))
+		if err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		want := "edge:\n  listen:\n    udp: 5060\n"
+		if string(out) != want {
+			t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+		}
+	})
+
+	t.Run("implicit_null_list_append_and_remove", func(t *testing.T) {
+		src := []byte("carrier_sources:\n")
+		// ListRemove on implicit null is a no-op.
+		noop, err := Apply(src, ListRemove(KeyPath("carrier_sources"), String("198.51.100.0/24")))
+		if err != nil || !bytes.Equal(noop, src) {
+			t.Fatalf("ListRemove on implicit null: out=%q err=%v", noop, err)
+		}
+		// ListAppend turns implicit null into a flow list.
+		out, err := Apply(src, ListAppend(KeyPath("carrier_sources"), String("198.51.100.0/24")))
+		if err != nil {
+			t.Fatalf("ListAppend on implicit null: %v", err)
+		}
+		want := "carrier_sources: [198.51.100.0/24]\n"
+		if string(out) != want {
+			t.Fatalf("got %q, want %q", string(out), want)
+		}
+	})
+
+	t.Run("get_and_noop_on_mapping_inside_block_sequence", func(t *testing.T) {
+		src := []byte("carriers:\n  - name: a\n    addr: x\n")
+		got, err := Get(src, Path{Key("carriers"), Index(0)})
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		wantText := "name: a\naddr: x"
+		if got != wantText {
+			t.Fatalf("Get = %q, want %q", got, wantText)
+		}
+		// Setting the exact same mapping value is a no-op (invariant 3).
+		out, err := Apply(src, Set(
+			Path{Key("carriers"), Index(0)},
+			MappingValue(
+				Field{Key: "name", Value: String("a")},
+				Field{Key: "addr", Value: String("x")},
+			),
+		))
+		if err != nil {
+			t.Fatalf("Apply no-op: %v", err)
+		}
+		if !bytes.Equal(out, src) {
+			t.Fatalf("expected no-op, got %q", out)
+		}
+	})
+}
+
 func TestApplyScalarTableRoundTrip(t *testing.T) {
 	// End-to-end table test from issue #414 "Done when": write each string as
 	// a scalar, as a list item, and as a mapping field via Apply, and decode
