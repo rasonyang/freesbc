@@ -363,7 +363,12 @@ func docRoot(f *ast.File) ast.Node {
 	if f == nil || len(f.Docs) == 0 {
 		return nil
 	}
-	return f.Docs[0].Body
+	body := f.Docs[0].Body
+	switch body.(type) {
+	case nil, *ast.CommentGroupNode, *ast.CommentNode:
+		return nil
+	}
+	return body
 }
 
 type pathResult struct {
@@ -425,9 +430,6 @@ func resolvePath(root ast.Node, path Path) (pathResult, error) {
 		// Mapping key lookup.
 		switch n := cur.(type) {
 		case *ast.MappingNode:
-			if n.IsFlowStyle {
-				inFlow = true
-			}
 			if err := checkMappingMergeKey(n, prefix); err != nil {
 				return pathResult{}, err
 			}
@@ -443,6 +445,9 @@ func resolvePath(root ast.Node, path Path) (pathResult, error) {
 					deepestNode:  cur,
 					deepestEntry: curEntry,
 				}, nil
+			}
+			if n.IsFlowStyle {
+				inFlow = true
 			}
 			if err := checkNodeNotAnchorAlias(mv.Value, path[:i+1]); err != nil {
 				return pathResult{}, err

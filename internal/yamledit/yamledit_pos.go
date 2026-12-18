@@ -20,6 +20,9 @@ import (
 // Every 1-based (Line, Column) in the LF view matches the original src
 // identically through lineIndex.
 func parseSource(src []byte) (file *ast.File, li *lineIndex, err error) {
+	if bytes.HasPrefix(src, []byte{0xEF, 0xBB, 0xBF}) {
+		return nil, nil, refuse(ErrUnsupportedShape, nil, 1, 1, "UTF-8 BOM is not supported")
+	}
 	if line, col, found := findLoneCR(src); found {
 		return nil, nil, refuse(ErrUnsupportedShape, nil, line, col, "lone carriage return is not supported")
 	}

@@ -370,3 +370,38 @@ func TestRefusalReviewRound2(t *testing.T) {
 		}
 	})
 }
+
+func TestRefusalReviewRound3(t *testing.T) {
+	t.Run("single_item_multiline_flow_list_with_comment_refused", func(t *testing.T) {
+		_, err := Apply([]byte("a: [\n  x, # keep me\n]\nb: 1\n"), ListRemove(KeyPath("a"), String("x")))
+		assertRefusal(t, err, ErrUnsupportedShape)
+
+		_, err = Apply([]byte("a: [\n  # keep me\n  x\n]\n"), Delete(Path{Key("a"), Index(0)}))
+		assertRefusal(t, err, ErrUnsupportedShape)
+
+		// A comment outside the brackets on the same line is preserved as usual.
+		out, err := Apply([]byte("a: [x] # outside\n"), ListRemove(KeyPath("a"), String("x")))
+		if err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		if string(out) != "a: [] # outside\n" {
+			t.Fatalf("got %q, want %q", string(out), "a: [] # outside\n")
+		}
+	})
+
+	t.Run("utf8_bom_refused", func(t *testing.T) {
+		src := []byte("\ufeffa: 1\n")
+
+		_, err := Apply(src, Set(KeyPath("a"), IntValue(2)))
+		assertRefusal(t, err, ErrUnsupportedShape)
+
+		_, err = Locate(src, KeyPath("a"))
+		assertRefusal(t, err, ErrUnsupportedShape)
+
+		_, err = LocateLabel(src, "a")
+		assertRefusal(t, err, ErrUnsupportedShape)
+
+		_, err = Get(src, KeyPath("a"))
+		assertRefusal(t, err, ErrUnsupportedShape)
+	})
+}

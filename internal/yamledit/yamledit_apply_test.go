@@ -571,6 +571,64 @@ func TestEmptyFlowMapOnSeparateLineAndImplicitNullParents(t *testing.T) {
 			t.Fatalf("got %q, want %q", string(out2), "x: {\"a b\": 1, c: [3]}\n")
 		}
 	})
+
+	t.Run("comment_only_documents", func(t *testing.T) {
+		header := []byte("# header\n")
+
+		if _, err := Locate(header, KeyPath("a")); err != ErrNotFound {
+			t.Fatalf("Locate on comment-only: got %v, want ErrNotFound", err)
+		}
+		if _, err := Get(header, KeyPath("a")); err != ErrNotFound {
+			t.Fatalf("Get on comment-only: got %v, want ErrNotFound", err)
+		}
+		if loc, err := LocateLabel(header, "a"); err != nil || loc.Found || loc.Ancestor {
+			t.Fatalf("LocateLabel on comment-only: got %+v, %v", loc, err)
+		}
+
+		// Delete of absent key on comment-only document is a no-op.
+		delOut, err := Apply(header, Delete(KeyPath("x")))
+		if err != nil || !bytes.Equal(delOut, header) {
+			t.Fatalf("Delete on comment-only: out=%q err=%v", delOut, err)
+		}
+
+		// Set and ListAppend on comment-only documents append after one blank line.
+		setOut, err := Apply(header, Set(KeyPath("a"), IntValue(1)))
+		if err != nil || string(setOut) != "# header\n\na: 1\n" {
+			t.Fatalf("Set on comment-only: out=%q err=%v", setOut, err)
+		}
+		appOut, err := Apply(header, ListAppend(KeyPath("l"), String("v")))
+		if err != nil || string(appOut) != "# header\n\nl: [v]\n" {
+			t.Fatalf("ListAppend on comment-only: out=%q err=%v", appOut, err)
+		}
+
+		// Comment-only with trailing blank line and with --- document header.
+		blankOut, err := Apply([]byte("# c\n\n"), Set(KeyPath("a"), IntValue(1)))
+		if err != nil || string(blankOut) != "# c\n\na: 1\n" {
+			t.Fatalf("Set on # c\\n\\n: out=%q err=%v", blankOut, err)
+		}
+		docHdrOut, err := Apply([]byte("---\n# only\n"), Set(KeyPath("a"), IntValue(1)))
+		if err != nil || string(docHdrOut) != "---\n# only\n\na: 1\n" {
+			t.Fatalf("Set on ---\\n# only\\n: out=%q err=%v", docHdrOut, err)
+		}
+	})
+
+	t.Run("nested_empty_flow_map", func(t *testing.T) {
+		out1, err := Apply([]byte("a: {b: {}}\n"), Set(KeyPath("a", "b", "c"), IntValue(1)))
+		if err != nil {
+			t.Fatalf("Apply a.b.c: %v", err)
+		}
+		if string(out1) != "a: {b: {c: 1}}\n" {
+			t.Fatalf("got %q, want %q", string(out1), "a: {b: {c: 1}}\n")
+		}
+
+		out2, err := Apply([]byte("s:\n  - {a: {}}\n"), Set(Path{Key("s"), Index(0), Key("a"), Key("b")}, IntValue(1)))
+		if err != nil {
+			t.Fatalf("Apply s[0].a.b: %v", err)
+		}
+		if string(out2) != "s:\n  - {a: {b: 1}}\n" {
+			t.Fatalf("got %q, want %q", string(out2), "s:\n  - {a: {b: 1}}\n")
+		}
+	})
 }
 
 func TestApplyScalarTableRoundTrip(t *testing.T) {

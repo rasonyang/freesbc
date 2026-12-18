@@ -190,7 +190,7 @@ func applySet(src []byte, li *lineIndex, root ast.Node, docEnd *token.Token, pat
 	// New top-level section goes at the end of the file after one blank line.
 	if res.depth == 0 {
 		if parentMap.IsFlowStyle {
-			return insertIntoFlowMap(src, li, parentMap, res.deepestEntry, keys, val, step)
+			return insertIntoFlowMap(src, li, parentMap, res.deepestEntry, keys, val, step, res.inFlow)
 		}
 		if docEnd != nil {
 			line, col := tokenPos(docEnd)
@@ -201,7 +201,7 @@ func applySet(src []byte, li *lineIndex, root ast.Node, docEnd *token.Token, pat
 	}
 
 	if parentMap.IsFlowStyle {
-		return insertIntoFlowMap(src, li, parentMap, res.deepestEntry, keys, val, step)
+		return insertIntoFlowMap(src, li, parentMap, res.deepestEntry, keys, val, step, res.inFlow)
 	}
 
 	// Block mapping with at least one existing entry: insert after the last
@@ -561,6 +561,9 @@ func applyListAppend(src []byte, li *lineIndex, root ast.Node, docEnd *token.Tok
 		itemText := formatScalar(item, prefStyle, flowCtx)
 
 		if len(seq.Values) == 0 {
+			if hasCommentInFlowSpan(seq.Start, seq.End) {
+				return nil, refuse(ErrUnsupportedShape, path, seq.Start.Position.Line, seq.Start.Position.Column, "multi-line flow sequence contains comments")
+			}
 			return splice(src, openOff+1, closeBracketOff, itemText), nil
 		}
 
@@ -665,6 +668,9 @@ func removeSequenceItemAt(src []byte, li *lineIndex, seq *ast.SequenceNode, pare
 		}
 		// Removing the last item leaves [].
 		if len(seq.Values) == 1 {
+			if hasCommentInFlowSpan(seq.Start, seq.End) {
+				return nil, refuse(ErrUnsupportedShape, nil, seq.Start.Position.Line, seq.Start.Position.Column, "multi-line flow sequence contains comments")
+			}
 			return splice(src, openOff, closeOff, "[]"), nil
 		}
 		// Multi-line flow list: re-render only this node's span.
@@ -814,19 +820,24 @@ func replaceBlockWithEmpty(src []byte, li *lineIndex, parentEntry *ast.MappingVa
 
 // Flow mapping helpers.
 
-func insertIntoFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, parentEntry *ast.MappingValueNode, keys []string, val Value, step int) ([]byte, error) {
+func insertIntoFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, parentEntry *ast.MappingValueNode, keys []string, val Value, step int, inFlow bool) ([]byte, error) {
 	openOff, closeOff, ok := flowCollectionSpan(li, m)
 	if !ok {
 		return nil, ErrInvalidYAML
 	}
 	eol := li.lineBreak()
 
-	// Empty flow mapping {}: convert to block mapping when under a key or at root.
+	// Empty flow mapping {}: convert to block mapping when under a block key or
+	// at root, or populate in flow style when nested inside an outer flow
+	// collection (e.g. `a: {b: {}}`).
 	if len(m.Values) == 0 {
 		startLine := m.Start.Position.Line
 		endLine := m.End.Position.Line
 		if hasCommentInFlowSpan(m.Start, m.End) {
 			return nil, refuse(ErrUnsupportedShape, nil, startLine, m.Start.Position.Column, "flow mapping contains comments")
+		}
+		if inFlow {
+			return splice(src, openOff, closeOff, "{"+formatFlowNested(keys, val)+"}"), nil
 		}
 		if parentEntry == nil {
 			if li.hasNonSpacePrefixOnLine(startLine, m.Start.Position.Column) {
