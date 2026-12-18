@@ -324,3 +324,49 @@ func TestRefusalReviewCases(t *testing.T) {
 		assertRefusal(t, err, ErrUnsupportedShape)
 	})
 }
+
+func TestRefusalReviewRound2(t *testing.T) {
+	// Rows a through j from PR #447 review of 0520193: every one must return a
+	// typed *RefusalError rather than a corrupted document.
+	cases := []struct {
+		name string
+		src  string
+		op   Op
+	}{
+		{"a_tab_before_scalar", "a:\t1\nb: 2\n", Set(KeyPath("a"), IntValue(5))},
+		{"b_tab_in_flow_map", "b: {x:\t1, y: 2}\n", Set(KeyPath("b", "y"), IntValue(7))},
+		{"c_tab_in_flow_list_remove", "b: [a,\tb]\n", ListRemove(KeyPath("b"), String("b"))},
+		{"d_lone_cr_in_string", "a: \"x\ry\"\nb: 2\nc: 3\n", Set(KeyPath("b"), IntValue(9))},
+		{"e_lone_cr_line_breaks", "a: 1\rb: 2\r", Set(KeyPath("a"), IntValue(5))},
+		{"f_implicit_null_in_flow_map", "x: {a: , c: 1}\n", Set(KeyPath("x", "a", "b"), IntValue(1))},
+		{"g_implicit_null_in_flow_seq_map", "s: [{a: }]\n", Set(Path{Key("s"), Index(0), Key("a"), Key("b")}, IntValue(1))},
+		{"h_implicit_map_in_flow_list_append", "s: [a, x: 1]\n", ListAppend(KeyPath("s"), String("b"))},
+		{"i_implicit_map_in_flow_list_delete", "s: [x: 1, b]\n", Delete(Path{Key("s"), Index(1)})},
+		{"i_implicit_map_in_flow_list_remove", "s: [x: 1, b]\n", ListRemove(KeyPath("s"), String("b"))},
+		{"j_invalid_utf8_scalar", "x: \"a\"\n", Set(KeyPath("x"), StringValue("a\xffb"))},
+		{"j_invalid_utf8_list_append", "x: [a]\n", ListAppend(KeyPath("x"), String("a\xffb"))},
+		{"j_invalid_utf8_key", "x: 1\n", Set(KeyPath("bad\xffkey"), IntValue(1))},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := Apply([]byte(tc.src), tc.op)
+			assertRefusal(t, err, ErrUnsupportedShape)
+			if out != nil {
+				t.Fatalf("expected nil output on refusal, got %q", out)
+			}
+		})
+	}
+
+	// Tab AFTER target token (before trailing comment) must still succeed.
+	t.Run("tab_before_trailing_comment_ok", func(t *testing.T) {
+		src := []byte("a: 1 \t# c\n")
+		out, err := Apply(src, Set(KeyPath("a"), IntValue(5)))
+		if err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		if string(out) != "a: 5 \t# c\n" {
+			t.Fatalf("got %q, want %q", string(out), "a: 5 \t# c\n")
+		}
+	})
+}

@@ -84,6 +84,9 @@ func applyOne(src []byte, op Op) ([]byte, error) {
 	if len(op.path) == 0 {
 		return nil, ErrEmptyPath
 	}
+	if err := validateOpUTF8(op); err != nil {
+		return nil, err
+	}
 	f, li, err := parseSource(src)
 	if err != nil {
 		return nil, err
@@ -110,13 +113,8 @@ func applyOne(src []byte, op Op) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// If the source had a tab in the leading whitespace of a comment-only line,
-	// verify the edited output still parses (creating an indented block above
-	// such a line causes goccy/go-yaml to reject the tab as invalid indentation).
-	if line, col, hasTab := li.findTabInCommentIndent(); hasTab && !bytes.Equal(out, src) {
-		if _, _, perr := parseSource(out); perr != nil {
-			return nil, refuse(ErrTabIndentation, op.path, line, col, "tab before comment is rejected after indent change")
-		}
+	if err := verifyPostCondition(src, out, li, op); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -166,9 +164,9 @@ func applySet(src []byte, li *lineIndex, root ast.Node, docEnd *token.Token, pat
 	// Implicit null parent (e.g. `edge:\n  listen:\n` with Set(edge.listen.udp, 5060)):
 	// keep the parent key line and insert the new children beneath it.
 	if isImplicitNull(res.deepestNode) {
-		if res.deepestEntry == nil {
+		if res.deepestEntry == nil || res.inFlow {
 			line, col := nodeLocation(res.deepestEntry, res.deepestNode)
-			return nil, refuse(ErrUnsupportedShape, path[:res.depth], line, col, "cannot create mapping under empty sequence item")
+			return nil, refuse(ErrUnsupportedShape, path[:res.depth], line, col, "cannot create mapping under implicit null in this context")
 		}
 		keyPos := res.deepestEntry.Key.GetToken().Position
 		childIndent := (keyPos.Column - 1) + step
@@ -226,6 +224,11 @@ func replaceExisting(src []byte, li *lineIndex, res pathResult, path Path, val V
 	if err := checkSubtreeNoAnchorAliasMerge(res.node, path); err != nil {
 		return nil, err
 	}
+	if tk := res.node.GetToken(); tk != nil && tk.Position != nil && !isImplicitNull(res.node) {
+		if li.hasTabBeforeCol(tk.Position.Line, tk.Position.Column) {
+			return nil, refuse(ErrUnsupportedShape, path, tk.Position.Line, tk.Position.Column, "tab before token on line is not supported")
+		}
+	}
 	// Invariant 3: if decoded value is already equal, return input unchanged.
 	if decodedNodeEquals(li.nodeText(res.node), val) {
 		return src, nil
@@ -237,7 +240,7 @@ func replaceExisting(src []byte, li *lineIndex, res pathResult, path Path, val V
 		if !ok {
 			return nil, ErrInvalidYAML
 		}
-		return replaceSequenceItem(src, li, seq, path, path[len(path)-1].Index, val)
+		return replaceSequenceItem(src, li, seq, path, path[len(path)-1].Index, val, res.inFlow)
 	}
 
 	mv := res.entry
@@ -551,7 +554,11 @@ func applyListAppend(src []byte, li *lineIndex, root ast.Node, docEnd *token.Tok
 			return nil, ErrInvalidYAML
 		}
 		closeBracketOff := closeOff - 1
-		itemText := formatScalar(item, prefStyle, ctxFlowSeq)
+		flowCtx := ctxFlowSeq
+		if res.inFlow {
+			flowCtx = ctxFlowMap
+		}
+		itemText := formatScalar(item, prefStyle, flowCtx)
 
 		if len(seq.Values) == 0 {
 			return splice(src, openOff+1, closeBracketOff, itemText), nil
@@ -622,6 +629,9 @@ func applyListRemove(src []byte, li *lineIndex, root ast.Node, path Path, item S
 
 	idx := -1
 	for i, v := range seq.Values {
+		if tk := v.GetToken(); tk != nil && tk.Position != nil && li.hasTabBeforeCol(tk.Position.Line, tk.Position.Column) {
+			return nil, refuse(ErrUnsupportedShape, path, tk.Position.Line, tk.Position.Column, "tab before token on line is not supported")
+		}
 		var decoded any
 		raw := li.nodeText(v)
 		if raw != "" {
@@ -722,7 +732,7 @@ func removeSequenceItemAt(src []byte, li *lineIndex, seq *ast.SequenceNode, pare
 	return deleteLineSpan(src, li, itemStart, itemEnd), nil
 }
 
-func replaceSequenceItem(src []byte, li *lineIndex, seq *ast.SequenceNode, path Path, idx int, val Value) ([]byte, error) {
+func replaceSequenceItem(src []byte, li *lineIndex, seq *ast.SequenceNode, path Path, idx int, val Value, inFlow bool) ([]byte, error) {
 	if idx < 0 || idx >= len(seq.Values) {
 		return nil, ErrNotFound
 	}
@@ -747,7 +757,11 @@ func replaceSequenceItem(src []byte, li *lineIndex, seq *ast.SequenceNode, path 
 		if err != nil {
 			return nil, err
 		}
-		formatted := formatScalar(val.scalar, tokenQuoteStyle(target.GetToken()), ctxFlowSeq)
+		flowCtx := ctxFlowSeq
+		if inFlow {
+			flowCtx = ctxFlowMap
+		}
+		formatted := formatScalar(val.scalar, tokenQuoteStyle(target.GetToken()), flowCtx)
 		return splice(src, startOff, endOff, formatted), nil
 	}
 	valTk := target.GetToken()
@@ -887,7 +901,7 @@ func insertIntoFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, parentEntr
 	}
 	var parts []string
 	for _, mv := range m.Values {
-		parts = append(parts, formatMappingKey(keyString(mv.Key))+": "+li.nodeText(mv.Value))
+		parts = append(parts, li.nodeText(mv.Key)+": "+li.nodeText(mv.Value))
 	}
 	parts = append(parts, formatFlowNested(keys, val))
 	return splice(src, openOff, closeOff, "{"+strings.Join(parts, ", ")+"}"), nil
@@ -916,9 +930,9 @@ func replaceInFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, mv *ast.Map
 	var parts []string
 	for _, entry := range m.Values {
 		if entry == mv {
-			parts = append(parts, formatMappingKey(keyString(entry.Key))+": "+formatFlowValue(val))
+			parts = append(parts, li.nodeText(entry.Key)+": "+formatFlowValue(val))
 		} else {
-			parts = append(parts, formatMappingKey(keyString(entry.Key))+": "+li.nodeText(entry.Value))
+			parts = append(parts, li.nodeText(entry.Key)+": "+li.nodeText(entry.Value))
 		}
 	}
 	return splice(src, openOff, closeOff, "{"+strings.Join(parts, ", ")+"}"), nil
@@ -940,7 +954,7 @@ func deleteFromFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, mv *ast.Ma
 		if entry == mv {
 			continue
 		}
-		parts = append(parts, formatMappingKey(keyString(entry.Key))+": "+li.nodeText(entry.Value))
+		parts = append(parts, li.nodeText(entry.Key)+": "+li.nodeText(entry.Value))
 	}
 	return splice(src, openOff, closeOff, "{"+strings.Join(parts, ", ")+"}"), nil
 }

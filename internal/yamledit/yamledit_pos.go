@@ -20,6 +20,9 @@ import (
 // Every 1-based (Line, Column) in the LF view matches the original src
 // identically through lineIndex.
 func parseSource(src []byte) (file *ast.File, li *lineIndex, err error) {
+	if line, col, found := findLoneCR(src); found {
+		return nil, nil, refuse(ErrUnsupportedShape, nil, line, col, "lone carriage return is not supported")
+	}
 	li = newLineIndex(src)
 	norm := src
 	if bytes.Index(src, []byte("\r\n")) >= 0 {
@@ -303,6 +306,55 @@ func (li *lineIndex) findTabInCommentIndent() (line, col int, found bool) {
 		}
 	}
 	return 0, 0, false
+}
+
+// findLoneCR reports the 1-based (line, col) of the first CR byte that is not
+// immediately followed by LF. goccy/go-yaml treats a lone CR as a line break,
+// which would shift line numbers relative to LF/CRLF lines.
+func findLoneCR(src []byte) (line, col int, found bool) {
+	line = 1
+	col = 1
+	for i := 0; i < len(src); {
+		if src[i] == '\r' {
+			if i+1 < len(src) && src[i+1] == '\n' {
+				line++
+				col = 1
+				i += 2
+				continue
+			}
+			return line, col, true
+		}
+		if src[i] == '\n' {
+			line++
+			col = 1
+			i++
+			continue
+		}
+		_, size := utf8.DecodeRune(src[i:])
+		col++
+		i += size
+	}
+	return 0, 0, false
+}
+
+// hasTabBeforeCol reports whether 1-based line contains a tab byte strictly
+// before 1-based rune column col. goccy/go-yaml's column count after a tab on
+// the same line does not equal a 1-per-rune offset.
+func (li *lineIndex) hasTabBeforeCol(line, col int) bool {
+	if line < 1 || line > len(li.starts) || col <= 1 {
+		return false
+	}
+	b := li.lineContent(line)
+	curCol := 1
+	for i := 0; i < len(b) && curCol < col; {
+		if b[i] == '\t' {
+			return true
+		}
+		_, size := utf8.DecodeRune(b[i:])
+		i += size
+		curCol++
+	}
+	return false
 }
 
 // hasNonSpacePrefixOnLine reports whether the bytes on 1-based line before

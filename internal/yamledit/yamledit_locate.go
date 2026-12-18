@@ -371,6 +371,7 @@ type pathResult struct {
 	node   ast.Node
 	entry  *ast.MappingValueNode // set when the final step was a mapping key
 	parent ast.Node
+	inFlow bool // true when any traversed ancestor is a flow collection
 	// deepest records how far traversal got when found == false.
 	depth        int
 	deepestNode  ast.Node
@@ -382,6 +383,7 @@ func resolvePath(root ast.Node, path Path) (pathResult, error) {
 		cur      ast.Node = root
 		curEntry *ast.MappingValueNode
 		parent   ast.Node
+		inFlow   bool
 	)
 	if err := checkNodeNotAnchorAlias(cur, nil); err != nil {
 		return pathResult{}, err
@@ -391,9 +393,13 @@ func resolvePath(root ast.Node, path Path) (pathResult, error) {
 		if seg.IsIndex {
 			switch n := cur.(type) {
 			case *ast.SequenceNode:
+				if n.IsFlowStyle {
+					inFlow = true
+				}
 				if seg.Index < 0 || seg.Index >= len(n.Values) {
 					return pathResult{
 						found:        false,
+						inFlow:       inFlow,
 						depth:        i,
 						deepestNode:  cur,
 						deepestEntry: curEntry,
@@ -419,6 +425,9 @@ func resolvePath(root ast.Node, path Path) (pathResult, error) {
 		// Mapping key lookup.
 		switch n := cur.(type) {
 		case *ast.MappingNode:
+			if n.IsFlowStyle {
+				inFlow = true
+			}
 			if err := checkMappingMergeKey(n, prefix); err != nil {
 				return pathResult{}, err
 			}
@@ -429,6 +438,7 @@ func resolvePath(root ast.Node, path Path) (pathResult, error) {
 			if mv == nil {
 				return pathResult{
 					found:        false,
+					inFlow:       inFlow,
 					depth:        i,
 					deepestNode:  cur,
 					deepestEntry: curEntry,
@@ -447,6 +457,7 @@ func resolvePath(root ast.Node, path Path) (pathResult, error) {
 			if isImplicitNull(cur) {
 				return pathResult{
 					found:        false,
+					inFlow:       inFlow,
 					depth:        i,
 					deepestNode:  cur,
 					deepestEntry: curEntry,
@@ -461,6 +472,7 @@ func resolvePath(root ast.Node, path Path) (pathResult, error) {
 		node:   cur,
 		entry:  curEntry,
 		parent: parent,
+		inFlow: inFlow,
 		depth:  len(path),
 	}, nil
 }

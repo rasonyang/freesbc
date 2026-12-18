@@ -523,6 +523,54 @@ func TestEmptyFlowMapOnSeparateLineAndImplicitNullParents(t *testing.T) {
 			t.Fatalf("expected no-op, got %q", out)
 		}
 	})
+
+	t.Run("append_colon_scalar_to_flow_list_inside_flow_map", func(t *testing.T) {
+		src := []byte("a: 1\nb: {x: 1, y: 2, z: [A]}\n")
+		out, err := Apply(src, ListAppend(KeyPath("b", "z"), String("0:0")))
+		if err != nil {
+			t.Fatalf("ListAppend 0:0: %v", err)
+		}
+		want := "a: 1\nb: {x: 1, y: 2, z: [A, \"0:0\"]}\n"
+		if string(out) != want {
+			t.Fatalf("got %q, want %q", string(out), want)
+		}
+		dec := decodeAny(t, out).(map[string]any)
+		z := dec["b"].(map[string]any)["z"].([]any)
+		if !reflect.DeepEqual(z, []any{"A", "0:0"}) {
+			t.Fatalf("z decoded to %#v, want [A 0:0]", z)
+		}
+
+		// Replacing an item inside the same nested flow list also quotes 0:0.
+		out2, err := Apply(src, Set(Path{Key("b"), Key("z"), Index(0)}, StringValue("0:0")))
+		if err != nil {
+			t.Fatalf("Set b.z[0] = 0:0: %v", err)
+		}
+		if string(out2) != "a: 1\nb: {x: 1, y: 2, z: [\"0:0\"]}\n" {
+			t.Fatalf("got %q", string(out2))
+		}
+	})
+
+	t.Run("flow_map_rerender_preserves_untouched_keys", func(t *testing.T) {
+		// Integer key 1 must remain an integer key (not rewritten as "1").
+		src1 := []byte("x: {1: a, 2: b}\n")
+		out1, err := Apply(src1, Delete(KeyPath("x", "2")))
+		if err != nil {
+			t.Fatalf("Delete x.2: %v", err)
+		}
+		if string(out1) != "x: {1: a}\n" {
+			t.Fatalf("got %q, want %q", string(out1), "x: {1: a}\n")
+		}
+
+		// Quoted key "a b" must stay quoted when sibling c is replaced.
+		src2 := []byte("x: {\"a b\": 1, c: [1, 2]}\n")
+		out2, err := Apply(src2, Set(KeyPath("x", "c"), ListValue(Int(3))))
+		if err != nil {
+			t.Fatalf("Set x.c: %v", err)
+		}
+		if string(out2) != "x: {\"a b\": 1, c: [3]}\n" {
+			t.Fatalf("got %q, want %q", string(out2), "x: {\"a b\": 1, c: [3]}\n")
+		}
+	})
 }
 
 func TestApplyScalarTableRoundTrip(t *testing.T) {

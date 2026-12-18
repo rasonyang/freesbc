@@ -38,6 +38,10 @@ func buildFuzzCorpus() [][]byte {
 		[]byte("edge:\n  listen:\ncarrier_sources:\n"),
 		[]byte("switch: [\n  \"10.0.0.1:5060\", # primary\n  \"10.0.0.2:5060\"\n]\n"),
 		[]byte("a: 1\n  \t# note\nb: 2\n"),
+		[]byte("a: 1\nb: {x: 1, y: 2, z: [A]}\n"),
+		[]byte("x: {a: , c: 1}\n"),
+		[]byte("s: [a, x: 1]\n"),
+		[]byte("a:\t1\nb: 2\n"),
 	)
 	return docs
 }
@@ -108,6 +112,7 @@ func FuzzApply(f *testing.F) {
 	f.Add(uint8(16), []byte{0, 7, 2, 3, 27, 0}, "198.51.100.0/24", "x")
 	f.Add(uint8(17), []byte{4, 28, 0, 3, 28, 0}, "10.0.0.2:5060", "10.0.0.3:5060")
 	f.Add(uint8(18), []byte{0, 19, 0}, "x", "y")
+	f.Add(uint8(19), []byte{3, 21, 0}, "0:0", "A")
 
 	f.Fuzz(func(t *testing.T, docIdx uint8, opStream []byte, s1, s2 string) {
 		if len(corpus) == 0 || len(opStream) < 3 {
