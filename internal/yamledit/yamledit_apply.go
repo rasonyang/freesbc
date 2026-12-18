@@ -1,0 +1,1083 @@
+package yamledit
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+
+	"github.com/goccy/go-yaml/ast"
+	"github.com/goccy/go-yaml/token"
+)
+
+type opKind uint8
+
+const (
+	opSet opKind = iota + 1
+	opDelete
+	opListAppend
+	opListRemove
+)
+
+// Op is a single YAML edit operation executed by Apply.
+type Op struct {
+	kind   opKind
+	path   Path
+	val    Value
+	scalar Scalar
+}
+
+// Set sets or creates the value at path. If path already exists, its value is
+// replaced (preserving trailing comments and compatible quoting styles). If
+// path does not exist, missing parent mappings are created.
+func Set(path Path, val Value) Op {
+	p := make(Path, len(path))
+	copy(p, path)
+	return Op{kind: opSet, path: p, val: val}
+}
+
+// Delete deletes the mapping key or sequence item at path, along with its
+// continuation comments. Deleting the last entry of a mapping leaves {};
+// deleting the last item of a sequence leaves []. Deleting an absent path is a
+// no-op.
+func Delete(path Path) Op {
+	p := make(Path, len(path))
+	copy(p, path)
+	return Op{kind: opDelete, path: p}
+}
+
+// ListAppend appends item to the sequence at path (flow or block). If path
+// does not exist, it is created as a single-element flow list [item].
+func ListAppend(path Path, item Scalar) Op {
+	p := make(Path, len(path))
+	copy(p, path)
+	return Op{kind: opListAppend, path: p, scalar: item}
+}
+
+// ListRemove removes the first item equal to item from the sequence at path
+// (flow or block). Removing the last item leaves []. If path is absent or item
+// is not present, ListRemove is a no-op.
+func ListRemove(path Path, item Scalar) Op {
+	p := make(Path, len(path))
+	copy(p, path)
+	return Op{kind: opListRemove, path: p, scalar: item}
+}
+
+// Apply executes ops sequentially against src, returning either the result of
+// all operations or an error leaving src untouched. If no operation changes
+// the document, src is returned unchanged.
+func Apply(src []byte, ops ...Op) ([]byte, error) {
+	if len(ops) == 0 {
+		return src, nil
+	}
+	cur := src
+	for _, op := range ops {
+		next, err := applyOne(cur, op)
+		if err != nil {
+			return nil, err
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+func applyOne(src []byte, op Op) ([]byte, error) {
+	if len(op.path) == 0 {
+		return nil, ErrEmptyPath
+	}
+	f, li, err := parseSource(src)
+	if err != nil {
+		return nil, err
+	}
+	root := docRoot(f)
+
+	switch op.kind {
+	case opSet:
+		return applySet(src, li, root, op.path, op.val)
+	case opDelete:
+		return applyDelete(src, li, root, op.path)
+	case opListAppend:
+		return applyListAppend(src, li, root, op.path, op.scalar)
+	case opListRemove:
+		return applyListRemove(src, li, root, op.path, op.scalar)
+	default:
+		return nil, fmt.Errorf("yamledit: unknown operation %d", op.kind)
+	}
+}
+
+func applySet(src []byte, li *lineIndex, root ast.Node, path Path, val Value) ([]byte, error) {
+	if val.kind == 0 {
+		return nil, fmt.Errorf("yamledit: empty value for %s", path)
+	}
+	step := detectIndentStep(root)
+
+	// Empty or comment-only document.
+	if root == nil {
+		keys, err := pathKeysOnly(path, 0)
+		if err != nil {
+			return nil, err
+		}
+		block := renderNewNestedEntry(keys, val, 0, step, li.lineBreak())
+		return appendTopLevel(src, li, block), nil
+	}
+
+	res, err := resolvePath(root, path)
+	if err != nil {
+		return nil, err
+	}
+
+	if res.found {
+		return replaceExisting(src, li, res, path, val, step)
+	}
+
+	// Path not found: create missing parent mappings and leaf key under
+	// res.deepestNode.
+	keys, err := pathKeysOnly(path, res.depth)
+	if err != nil {
+		return nil, err
+	}
+	parentMap, ok := res.deepestNode.(*ast.MappingNode)
+	if !ok {
+		line, col := nodeLocation(res.deepestEntry, res.deepestNode)
+		return nil, refuse(ErrPathThroughScalar, path[:res.depth], line, col, "")
+	}
+	if err := checkMappingMergeKey(parentMap, path[:res.depth]); err != nil {
+		return nil, err
+	}
+
+	// New top-level section goes at the end of the file after one blank line.
+	if res.depth == 0 {
+		if parentMap.IsFlowStyle {
+			return insertIntoFlowMap(src, li, parentMap, res.deepestEntry, keys, val, step)
+		}
+		block := renderNewNestedEntry(keys, val, 0, step, li.lineBreak())
+		return appendTopLevel(src, li, block), nil
+	}
+
+	if parentMap.IsFlowStyle {
+		return insertIntoFlowMap(src, li, parentMap, res.deepestEntry, keys, val, step)
+	}
+
+	// Block mapping with at least one existing entry: insert after the last
+	// entry (including its continuation comments), indented like its siblings.
+	lastSibling := parentMap.Values[len(parentMap.Values)-1]
+	sibIndent := lastSibling.Key.GetToken().Position.Column - 1
+	_, insertOff, ok := li.entryExtent(lastSibling)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+	block := renderNewNestedEntry(keys, val, sibIndent, step, li.lineBreak())
+	return insertBlockAt(src, li, insertOff, block), nil
+}
+
+func replaceExisting(src []byte, li *lineIndex, res pathResult, path Path, val Value, step int) ([]byte, error) {
+	if _, ok := res.node.(*ast.LiteralNode); ok {
+		line, col := nodeLocation(res.entry, res.node)
+		return nil, refuse(ErrBlockScalar, path, line, col, "")
+	}
+	if err := checkSubtreeNoAnchorAliasMerge(res.node, path); err != nil {
+		return nil, err
+	}
+	// Invariant 3: if decoded value is already equal, return input unchanged.
+	if decodedNodeEquals(li.nodeText(res.node), val) {
+		return src, nil
+	}
+
+	// Replacing an item inside a sequence.
+	if res.entry == nil {
+		seq, ok := res.parent.(*ast.SequenceNode)
+		if !ok {
+			return nil, ErrInvalidYAML
+		}
+		return replaceSequenceItem(src, li, seq, path[len(path)-1].Index, val, step)
+	}
+
+	mv := res.entry
+	parentMap, ok := res.parent.(*ast.MappingNode)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+
+	// Flow parent mapping.
+	if parentMap.IsFlowStyle {
+		return replaceInFlowMap(src, li, parentMap, mv, val)
+	}
+
+	// Block parent mapping.
+	keyPos := mv.Key.GetToken().Position
+	keyIndent := keyPos.Column - 1
+	keyLine := keyPos.Line
+	colonOff, ok := li.tokenOffset(mv.Start)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+	afterColon := colonOff + 1
+	eol := li.lineBreak()
+
+	switch val.kind {
+	case valueScalar:
+		return replaceEntryWithInline(src, li, mv, keyLine, afterColon, keyPos.Column, func(existingStyle quoteStyle) string {
+			return formatScalar(val.scalar, existingStyle, ctxBlock)
+		})
+
+	case valueList:
+		rendered := formatFlowList(val.items, quotePlain, ctxFlowSeq)
+		return replaceEntryWithInline(src, li, mv, keyLine, afterColon, keyPos.Column, func(quoteStyle) string {
+			return rendered
+		})
+
+	case valueMapping:
+		if len(val.fields) == 0 {
+			return replaceEntryWithInline(src, li, mv, keyLine, afterColon, keyPos.Column, func(quoteStyle) string {
+				return "{}"
+			})
+		}
+		childIndent := keyIndent + step
+		if existingMap, ok := mv.Value.(*ast.MappingNode); ok && !existingMap.IsFlowStyle && len(existingMap.Values) > 0 {
+			childIndent = existingMap.Values[0].Key.GetToken().Position.Column - 1
+		}
+		childBlock := renderFieldsBlock(val.fields, childIndent, eol)
+
+		// Case 1: existing value is already a block mapping or block sequence.
+		if isBlockCollection(mv.Value) {
+			lastLine, ok := li.nodeLastLine(mv.Value)
+			if !ok {
+				return nil, ErrInvalidYAML
+			}
+			endLine := li.continuationEndLine(lastLine, keyPos.Column)
+			startOff := li.lineTermEnd(keyLine)
+			endOff := li.lineTermEnd(endLine)
+			repl := childBlock
+			if endLine < li.lineCount() || li.hasTrailingNewline {
+				repl += eol
+			}
+			return splice(src, startOff, endOff, repl), nil
+		}
+
+		// Case 2: existing value is a scalar, implicit null, or flow collection.
+		valEnd, valLastLine, err := inlineValueEnd(li, mv, afterColon)
+		if err != nil {
+			return nil, err
+		}
+		afterVal := src[valEnd:li.lineEnd(valLastLine)]
+		var tailComment string
+		if bytes.IndexByte(afterVal, '#') >= 0 {
+			tailComment = string(afterVal)
+		}
+		endOff := li.lineTermEnd(valLastLine)
+		var b strings.Builder
+		b.WriteString(tailComment)
+		b.WriteString(eol)
+		b.WriteString(childBlock)
+		if valLastLine < li.lineCount() || li.hasTrailingNewline {
+			b.WriteString(eol)
+		}
+		return splice(src, afterColon, endOff, b.String()), nil
+	}
+
+	return nil, ErrInvalidYAML
+}
+
+// replaceEntryWithInline replaces mv's value with an inline representation
+// (scalar, flow list, or {}) built by render, preserving any trailing comment
+// on the key line and removing child lines if mv.Value was a block collection.
+func replaceEntryWithInline(
+	src []byte,
+	li *lineIndex,
+	mv *ast.MappingValueNode,
+	keyLine, afterColon, keyCol int,
+	render func(existingStyle quoteStyle) string,
+) ([]byte, error) {
+	eol := li.lineBreak()
+
+	// Block collection -> inline value.
+	if isBlockCollection(mv.Value) {
+		lastLine, ok := li.nodeLastLine(mv.Value)
+		if !ok {
+			return nil, ErrInvalidYAML
+		}
+		endLine := li.continuationEndLine(lastLine, keyCol)
+		keyLineTail := src[afterColon:li.lineEnd(keyLine)]
+		var b strings.Builder
+		b.WriteByte(' ')
+		b.WriteString(render(quotePlain))
+		if bytes.IndexByte(keyLineTail, '#') >= 0 {
+			if len(keyLineTail) > 0 && keyLineTail[0] != ' ' && keyLineTail[0] != '\t' {
+				b.WriteByte(' ')
+			}
+			b.Write(keyLineTail)
+		}
+		if endLine < li.lineCount() || li.hasTrailingNewline {
+			b.WriteString(eol)
+		}
+		return splice(src, afterColon, li.lineTermEnd(endLine), b.String()), nil
+	}
+
+	// Implicit null (e.g. `foo:\n` or `foo: # comment\n`).
+	if nullNode, ok := mv.Value.(*ast.NullNode); ok && nullNode.GetToken() != nil && nullNode.GetToken().Type == token.ImplicitNullType {
+		return splice(src, afterColon, afterColon, " "+render(quotePlain)), nil
+	}
+
+	// Flow collection -> inline value.
+	if startOff, endOff, ok := flowCollectionSpan(li, mv.Value); ok {
+		return splice(src, startOff, endOff, render(quotePlain)), nil
+	}
+
+	// Scalar -> inline value: replace only the value token itself.
+	valTk := mv.Value.GetToken()
+	startOff, ok := li.tokenOffset(valTk)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+	endOff, ok := li.scalarEndOffset(valTk, startOff)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+	return splice(src, startOff, endOff, render(tokenQuoteStyle(valTk))), nil
+}
+
+func inlineValueEnd(li *lineIndex, mv *ast.MappingValueNode, afterColon int) (endOff int, lastLine int, err error) {
+	keyLine := mv.Key.GetToken().Position.Line
+	if nullNode, ok := mv.Value.(*ast.NullNode); ok && nullNode.GetToken() != nil && nullNode.GetToken().Type == token.ImplicitNullType {
+		return afterColon, keyLine, nil
+	}
+	if _, flowEnd, ok := flowCollectionSpan(li, mv.Value); ok {
+		l, _ := li.nodeLastLine(mv.Value)
+		return flowEnd, l, nil
+	}
+	valTk := mv.Value.GetToken()
+	startOff, ok := li.tokenOffset(valTk)
+	if !ok {
+		return 0, 0, ErrInvalidYAML
+	}
+	endOff, ok = li.scalarEndOffset(valTk, startOff)
+	if !ok {
+		return 0, 0, ErrInvalidYAML
+	}
+	l, ok := li.nodeLastLine(mv.Value)
+	if !ok {
+		l = keyLine
+	}
+	return endOff, l, nil
+}
+
+func applyDelete(src []byte, li *lineIndex, root ast.Node, path Path) ([]byte, error) {
+	if root == nil {
+		return src, nil
+	}
+	res, err := resolvePath(root, path)
+	if err != nil {
+		return nil, err
+	}
+	if !res.found {
+		return src, nil
+	}
+	if _, ok := res.node.(*ast.LiteralNode); ok {
+		line, col := nodeLocation(res.entry, res.node)
+		return nil, refuse(ErrBlockScalar, path, line, col, "")
+	}
+	if err := checkSubtreeNoAnchorAliasMerge(res.node, path); err != nil {
+		return nil, err
+	}
+
+	// Deleting a sequence item by index.
+	if res.entry == nil {
+		seq, ok := res.parent.(*ast.SequenceNode)
+		if !ok {
+			return nil, ErrInvalidYAML
+		}
+		var parentEntry *ast.MappingValueNode
+		if len(path) >= 2 {
+			pr, err := resolvePath(root, path[:len(path)-1])
+			if err == nil && pr.found {
+				parentEntry = pr.entry
+			}
+		}
+		return removeSequenceItemAt(src, li, seq, parentEntry, path[len(path)-1].Index)
+	}
+
+	mv := res.entry
+	parentMap, ok := res.parent.(*ast.MappingNode)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+
+	// Flow mapping parent.
+	if parentMap.IsFlowStyle {
+		return deleteFromFlowMap(src, li, parentMap, mv)
+	}
+
+	// Block mapping parent.
+	entryStart, entryEnd, ok := li.entryExtent(mv)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+
+	// Deleting the last entry of a mapping leaves {}.
+	if len(parentMap.Values) == 1 {
+		if parentMap == root {
+			repl := "{}"
+			if entryEnd < len(src) || li.hasTrailingNewline {
+				repl += li.lineBreak()
+			}
+			return splice(src, entryStart, entryEnd, repl), nil
+		}
+		// Find the enclosing MappingValueNode whose value is parentMap.
+		pr, err := resolvePath(root, path[:len(path)-1])
+		if err != nil || !pr.found || pr.entry == nil {
+			return nil, ErrInvalidYAML
+		}
+		return replaceBlockWithEmpty(src, li, pr.entry, entryStart, entryEnd, "{}")
+	}
+
+	return deleteLineSpan(src, li, entryStart, entryEnd), nil
+}
+
+func applyListAppend(src []byte, li *lineIndex, root ast.Node, path Path, item Scalar) ([]byte, error) {
+	if root == nil {
+		return applySet(src, li, root, path, ListValue(item))
+	}
+	res, err := resolvePath(root, path)
+	if err != nil {
+		return nil, err
+	}
+	if !res.found {
+		return applySet(src, li, root, path, ListValue(item))
+	}
+	if _, ok := res.node.(*ast.LiteralNode); ok {
+		line, col := nodeLocation(res.entry, res.node)
+		return nil, refuse(ErrBlockScalar, path, line, col, "")
+	}
+	seq, ok := res.node.(*ast.SequenceNode)
+	if !ok {
+		line, col := nodeLocation(res.entry, res.node)
+		return nil, refuse(ErrNotSequence, path, line, col, "")
+	}
+	if err := checkSubtreeNoAnchorAliasMerge(seq, path); err != nil {
+		return nil, err
+	}
+
+	prefStyle := quotePlain
+	if len(seq.Values) > 0 {
+		prefStyle = tokenQuoteStyle(seq.Values[len(seq.Values)-1].GetToken())
+	}
+
+	if seq.IsFlowStyle {
+		openOff, closeOff, ok := flowCollectionSpan(li, seq)
+		if !ok {
+			return nil, ErrInvalidYAML
+		}
+		closeBracketOff := closeOff - 1
+		itemText := formatScalar(item, prefStyle, ctxFlowSeq)
+
+		if len(seq.Values) == 0 {
+			return splice(src, openOff+1, closeBracketOff, itemText), nil
+		}
+
+		// Multi-line flow list: re-render only this node's span.
+		if seq.Start.Position.Line != seq.End.Position.Line {
+			return rerenderFlowSequence(src, li, seq, -1, &itemText)
+		}
+
+		// Single-line flow list: surgical splice right after the last item.
+		lastNode := seq.Values[len(seq.Values)-1]
+		lastEnd, err := flowItemEndOffset(li, lastNode)
+		if err != nil {
+			return nil, err
+		}
+		between := src[lastEnd:closeBracketOff]
+		if commaRel := bytes.IndexByte(between, ','); commaRel >= 0 {
+			insOff := lastEnd + commaRel + 1
+			return splice(src, insOff, insOff, " "+itemText), nil
+		}
+		return splice(src, lastEnd, lastEnd, ", "+itemText), nil
+	}
+
+	// Block sequence.
+	if len(seq.Values) == 0 || len(seq.Entries) == 0 {
+		return nil, ErrInvalidYAML
+	}
+	lastEntry := seq.Entries[len(seq.Entries)-1]
+	dashTk := lastEntry.Start
+	if dashTk == nil || dashTk.Position == nil {
+		return nil, ErrInvalidYAML
+	}
+	dashCol := dashTk.Position.Column
+	lastLine, ok := li.nodeLastLine(lastEntry.Value)
+	if !ok {
+		lastLine = dashTk.Position.Line
+	}
+	endLine := li.continuationEndLine(lastLine, dashCol)
+	insertOff := li.lineTermEnd(endLine)
+	lineText := strings.Repeat(" ", dashCol-1) + "- " + formatScalar(item, prefStyle, ctxBlock)
+	return insertBlockAt(src, li, insertOff, lineText), nil
+}
+
+func applyListRemove(src []byte, li *lineIndex, root ast.Node, path Path, item Scalar) ([]byte, error) {
+	if root == nil {
+		return src, nil
+	}
+	res, err := resolvePath(root, path)
+	if err != nil {
+		return nil, err
+	}
+	if !res.found {
+		return src, nil
+	}
+	if _, ok := res.node.(*ast.LiteralNode); ok {
+		line, col := nodeLocation(res.entry, res.node)
+		return nil, refuse(ErrBlockScalar, path, line, col, "")
+	}
+	seq, ok := res.node.(*ast.SequenceNode)
+	if !ok {
+		line, col := nodeLocation(res.entry, res.node)
+		return nil, refuse(ErrNotSequence, path, line, col, "")
+	}
+	if err := checkSubtreeNoAnchorAliasMerge(seq, path); err != nil {
+		return nil, err
+	}
+
+	idx := -1
+	for i, v := range seq.Values {
+		var decoded any
+		raw := li.nodeText(v)
+		if raw != "" {
+			if err := unmarshalSafe([]byte(raw+"\n"), &decoded); err == nil {
+				if decodedScalarEquals(decoded, item) {
+					idx = i
+					break
+				}
+			}
+		}
+	}
+	if idx < 0 {
+		return src, nil
+	}
+	return removeSequenceItemAt(src, li, seq, res.entry, idx)
+}
+
+func removeSequenceItemAt(src []byte, li *lineIndex, seq *ast.SequenceNode, parentEntry *ast.MappingValueNode, idx int) ([]byte, error) {
+	if idx < 0 || idx >= len(seq.Values) {
+		return src, nil
+	}
+	if _, ok := seq.Values[idx].(*ast.LiteralNode); ok {
+		line, col := nodeLocation(nil, seq.Values[idx])
+		return nil, refuse(ErrBlockScalar, nil, line, col, "")
+	}
+
+	if seq.IsFlowStyle {
+		openOff, closeOff, ok := flowCollectionSpan(li, seq)
+		if !ok {
+			return nil, ErrInvalidYAML
+		}
+		// Removing the last item leaves [].
+		if len(seq.Values) == 1 {
+			return splice(src, openOff, closeOff, "[]"), nil
+		}
+		// Multi-line flow list: re-render only this node's span.
+		if seq.Start.Position.Line != seq.End.Position.Line {
+			return rerenderFlowSequence(src, li, seq, idx, nil)
+		}
+
+		// Single-line flow list surgical splice.
+		if idx == 0 {
+			start0, ok := li.tokenOffset(seq.Values[0].GetToken())
+			if !ok {
+				return nil, ErrInvalidYAML
+			}
+			start1, ok := li.tokenOffset(seq.Values[1].GetToken())
+			if !ok {
+				return nil, ErrInvalidYAML
+			}
+			return splice(src, start0, start1, ""), nil
+		}
+		prevEnd, err := flowItemEndOffset(li, seq.Values[idx-1])
+		if err != nil {
+			return nil, err
+		}
+		curEnd, err := flowItemEndOffset(li, seq.Values[idx])
+		if err != nil {
+			return nil, err
+		}
+		return splice(src, prevEnd, curEnd, ""), nil
+	}
+
+	// Block sequence.
+	if idx >= len(seq.Entries) {
+		return nil, ErrInvalidYAML
+	}
+	ent := seq.Entries[idx]
+	dashTk := ent.Start
+	if dashTk == nil || dashTk.Position == nil {
+		return nil, ErrInvalidYAML
+	}
+	dashLine := dashTk.Position.Line
+	dashCol := dashTk.Position.Column
+	lastLine, ok := li.nodeLastLine(ent.Value)
+	if !ok {
+		lastLine = dashLine
+	}
+	endLine := li.continuationEndLine(lastLine, dashCol)
+	itemStart := li.lineStart(dashLine)
+	itemEnd := li.lineTermEnd(endLine)
+
+	// Removing the last item leaves [].
+	if len(seq.Values) == 1 {
+		if parentEntry == nil {
+			repl := "[]"
+			if itemEnd < len(src) || li.hasTrailingNewline {
+				repl += li.lineBreak()
+			}
+			return splice(src, itemStart, itemEnd, repl), nil
+		}
+		return replaceBlockWithEmpty(src, li, parentEntry, itemStart, itemEnd, "[]")
+	}
+
+	return deleteLineSpan(src, li, itemStart, itemEnd), nil
+}
+
+func replaceSequenceItem(src []byte, li *lineIndex, seq *ast.SequenceNode, idx int, val Value, step int) ([]byte, error) {
+	if idx < 0 || idx >= len(seq.Values) {
+		return nil, ErrNotFound
+	}
+	target := seq.Values[idx]
+	if val.kind != valueScalar {
+		if seq.IsFlowStyle {
+			return nil, ErrInvalidYAML
+		}
+		// Block sequence item replaced with a list or mapping is not needed for
+		// now; keep simple for scalar replacements.
+		return nil, ErrInvalidYAML
+	}
+	if seq.IsFlowStyle {
+		startOff, ok := li.tokenOffset(target.GetToken())
+		if !ok {
+			return nil, ErrInvalidYAML
+		}
+		endOff, err := flowItemEndOffset(li, target)
+		if err != nil {
+			return nil, err
+		}
+		formatted := formatScalar(val.scalar, tokenQuoteStyle(target.GetToken()), ctxFlowSeq)
+		return splice(src, startOff, endOff, formatted), nil
+	}
+	valTk := target.GetToken()
+	startOff, ok := li.tokenOffset(valTk)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+	endOff, ok := li.scalarEndOffset(valTk, startOff)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+	formatted := formatScalar(val.scalar, tokenQuoteStyle(valTk), ctxBlock)
+	return splice(src, startOff, endOff, formatted), nil
+}
+
+// replaceBlockWithEmpty deletes the last block entry [entryStart:entryEnd] and
+// writes " {}" or " []" after parentEntry's colon, keeping parentEntry's
+// trailing comment untouched.
+func replaceBlockWithEmpty(src []byte, li *lineIndex, parentEntry *ast.MappingValueNode, entryStart, entryEnd int, emptyLit string) ([]byte, error) {
+	colonOff, ok := li.tokenOffset(parentEntry.Start)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+	afterColon := colonOff + 1
+	keyLine := parentEntry.Key.GetToken().Position.Line
+	keyLineEnd := li.lineEnd(keyLine)
+	tail := src[afterColon:keyLineEnd]
+
+	// Determine the replacement right after ':': if there is a trailing comment,
+	// insert " {}" / " []" before the existing spacing and comment; otherwise
+	// trim any stray trailing spaces before EOL.
+	colonReplaceEnd := afterColon
+	if bytes.IndexByte(tail, '#') < 0 {
+		colonReplaceEnd = keyLineEnd
+	}
+
+	// Adjust entryStart when deleting the last line of a file without trailing
+	// newline so no new trailing newline is introduced.
+	delStart, delEnd := adjustDeleteSpan(src, li, entryStart, entryEnd)
+
+	// Apply both non-overlapping edits (colonReplaceEnd <= delStart).
+	var out []byte
+	out = append(out, src[:afterColon]...)
+	out = append(out, ' ')
+	out = append(out, emptyLit...)
+	out = append(out, src[colonReplaceEnd:delStart]...)
+	out = append(out, src[delEnd:]...)
+	return out, nil
+}
+
+// Flow mapping helpers.
+
+func insertIntoFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, parentEntry *ast.MappingValueNode, keys []string, val Value, step int) ([]byte, error) {
+	openOff, closeOff, ok := flowCollectionSpan(li, m)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+	eol := li.lineBreak()
+
+	// Empty flow mapping {}: convert to block mapping when under a key or at root.
+	if len(m.Values) == 0 {
+		if parentEntry == nil {
+			block := renderNewNestedEntry(keys, val, 0, step, eol)
+			return splice(src, openOff, closeOff, block), nil
+		}
+		colonOff, ok := li.tokenOffset(parentEntry.Start)
+		if !ok {
+			return nil, ErrInvalidYAML
+		}
+		afterColon := colonOff + 1
+		keyPos := parentEntry.Key.GetToken().Position
+		keyLine := keyPos.Line
+		childIndent := (keyPos.Column - 1) + step
+		afterBrace := src[closeOff:li.lineEnd(keyLine)]
+		var tailComment string
+		if bytes.IndexByte(afterBrace, '#') >= 0 {
+			tailComment = string(afterBrace)
+		}
+		block := renderNewNestedEntry(keys, val, childIndent, step, eol)
+		var b strings.Builder
+		b.WriteString(tailComment)
+		b.WriteString(eol)
+		b.WriteString(block)
+		if keyLine < li.lineCount() || li.hasTrailingNewline {
+			b.WriteString(eol)
+		}
+		return splice(src, afterColon, li.lineTermEnd(keyLine), b.String()), nil
+	}
+
+	// Non-empty flow mapping on one line with a single scalar key addition:
+	// splice ", key: val" before '}'.
+	if len(keys) == 1 && val.kind == valueScalar && m.Start.Position.Line == m.End.Position.Line {
+		closeBraceOff := closeOff - 1
+		lastVal := m.Values[len(m.Values)-1].Value
+		lastEnd, err := flowItemEndOffset(li, lastVal)
+		if err != nil {
+			return nil, err
+		}
+		entryText := formatMappingKey(keys[0]) + ": " + formatScalar(val.scalar, quotePlain, ctxFlowMap)
+		between := src[lastEnd:closeBraceOff]
+		if commaRel := bytes.IndexByte(between, ','); commaRel >= 0 {
+			insOff := lastEnd + commaRel + 1
+			return splice(src, insOff, insOff, " "+entryText), nil
+		}
+		return splice(src, lastEnd, lastEnd, ", "+entryText), nil
+	}
+
+	// Fallback for multi-line flow mapping or nested insertion: re-render just
+	// this flow mapping's own span.
+	var parts []string
+	for _, mv := range m.Values {
+		parts = append(parts, formatMappingKey(keyString(mv.Key))+": "+li.nodeText(mv.Value))
+	}
+	parts = append(parts, formatFlowNested(keys, val))
+	return splice(src, openOff, closeOff, "{"+strings.Join(parts, ", ")+"}"), nil
+}
+
+func replaceInFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, mv *ast.MappingValueNode, val Value) ([]byte, error) {
+	// Single-line scalar replacement inside a flow mapping: surgical splice.
+	if val.kind == valueScalar && !isBlockCollection(mv.Value) {
+		valTk := mv.Value.GetToken()
+		if startOff, ok := li.tokenOffset(valTk); ok {
+			if endOff, err := flowItemEndOffset(li, mv.Value); err == nil {
+				formatted := formatScalar(val.scalar, tokenQuoteStyle(valTk), ctxFlowMap)
+				return splice(src, startOff, endOff, formatted), nil
+			}
+		}
+	}
+	// Otherwise re-render only this flow mapping's own span.
+	openOff, closeOff, ok := flowCollectionSpan(li, m)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+	var parts []string
+	for _, entry := range m.Values {
+		if entry == mv {
+			parts = append(parts, formatMappingKey(keyString(entry.Key))+": "+formatFlowValue(val))
+		} else {
+			parts = append(parts, formatMappingKey(keyString(entry.Key))+": "+li.nodeText(entry.Value))
+		}
+	}
+	return splice(src, openOff, closeOff, "{"+strings.Join(parts, ", ")+"}"), nil
+}
+
+func deleteFromFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, mv *ast.MappingValueNode) ([]byte, error) {
+	openOff, closeOff, ok := flowCollectionSpan(li, m)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+	if len(m.Values) == 1 {
+		return splice(src, openOff, closeOff, "{}"), nil
+	}
+	var parts []string
+	for _, entry := range m.Values {
+		if entry == mv {
+			continue
+		}
+		parts = append(parts, formatMappingKey(keyString(entry.Key))+": "+li.nodeText(entry.Value))
+	}
+	return splice(src, openOff, closeOff, "{"+strings.Join(parts, ", ")+"}"), nil
+}
+
+func rerenderFlowSequence(src []byte, li *lineIndex, seq *ast.SequenceNode, removeIdx int, appendItem *string) ([]byte, error) {
+	openOff, closeOff, ok := flowCollectionSpan(li, seq)
+	if !ok {
+		return nil, ErrInvalidYAML
+	}
+	var parts []string
+	for i, v := range seq.Values {
+		if i == removeIdx {
+			continue
+		}
+		parts = append(parts, li.nodeText(v))
+	}
+	if appendItem != nil {
+		parts = append(parts, *appendItem)
+	}
+	return splice(src, openOff, closeOff, "["+strings.Join(parts, ", ")+"]"), nil
+}
+
+// Rendering helpers.
+
+func renderNewNestedEntry(keys []string, val Value, indent, step int, eol string) string {
+	var b strings.Builder
+	for i := 0; i < len(keys)-1; i++ {
+		b.WriteString(strings.Repeat(" ", indent+i*step))
+		b.WriteString(formatMappingKey(keys[i]))
+		b.WriteByte(':')
+		b.WriteString(eol)
+	}
+	leafIndent := indent + (len(keys)-1)*step
+	leafKey := formatMappingKey(keys[len(keys)-1])
+	b.WriteString(strings.Repeat(" ", leafIndent))
+	b.WriteString(leafKey)
+	b.WriteByte(':')
+
+	switch val.kind {
+	case valueScalar:
+		b.WriteByte(' ')
+		b.WriteString(formatScalar(val.scalar, quotePlain, ctxBlock))
+	case valueList:
+		b.WriteByte(' ')
+		b.WriteString(formatFlowList(val.items, quotePlain, ctxFlowSeq))
+	case valueMapping:
+		if len(val.fields) == 0 {
+			b.WriteString(" {}")
+		} else {
+			b.WriteString(eol)
+			b.WriteString(renderFieldsBlock(val.fields, leafIndent+step, eol))
+		}
+	}
+	return b.String()
+}
+
+func renderFieldsBlock(fields []Field, indent int, eol string) string {
+	prefix := strings.Repeat(" ", indent)
+	var b strings.Builder
+	for i, f := range fields {
+		if i > 0 {
+			b.WriteString(eol)
+		}
+		b.WriteString(prefix)
+		b.WriteString(formatMappingKey(f.Key))
+		b.WriteString(": ")
+		b.WriteString(formatScalar(f.Value, quotePlain, ctxBlock))
+	}
+	return b.String()
+}
+
+func formatFlowList(items []Scalar, preferred quoteStyle, ctx scalarContext) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	parts := make([]string, len(items))
+	for i, it := range items {
+		parts[i] = formatScalar(it, preferred, ctx)
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+func formatFlowValue(val Value) string {
+	switch val.kind {
+	case valueScalar:
+		return formatScalar(val.scalar, quotePlain, ctxFlowMap)
+	case valueList:
+		return formatFlowList(val.items, quotePlain, ctxFlowMap)
+	case valueMapping:
+		if len(val.fields) == 0 {
+			return "{}"
+		}
+		parts := make([]string, len(val.fields))
+		for i, f := range val.fields {
+			parts[i] = formatMappingKey(f.Key) + ": " + formatScalar(f.Value, quotePlain, ctxFlowMap)
+		}
+		return "{" + strings.Join(parts, ", ") + "}"
+	default:
+		return "null"
+	}
+}
+
+func formatFlowNested(keys []string, val Value) string {
+	if len(keys) == 1 {
+		return formatMappingKey(keys[0]) + ": " + formatFlowValue(val)
+	}
+	return formatMappingKey(keys[0]) + ": {" + formatFlowNested(keys[1:], val) + "}"
+}
+
+// Low-level splicing and geometry helpers.
+
+func appendTopLevel(src []byte, li *lineIndex, block string) []byte {
+	eol := li.lineBreak()
+	if len(src) == 0 {
+		return []byte(block)
+	}
+	var b bytes.Buffer
+	b.Grow(len(src) + len(block) + 4)
+	b.Write(src)
+	if li.hasTrailingNewline {
+		// Ensure one blank line before the new top-level section unless the
+		// file already ends with a blank line.
+		if !endsWithBlankLine(src) {
+			b.WriteString(eol)
+		}
+		b.WriteString(block)
+		b.WriteString(eol)
+	} else {
+		b.WriteString(eol)
+		b.WriteString(eol)
+		b.WriteString(block)
+	}
+	return b.Bytes()
+}
+
+func endsWithBlankLine(src []byte) bool {
+	if bytes.HasSuffix(src, []byte("\r\n\r\n")) {
+		return true
+	}
+	if bytes.HasSuffix(src, []byte("\n\n")) {
+		return true
+	}
+	return false
+}
+
+func insertBlockAt(src []byte, li *lineIndex, insertOff int, block string) []byte {
+	eol := li.lineBreak()
+	if insertOff == len(src) && !li.hasTrailingNewline {
+		return splice(src, insertOff, insertOff, eol+block)
+	}
+	return splice(src, insertOff, insertOff, block+eol)
+}
+
+func deleteLineSpan(src []byte, li *lineIndex, startOff, endOff int) []byte {
+	s, e := adjustDeleteSpan(src, li, startOff, endOff)
+	return splice(src, s, e, "")
+}
+
+func adjustDeleteSpan(src []byte, li *lineIndex, startOff, endOff int) (int, int) {
+	if endOff == len(src) && !li.hasTrailingNewline {
+		// Preserve absence of trailing newline when removing the final line(s),
+		// including any blank lines directly preceding the deleted entry.
+		for startOff > 0 {
+			if startOff >= 2 && src[startOff-2] == '\r' && src[startOff-1] == '\n' {
+				startOff -= 2
+			} else if src[startOff-1] == '\n' {
+				startOff--
+			} else {
+				break
+			}
+		}
+	}
+	return startOff, endOff
+}
+
+func splice(src []byte, start, end int, repl string) []byte {
+	out := make([]byte, 0, len(src)-(end-start)+len(repl))
+	out = append(out, src[:start]...)
+	out = append(out, repl...)
+	out = append(out, src[end:]...)
+	return out
+}
+
+func flowCollectionSpan(li *lineIndex, node ast.Node) (startOff, endOff int, ok bool) {
+	switch n := node.(type) {
+	case *ast.SequenceNode:
+		if !n.IsFlowStyle || n.Start == nil || n.End == nil {
+			return 0, 0, false
+		}
+		s, ok1 := li.tokenOffset(n.Start)
+		e, ok2 := li.tokenOffset(n.End)
+		if !ok1 || !ok2 || e < s {
+			return 0, 0, false
+		}
+		return s, e + 1, true
+	case *ast.MappingNode:
+		if !n.IsFlowStyle || n.Start == nil || n.End == nil {
+			return 0, 0, false
+		}
+		s, ok1 := li.tokenOffset(n.Start)
+		e, ok2 := li.tokenOffset(n.End)
+		if !ok1 || !ok2 || e < s {
+			return 0, 0, false
+		}
+		return s, e + 1, true
+	}
+	return 0, 0, false
+}
+
+func flowItemEndOffset(li *lineIndex, node ast.Node) (int, error) {
+	if _, endOff, ok := flowCollectionSpan(li, node); ok {
+		return endOff, nil
+	}
+	tk := node.GetToken()
+	startOff, ok := li.tokenOffset(tk)
+	if !ok {
+		return 0, ErrInvalidYAML
+	}
+	endOff, ok := li.scalarEndOffset(tk, startOff)
+	if !ok {
+		return 0, ErrInvalidYAML
+	}
+	return endOff, nil
+}
+
+func isBlockCollection(node ast.Node) bool {
+	switch n := node.(type) {
+	case *ast.MappingNode:
+		return !n.IsFlowStyle
+	case *ast.SequenceNode:
+		return !n.IsFlowStyle
+	}
+	return false
+}
+
+func pathKeysOnly(path Path, from int) ([]string, error) {
+	keys := make([]string, 0, len(path)-from)
+	for i := from; i < len(path); i++ {
+		if path[i].IsIndex {
+			return nil, refuse(ErrNotSequence, path[:i], 0, 0, "cannot create sequence index")
+		}
+		keys = append(keys, path[i].Key)
+	}
+	return keys, nil
+}
+
+func detectIndentStep(root ast.Node) int {
+	m, ok := root.(*ast.MappingNode)
+	if !ok || m.IsFlowStyle {
+		return 2
+	}
+	for _, mv := range m.Values {
+		if mv.Key == nil || mv.Key.GetToken() == nil || mv.Key.GetToken().Position == nil {
+			continue
+		}
+		parentCol := mv.Key.GetToken().Position.Column
+		if cm, ok := mv.Value.(*ast.MappingNode); ok && !cm.IsFlowStyle && len(cm.Values) > 0 {
+			childCol := cm.Values[0].Key.GetToken().Position.Column
+			if diff := childCol - parentCol; diff > 0 && diff <= 8 {
+				return diff
+			}
+		}
+	}
+	return 2
+}
