@@ -95,6 +95,7 @@ See [`docs/config.md`](docs/config.md#admin) for endpoints, drain mode, health c
 ## Documentation
 
 - [`docs/install.md`](docs/install.md): install script, manual download, source build, systemd service, `freesbc init`
+- [`docs/cli.md`](docs/cli.md): CLI reference, `--json` envelope, exit codes, error codes, `--env-file` and subcommands
 - [`docs/agent-install.md`](docs/agent-install.md): the install steps for a coding agent (questions to ask, non-interactive run, verification, what needs a person)
 - [`docs/config.md`](docs/config.md): every key, default, validation rule and reload class
 - [`docs/edge.md`](docs/edge.md): topology, behaviour, switch-side requirements, scope rule, non-goals, known limitations
