@@ -19,6 +19,86 @@ import (
 // certWarnWindow is how close to expiry a leaf draws a warning.
 const certWarnWindow = 30 * 24 * time.Hour
 
+// CheckOptions configures CheckConfig.
+type CheckOptions struct {
+	Path           string
+	Deploy         bool
+	LocalAddresses bool
+	EnvFile        string
+}
+
+// DeployFinding is one item reported by `check --deploy`.
+type DeployFinding struct {
+	Severity string `json:"severity"` // "ok", "warning" or "error"
+	Key      string `json:"key"`
+	Message  string `json:"message"`
+}
+
+// DeployCert is one loaded certificate leaf reported by `check --deploy`.
+type DeployCert struct {
+	Key      string   `json:"key,omitempty"`
+	Subject  string   `json:"subject"`
+	SANs     []string `json:"sans"`
+	Issuer   string   `json:"issuer"`
+	NotAfter string   `json:"not_after"`
+}
+
+// CheckResult is the structured output of CheckConfig. Report and Note carry
+// the human-readable text output for non-JSON callers.
+type CheckResult struct {
+	Path         string
+	NATForwards  []config.NATForward
+	Deploy       bool
+	Findings     []DeployFinding
+	Certificates []DeployCert
+	Report       string
+	Note         string
+}
+
+// CheckConfig validates the config file (optionally with --env-file and
+// --deploy / --local-addresses) and returns both structured results and the
+// existing text output. Any error is returned as *Errors so callers get
+// structured codes alongside the unchanged text.
+func CheckConfig(opts CheckOptions) (CheckResult, error) {
+	lookup, err := LoadEnvLookup(opts.EnvFile)
+	if err != nil {
+		return CheckResult{}, err
+	}
+	cfg, err := config.LoadWithEnv(opts.Path, lookup)
+	if err != nil {
+		return CheckResult{}, ConfigErrors(err)
+	}
+	fw := cfg.NATForwards()
+	if fw == nil {
+		fw = []config.NATForward{}
+	}
+	if !opts.Deploy {
+		return CheckResult{
+			Path:        opts.Path,
+			NATForwards: fw,
+			Note:        cfg.NATChecklist(),
+		}, nil
+	}
+	report, note, findings, certs, appErrs, joinErr := checkDeployDetailed(opts.Path, cfg, opts.LocalAddresses, time.Now(), runtime.GOOS, os.ReadFile)
+	res := CheckResult{
+		Path:         opts.Path,
+		NATForwards:  fw,
+		Deploy:       true,
+		Findings:     findings,
+		Certificates: certs,
+		Report:       report,
+		Note:         note,
+	}
+	if joinErr != nil {
+		return res, &Errors{
+			List:  appErrs,
+			Text:  joinErr.Error(),
+			cause: joinErr,
+		}
+	}
+	return res, nil
+}
+
 // CheckDeploy is Check plus what `run` would open: the tls pair, every tls
 // carrier's ca_file and client pair, the HEP TLS files and, with
 // localAddresses, the bind addresses. It binds no configured port, resolves
@@ -40,16 +120,51 @@ func CheckDeploy(path string, localAddresses bool) (report, note string, err err
 }
 
 func checkDeploy(path string, cfg *config.Config, localAddresses bool, now time.Time, goos string, read func(string) ([]byte, error)) (report, note string, err error) {
+	report, note, _, _, _, err = checkDeployDetailed(path, cfg, localAddresses, now, goos, read)
+	return report, note, err
+}
+
+func checkDeployDetailed(path string, cfg *config.Config, localAddresses bool, now time.Time, goos string, read func(string) ([]byte, error)) (report, note string, findings []DeployFinding, certs []DeployCert, appErrs []Error, err error) {
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s: config OK\n", path)
+	findings = []DeployFinding{}
+	certs = []DeployCert{}
 	var errs []error
+	addErr := func(key, msg string, textErr error) {
+		errs = append(errs, textErr)
+		redacted := cfg.RedactEnv(msg)
+		findings = append(findings, DeployFinding{Severity: "error", Key: key, Message: redacted})
+		appErrs = append(appErrs, Error{Code: CodeCheckFailed, Key: key, Message: redacted})
+	}
 	fail := func(key, files string, cause error) {
-		errs = append(errs, fmt.Errorf("%s %s: %w", key, files, cause))
+		addErr(key, fmt.Sprintf("%s: %v", files, cause), fmt.Errorf("%s %s: %w", key, files, cause))
 	}
 	leaf := func(key, files string, cert tls.Certificate) {
 		out.WriteString(describeLeaf(key, cert.Leaf, now))
-		if cert.Leaf != nil && now.After(cert.Leaf.NotAfter) {
-			errs = append(errs, fmt.Errorf("%s %s: certificate expired %s", key, files, cert.Leaf.NotAfter.UTC().Format(time.RFC3339)))
+		if cert.Leaf != nil {
+			sans := certSANs(cert.Leaf)
+			certs = append(certs, DeployCert{
+				Key:      key,
+				Subject:  cert.Leaf.Subject.String(),
+				SANs:     sans,
+				Issuer:   cert.Leaf.Issuer.String(),
+				NotAfter: cert.Leaf.NotAfter.UTC().Format(time.RFC3339),
+			})
+			switch left := cert.Leaf.NotAfter.Sub(now); {
+			case left < 0:
+				expMsg := fmt.Sprintf("certificate expired %s", cert.Leaf.NotAfter.UTC().Format(time.RFC3339))
+				addErr(key, fmt.Sprintf("%s: %s", files, expMsg), fmt.Errorf("%s %s: %s", key, files, expMsg))
+			case left < certWarnWindow:
+				findings = append(findings, DeployFinding{
+					Severity: "warning",
+					Key:      key,
+					Message:  fmt.Sprintf("expires in %d days", int(left.Hours()/24)),
+				})
+			default:
+				findings = append(findings, DeployFinding{Severity: "ok", Key: key, Message: "loaded"})
+			}
+		} else {
+			findings = append(findings, DeployFinding{Severity: "ok", Key: key, Message: "loaded"})
 		}
 	}
 	pair := func(key, certFile, keyFile string) {
@@ -71,10 +186,12 @@ func checkDeploy(path string, cfg *config.Config, localAddresses bool, now time.
 		key := "edge.carriers." + c.Name
 		if c.CAFile == "" {
 			fmt.Fprintf(&out, "%s.ca_file: unset, system roots\n", key)
+			findings = append(findings, DeployFinding{Severity: "ok", Key: key + ".ca_file", Message: "unset, system roots"})
 		} else if _, err := edge.LoadCAPool(c.CAFile); err != nil {
 			fail(key+".ca_file", c.CAFile, err)
 		} else {
 			fmt.Fprintf(&out, "%s.ca_file %s: loaded\n", key, c.CAFile)
+			findings = append(findings, DeployFinding{Severity: "ok", Key: key + ".ca_file", Message: "loaded"})
 		}
 		if c.ClientCert != "" {
 			pair(key+".client_cert/client_key", c.ClientCert, c.ClientKey)
@@ -90,8 +207,10 @@ func checkDeploy(path string, cfg *config.Config, localAddresses bool, now time.
 		} else {
 			if ca == "" {
 				out.WriteString("hep.tls.ca: unset, system roots\n")
+				findings = append(findings, DeployFinding{Severity: "ok", Key: "hep.tls.ca", Message: "unset, system roots"})
 			} else {
 				fmt.Fprintf(&out, "hep.tls.ca %s: loaded\n", ca)
+				findings = append(findings, DeployFinding{Severity: "ok", Key: "hep.tls.ca", Message: "loaded"})
 			}
 			for _, c := range conf.Certificates {
 				leaf("hep.tls.cert/hep.tls.key", cert, c)
@@ -104,13 +223,31 @@ func checkDeploy(path string, cfg *config.Config, localAddresses bool, now time.
 			ip  netip.Addr
 		}{{"public.bind", cfg.PublicBind()}, {"private.ip", cfg.PrivateIP()}} {
 			if iface, err := edge.CheckLocalAddr(a.key, a.ip); err != nil {
-				errs = append(errs, err)
+				addErr(a.key, err.Error(), err)
 			} else {
 				fmt.Fprintf(&out, "%s %s: on interface %s\n", a.key, a.ip, iface)
+				findings = append(findings, DeployFinding{
+					Severity: "ok",
+					Key:      a.key,
+					Message:  fmt.Sprintf("%s on interface %s", a.ip, iface),
+				})
 			}
 		}
 	}
-	return out.String(), cfg.NATChecklist() + udpBufferNote(goos, read), errors.Join(errs...)
+	bufNote, bufFindings := udpBufferFindings(goos, read)
+	findings = append(findings, bufFindings...)
+	return out.String(), cfg.NATChecklist() + bufNote, findings, certs, appErrs, errors.Join(errs...)
+}
+
+func certSANs(c *x509.Certificate) []string {
+	sans := make([]string, 0, len(c.DNSNames)+len(c.IPAddresses))
+	for _, d := range c.DNSNames {
+		sans = append(sans, "DNS:"+d)
+	}
+	for _, ip := range c.IPAddresses {
+		sans = append(sans, "IP:"+ip.String())
+	}
+	return sans
 }
 
 // describeLeaf is the report block for one certificate: subject, SANs,
@@ -119,13 +256,7 @@ func describeLeaf(key string, c *x509.Certificate, now time.Time) string {
 	if c == nil {
 		return key + ": loaded\n"
 	}
-	var sans []string
-	for _, d := range c.DNSNames {
-		sans = append(sans, "DNS:"+d)
-	}
-	for _, ip := range c.IPAddresses {
-		sans = append(sans, "IP:"+ip.String())
-	}
+	sans := certSANs(c)
 	if len(sans) == 0 {
 		sans = []string{"none"}
 	}
@@ -149,11 +280,17 @@ func describeLeaf(key string, c *x509.Certificate, now time.Time) string {
 // the request, or any other OS (macOS has kern.ipc.maxsockbuf), gives no
 // line; read is not called off Linux.
 func udpBufferNote(goos string, read func(path string) ([]byte, error)) string {
+	note, _ := udpBufferFindings(goos, read)
+	return note
+}
+
+func udpBufferFindings(goos string, read func(path string) ([]byte, error)) (string, []DeployFinding) {
 	if goos != "linux" {
-		return ""
+		return "", nil
 	}
 	rcv, snd := edge.UDPSIPBuffers()
 	var out strings.Builder
+	var findings []DeployFinding
 	for _, k := range []struct {
 		key, effect string
 		want        int
@@ -169,7 +306,14 @@ func udpBufferNote(goos string, read func(path string) ([]byte, error)) string {
 		if err != nil || got >= k.want {
 			continue
 		}
-		fmt.Fprintf(&out, "net.core.%s %d < %d requested by every UDP SIP socket: %s; add /etc/sysctl.d/90-freesbc.conf (docs/edge.md#udp-socket-buffers)\n", k.key, got, k.want, k.effect)
+		line := fmt.Sprintf("net.core.%s %d < %d requested by every UDP SIP socket: %s; add /etc/sysctl.d/90-freesbc.conf (docs/edge.md#udp-socket-buffers)", k.key, got, k.want, k.effect)
+		out.WriteString(line)
+		out.WriteByte('\n')
+		findings = append(findings, DeployFinding{
+			Severity: "warning",
+			Key:      "net.core." + k.key,
+			Message:  line,
+		})
 	}
-	return out.String()
+	return out.String(), findings
 }
