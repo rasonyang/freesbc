@@ -347,6 +347,61 @@ admin:
 	if strings.Contains(out, hash) || strings.Contains(out, "$2a$10$") {
 		t.Fatalf("JSON output leaked password_hash: %s", out)
 	}
+
+	// Malformed ${...} containing a bcrypt hash must also never leak it into JSON.
+	p2 := writeFile(t, dir, "malformed-secret.yaml", `public: { ip: 203.0.113.7 }
+private: { ip: 10.77.0.2 }
+edge:
+  switch: [10.77.0.10:5060]
+  listen: { udp: 5060 }
+admin:
+  listen: 127.0.0.1:8080
+  password_hash: "${H:-`+hash+`}"
+`)
+	code, out, _ = runCLI("check", "-c", p2, "--json")
+	if code != 1 {
+		t.Fatalf("malformed env exit %d, want 1; stdout=%s", code, out)
+	}
+	env = parseJSONLine(t, out)
+	if env.OK || env.Exit != 1 || len(env.Errors) != 1 || env.Errors[0].Code != app.CodeEnvMalformed || env.Errors[0].Key != "admin.password_hash" {
+		t.Fatalf("unexpected malformed envelope: %+v", env)
+	}
+	if strings.Contains(out, hash) || strings.Contains(out, "$2a$10$") {
+		t.Fatalf("env_malformed JSON output leaked password_hash: %s", out)
+	}
+}
+
+func TestHelpUnderJSONEmitsEnvelope(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		wantCmd string
+	}{
+		{"check_json_h", []string{"check", "--json", "-h"}, "check"},
+		{"init_json_help", []string{"init", "--json", "--help"}, "init"},
+		{"version_json_h", []string{"version", "--json", "-h"}, "version"},
+		{"top_help_json", []string{"--help", "--json"}, "freesbc"},
+		{"top_help_word_json", []string{"help", "--json"}, "freesbc"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := runCLI(tc.args...)
+			if code != 0 {
+				t.Fatalf("exit %d, want 0; stdout=%q stderr=%q", code, out, errOut)
+			}
+			env := parseJSONLine(t, out)
+			if !env.OK || env.Command != tc.wantCmd || env.Exit != 0 {
+				t.Fatalf("unexpected envelope: %+v", env)
+			}
+			var res helpJSONResult
+			if err := json.Unmarshal(env.Result, &res); err != nil {
+				t.Fatal(err)
+			}
+			if res.Usage == "" {
+				t.Errorf("expected non-empty usage in JSON result: %s", out)
+			}
+		})
+	}
 }
 
 func TestFlagErrorsUnderJSON(t *testing.T) {
@@ -498,6 +553,28 @@ func TestInitNonInteractiveDryRunAndFileExists(t *testing.T) {
 		env = parseJSONLine(t, out)
 		if env.OK || env.Command != "init" || env.Exit != 1 || len(env.Errors) != 1 || env.Errors[0].Code != app.CodeFileExists {
 			t.Fatalf("unexpected file_exists envelope: %+v", env)
+		}
+
+		// init --dry-run on an existing file previews without overwriting it.
+		origBytes, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dryArgs := append(append([]string{}, args...), "--dry-run")
+		code, out, _ = runCLIWithStdin(failingReader{t}, dryArgs...)
+		if code != 0 {
+			t.Fatalf("dry-run on existing file exit %d, want 0; stdout=%s", code, out)
+		}
+		env = parseJSONLine(t, out)
+		var dryRes app.InitResult
+		if err := json.Unmarshal(env.Result, &dryRes); err != nil {
+			t.Fatal(err)
+		}
+		if !env.OK || dryRes.Written || dryRes.YAML == "" {
+			t.Fatalf("unexpected dry-run result on existing file: %+v", dryRes)
+		}
+		if afterBytes, _ := os.ReadFile(p); !bytes.Equal(origBytes, afterBytes) {
+			t.Error("dry-run modified existing file")
 		}
 	})
 }

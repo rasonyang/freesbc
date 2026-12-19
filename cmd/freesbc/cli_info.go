@@ -20,7 +20,6 @@ func init() {
 		Usage: "  freesbc hash-password             print a bcrypt hash for admin.password_hash\n" +
 			"                                    (prompts on a terminal, else reads one line of stdin)\n",
 		AllowJSON: false,
-		RawArgs:   true,
 		Run:       hashPasswordCLI,
 	})
 	registerCommand(&command{
@@ -28,7 +27,6 @@ func init() {
 		Order:     60,
 		Usage:     "  freesbc skill                     print the SKILL.md for a coding agent operating this build\n",
 		AllowJSON: false,
-		RawArgs:   true,
 		Run: func(ctx *cliCtx) int {
 			return skillCmd(ctx.Args, ctx.Stdout, ctx.Stderr)
 		},

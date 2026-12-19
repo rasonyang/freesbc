@@ -102,9 +102,11 @@ after positional arguments (`splitFlagsAndPos`, `cmd/freesbc/cli_dispatch.go`).
 - One `KEY=VALUE` per line (`KEY` matches `[A-Za-z_][A-Za-z0-9_]*`).
 - Blank lines and lines starting with `#` or `;` (after leading spaces or tabs)
   are skipped.
+- Whitespace around `=` and trailing whitespace on the line (including after a
+  closing quote) is trimmed, matching systemd `EnvironmentFile`.
 - One pair of surrounding single (`'...'`) or double (`"..."`) quotes is
-  stripped from `VALUE`; `$` inside values (such as bcrypt hashes) is never
-  expanded.
+  stripped from `VALUE` (spaces inside the quotes are kept); `$` inside values
+  (such as bcrypt hashes) is never expanded.
 - Any unreadable line returns an `env_malformed` error without echoing any
   value; an unreadable file returns `read_failed`.
 - Values are layered over the process environment through a lookup function
@@ -155,9 +157,11 @@ JSON `result`:
   NAT mode).
 - With `--deploy`: adds `findings` (array of `{severity, key, message}` where
   `severity` is `ok`, `warning` or `error`) and `certificates` (array of
-  `{key?, subject, sans, issuer, not_after}`). Any failed finding sets
-  `ok: false`, exit `1`, and emits one `check_failed` entry per failure in
-  `errors` alongside `result`.
+  `{key?, subject, sans, issuer, not_after}`). Non-fatal deploy warnings
+  (certificates expiring within 30 days, low Linux UDP socket buffer caps) are
+  reported in `result.findings` with `severity: "warning"`, not in top-level
+  `warnings`. Any failed finding sets `ok: false`, exit `1`, and emits one
+  `check_failed` entry per failure in `errors` alongside `result`.
 
 ### `freesbc init`
 
@@ -172,11 +176,13 @@ Write a minimal validated config file (`initCmd`, `cmd/freesbc/cli_init.go`;
 `FREESBC_SWITCH`, `FREESBC_PRIVATE_IP`, `FREESBC_PUBLIC_IP`,
 `FREESBC_PUBLIC_BIND`, `FREESBC_UDP_PORT`, `FREESBC_RTP`.
 
-- Refuses to overwrite an existing file (exit `1`, code `file_exists`).
+- Refuses to overwrite an existing file (exit `1`, code `file_exists`), except
+  under `--dry-run`.
 - `--non-interactive`: never prompts and never reads `stdin`, even when `stdin`
   is a terminal. `--json` implies `--non-interactive`.
 - `--dry-run`: validates the generated config and prints the YAML it would
-  write without creating a file.
+  write without creating or modifying any file; skips the interactive admin
+  password prompt so no password hash is ever printed.
 
 JSON `result`: `path`, `written` (bool), `nat_forwards` (array, empty `[]`
 outside NAT mode), and `yaml` (present under `--dry-run`).

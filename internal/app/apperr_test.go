@@ -119,6 +119,55 @@ func TestInitConfigDryRunAndFileExists(t *testing.T) {
 	if err := os.WriteFile(path, []byte("existing\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// --dry-run on an existing file succeeds for preview without touching the file.
+	out.Reset()
+	dryRes, err := InitConfig(context.Background(), InitOptions{
+		Path:           path,
+		Switch:         "10.77.0.10:5060",
+		PrivateIP:      "10.77.0.2",
+		PublicIP:       "203.0.113.7",
+		PublicBind:     "203.0.113.7",
+		NoPublicLookup: true,
+		DryRun:         true,
+		Out:            &out,
+	})
+	if err != nil || dryRes.Written || dryRes.YAML == "" {
+		t.Fatalf("dry-run on existing file failed: res=%+v err=%v", dryRes, err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "existing\n" {
+		t.Fatalf("dry-run modified existing file: %q", data)
+	}
+
+	// Interactive --dry-run skips the admin password prompt so no hash is printed.
+	out.Reset()
+	pwCalled := false
+	dryIntRes, err := InitConfig(context.Background(), InitOptions{
+		Path:           filepath.Join(dir, "interactive-dry.yaml"),
+		Switch:         "10.77.0.10:5060",
+		PrivateIP:      "10.77.0.2",
+		PublicIP:       "203.0.113.7",
+		PublicBind:     "203.0.113.7",
+		UDPPort:        5060,
+		NoPublicLookup: true,
+		Interactive:    true,
+		DryRun:         true,
+		In:             strings.NewReader(""),
+		Out:            &out,
+		ReadPassword: func() (string, error) {
+			pwCalled = true
+			return "secret", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("interactive dry-run: %v", err)
+	}
+	if pwCalled {
+		t.Error("interactive --dry-run must not prompt for admin password")
+	}
+	if strings.Contains(out.String(), "password_hash") || strings.Contains(dryIntRes.YAML, "password_hash") {
+		t.Errorf("interactive --dry-run output contains password_hash:\n%s", out.String())
+	}
+
 	_, err = InitConfig(context.Background(), InitOptions{
 		Path:           path,
 		Switch:         "10.77.0.10:5060",

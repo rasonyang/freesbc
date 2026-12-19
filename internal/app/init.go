@@ -102,17 +102,20 @@ func InitConfig(ctx context.Context, o InitOptions) (InitResult, error) {
 		o.Err = io.Discard
 	}
 	// Refuse before asking anything, so nobody answers prompts for nothing.
-	if _, err := os.Lstat(o.Path); err == nil {
-		return InitResult{}, &Error{
-			Code:    CodeFileExists,
-			Message: fmt.Sprintf("%s %v", o.Path, ErrInitFileExists),
-			cause:   ErrInitFileExists,
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return InitResult{}, &Error{
-			Code:    CodeReadFailed,
-			Message: fmt.Sprintf("init: %v", err),
-			cause:   err,
+	// Dry-run writes nothing, so it allows previewing even if Path exists.
+	if !o.DryRun {
+		if _, err := os.Lstat(o.Path); err == nil {
+			return InitResult{}, &Error{
+				Code:    CodeFileExists,
+				Message: fmt.Sprintf("%s %v", o.Path, ErrInitFileExists),
+				cause:   ErrInitFileExists,
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return InitResult{}, &Error{
+				Code:    CodeReadFailed,
+				Message: fmt.Sprintf("init: %v", err),
+				cause:   err,
+			}
 		}
 	}
 	p := &prompter{out: o.Out}
@@ -255,9 +258,10 @@ func InitConfig(ctx context.Context, o InitOptions) (InitResult, error) {
 		return InitResult{}, &Error{Code: CodeInvalidConfig, Message: fmt.Sprintf("init: udp port %d is out of range", port)}
 	}
 
-	// admin (interactive only; a password never travels in a flag or env).
+	// admin (interactive only, skipped on --dry-run so a password hash is never
+	// printed to stdout; a password never travels in a flag or env).
 	hash := ""
-	if o.Interactive {
+	if o.Interactive && !o.DryRun {
 		if hash, err = o.askAdmin(); err != nil {
 			return InitResult{}, err
 		}

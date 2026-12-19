@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,8 +20,11 @@ type command struct {
 	AllowJSON   bool
 	DefaultVerb string
 	Verbs       []*command
-	RawArgs     bool
 	Run         func(ctx *cliCtx) int
+}
+
+type helpJSONResult struct {
+	Usage string `json:"usage"`
 }
 
 var registeredCommands []*command
@@ -100,6 +104,12 @@ func (c *cliCtx) parseFlags(fs *flag.FlagSet) (pos []string, exit int, ok bool) 
 	flagArgs, posArgs := splitFlagsAndPos(fs, c.Args)
 	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			if c.JSON {
+				var buf bytes.Buffer
+				fs.SetOutput(&buf)
+				fs.Usage()
+				return nil, c.Out.ok(helpJSONResult{Usage: buf.String()}, nil, nil), false
+			}
 			return nil, ExitOK, false
 		}
 		if c.JSON {
@@ -186,6 +196,10 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	first := args[0]
 	if first == "-h" || first == "--help" || first == "help" {
+		if wantsJSON(args[1:]) {
+			w := &cliWriter{command: "freesbc", json: true, stdout: stdout, stderr: stderr}
+			return w.ok(helpJSONResult{Usage: buildUsage()}, nil, nil)
+		}
 		fmt.Fprint(stdout, buildUsage())
 		return ExitOK
 	}
@@ -218,6 +232,10 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				}
 			}
 			if len(rest) > 0 && (rest[0] == "-h" || rest[0] == "--help") {
+				if cmd.AllowJSON && wantsJSON(rest) {
+					w := &cliWriter{command: cmdName, json: true, stdout: stdout, stderr: stderr}
+					return w.ok(helpJSONResult{Usage: buildUsage()}, nil, nil)
+				}
 				fmt.Fprint(stdout, buildUsage())
 				return ExitOK
 			}
