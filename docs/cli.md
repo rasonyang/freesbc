@@ -52,10 +52,11 @@ Rules:
   without `line` or `column`.
 - Times are RFC 3339 UTC to the second; durations are whole seconds in
   `*_seconds` fields.
-- No error message carries an excerpt of the config file or an expanded
-  `${VAR}` value (`config.Problems`, `internal/config/problems.go`, and
-  `Config.RedactEnv`, `internal/config/expand.go`). `admin.password_hash` is
-  never printed.
+- No error message or deploy finding carries an excerpt of the config file or
+  an expanded `${VAR}` value (`config.Problems`, `internal/config/problems.go`,
+  and `Config.RedactEnv`, `internal/config/expand.go`). The NAT checklist in
+  text mode intentionally shows resolved addresses to forward to.
+  `admin.password_hash` is never printed.
 
 ### Exit codes
 

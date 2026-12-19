@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 
@@ -130,8 +131,10 @@ func AsErrors(err error) []Error {
 }
 
 // ConfigErrors translates an error returned by internal/config into *Errors,
-// preserving the original Error() text and unwrap chain.
-func ConfigErrors(err error) error {
+// preserving the original Error() text and unwrap chain. When envFile is
+// non-empty, env_undefined hints state that the variable is set in neither
+// that file nor the environment instead of suggesting --env-file.
+func ConfigErrors(err error, envFile string) error {
 	if err == nil {
 		return nil
 	}
@@ -146,7 +149,11 @@ func ConfigErrors(err error) error {
 			Column:  p.Column,
 		}
 		if p.Code == CodeEnvUndefined {
-			ae.Hint = envFileHint
+			if envFile != "" {
+				ae.Hint = fmt.Sprintf("variable is set in neither %s nor the environment", envFile)
+			} else {
+				ae.Hint = envFileHint
+			}
 		}
 		list = append(list, ae)
 	}
@@ -166,7 +173,7 @@ func LoadEnvLookup(envFile string) (func(string) (string, bool), error) {
 	}
 	vars, err := config.LoadEnvFile(envFile)
 	if err != nil {
-		return nil, ConfigErrors(err)
+		return nil, ConfigErrors(err, envFile)
 	}
 	return config.LookupWithEnv(vars, os.LookupEnv), nil
 }

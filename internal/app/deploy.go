@@ -65,7 +65,8 @@ type CheckResult struct {
 // bind addresses), binds no configured port, resolves no name and contacts no
 // peer (an unaliased 127/8 address is probed with a bind on an ephemeral port,
 // as run does), and collects every failure. Expanded ${VAR} values are
-// redacted from both text and structured output; private keys are never
+// redacted from errors, deploy findings and the report; the NAT checklist
+// intentionally shows resolved addresses to forward to. Private keys are never
 // printed.
 func CheckConfig(opts CheckOptions) (CheckResult, error) {
 	lookup, err := LoadEnvLookup(opts.EnvFile)
@@ -74,7 +75,7 @@ func CheckConfig(opts CheckOptions) (CheckResult, error) {
 	}
 	cfg, err := config.LoadWithEnv(opts.Path, lookup)
 	if err != nil {
-		return CheckResult{}, ConfigErrors(err)
+		return CheckResult{}, ConfigErrors(err, opts.EnvFile)
 	}
 	fw := cfg.NATForwards()
 	if fw == nil {
@@ -259,17 +260,13 @@ func describeLeaf(key string, c *x509.Certificate, now time.Time) string {
 	return b.String()
 }
 
-// udpBufferNote is one line per Linux socket buffer cap below what every UDP
-// SIP socket requests (edge.UDPSIPBuffers): a capped receive buffer drops
-// datagrams silently under bursts, and the only other signal is a start-up
-// warning per socket. A cap that cannot be read or parsed, equal to or above
-// the request, or any other OS (macOS has kern.ipc.maxsockbuf), gives no
-// line; read is not called off Linux.
-func udpBufferNote(goos string, read func(path string) ([]byte, error)) string {
-	note, _ := udpBufferFindings(goos, read)
-	return note
-}
-
+// udpBufferFindings returns one note line and one warning finding per Linux
+// socket buffer cap below what every UDP SIP socket requests
+// (edge.UDPSIPBuffers): a capped receive buffer drops datagrams silently under
+// bursts, and the only other signal is a start-up warning per socket. A cap
+// that cannot be read or parsed, equal to or above the request, or any other OS
+// (macOS has kern.ipc.maxsockbuf), gives no line or finding; read is not called
+// off Linux.
 func udpBufferFindings(goos string, read func(path string) ([]byte, error)) (string, []DeployFinding) {
 	if goos != "linux" {
 		return "", nil

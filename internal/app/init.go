@@ -271,7 +271,7 @@ func InitConfig(ctx context.Context, o InitOptions) (InitResult, error) {
 	data := renderInitConfig(pub, bind, priv, sw, port, o.RTP, hash)
 	parsed, err := config.Parse(data)
 	if err != nil {
-		ce := ConfigErrors(err).(*Errors)
+		ce := ConfigErrors(err, "").(*Errors)
 		ce.Text = fmt.Sprintf("init: generated config is invalid, nothing written: %v", err)
 		return InitResult{}, ce
 	}

@@ -282,6 +282,22 @@ edge:
 		t.Fatalf("want env_undefined with --env-file hint, got: %+v", env.Errors[0])
 	}
 
+	// When --env-file was already passed and the variable is still unset,
+	// the hint states it is set in neither that file nor the environment.
+	otherEnvFile := writeFile(t, dir, "other.env", "OTHER_VAR=1\n")
+	code, out, _ = runCLI("check", "-c", p, "--env-file", otherEnvFile, "--json")
+	if code != 1 {
+		t.Fatalf("with other --env-file exit %d, want 1; stdout=%s", code, out)
+	}
+	env = parseJSONLine(t, out)
+	if env.OK || env.Exit != 1 || len(env.Errors) != 1 || env.Errors[0].Code != app.CodeEnvUndefined {
+		t.Fatalf("unexpected envelope: %+v", env)
+	}
+	wantHint := "variable is set in neither " + otherEnvFile + " nor the environment"
+	if env.Errors[0].Hint != wantHint {
+		t.Fatalf("hint = %q, want %q", env.Errors[0].Hint, wantHint)
+	}
+
 	// Same file passes with --env-file, and the value is never exported via os.Setenv.
 	envFile := writeFile(t, dir, "freesbc.env", "# comment\n; another\nCLI_JSON_TEST_PUB_IP=\""+secretVal+"\"\n")
 	code, out, _ = runCLI("check", "-c", p, "--env-file", envFile, "--json")
