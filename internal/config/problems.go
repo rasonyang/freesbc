@@ -1,0 +1,220 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/goccy/go-yaml"
+)
+
+// Problem codes returned by Problems.
+const (
+	CodeReadFailed    = "read_failed"
+	CodeYAMLSyntax    = "yaml_syntax"
+	CodeUnknownKey    = "unknown_key"
+	CodeEnvUndefined  = "env_undefined"
+	CodeEnvMalformed  = "env_malformed"
+	CodeInvalidConfig = "invalid_config"
+)
+
+// Problem is one structured error produced by Load, Parse or LoadEnvFile.
+type Problem struct {
+	Code    string
+	Key     string
+	Line    int
+	Column  int
+	Message string
+}
+
+type readError struct {
+	prefix string // e.g. "read config" or "read env file"
+	err    error
+}
+
+func (e *readError) Error() string { return fmt.Sprintf("%s: %v", e.prefix, e.err) }
+func (e *readError) Unwrap() error { return e.err }
+
+type parseError struct {
+	text string
+	raw  string // message without "parse config:" prefix when err is not a yaml.Error
+	err  error
+}
+
+func (e *parseError) Error() string { return e.text }
+func (e *parseError) Unwrap() error { return e.err }
+
+type envMalformedItem struct {
+	key     string
+	snippet string
+	text    string
+}
+
+type envMalformedError struct {
+	items []envMalformedItem
+}
+
+func (e *envMalformedError) Error() string {
+	parts := make([]string, len(e.items))
+	for i, it := range e.items {
+		parts[i] = it.text
+	}
+	return fmt.Sprintf("malformed ${...} reference in config: %s", strings.Join(parts, "; "))
+}
+
+type envUndefinedItem struct {
+	name string
+	key  string
+}
+
+type envUndefinedError struct {
+	names []string
+	items []envUndefinedItem
+}
+
+func (e *envUndefinedError) Error() string {
+	return fmt.Sprintf("undefined environment variable(s) referenced in config: %v", e.names)
+}
+
+type validationError struct {
+	lines []string
+}
+
+func (e *validationError) Error() string {
+	return strings.Join(e.lines, "\n")
+}
+
+// envFileError is a syntax error in a --env-file input.
+type envFileError struct {
+	msg string
+}
+
+func (e *envFileError) Error() string { return e.msg }
+
+// configLabelRe matches a dotted config key label such as "public.ip",
+// "edge.switch[0]" or "edge.carriers.acme.transport".
+var configLabelRe = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[A-Za-z0-9._-]+|\[\d+\])*$`)
+
+// splitLabel splits "key: message" when key is a config key label.
+func splitLabel(s string) (key, msg string, ok bool) {
+	k, rest, found := strings.Cut(s, ": ")
+	if !found || !configLabelRe.MatchString(k) {
+		return "", s, false
+	}
+	return k, rest, true
+}
+
+// Problems extracts structured problems from any error returned by Load,
+// LoadWithEnv, Parse, ParseWithEnv, LoadEnvFile or ParseEnvFile.
+// It returns nil for a nil error.
+func Problems(err error) []Problem {
+	if err == nil {
+		return nil
+	}
+
+	var re *readError
+	if errors.As(err, &re) {
+		return []Problem{{
+			Code:    CodeReadFailed,
+			Message: re.Error(),
+		}}
+	}
+
+	var efe *envFileError
+	if errors.As(err, &efe) {
+		return []Problem{{
+			Code:    CodeEnvMalformed,
+			Message: efe.Error(),
+		}}
+	}
+
+	var yerr yaml.Error
+	if errors.As(err, &yerr) {
+		code := CodeYAMLSyntax
+		var ufe *yaml.UnknownFieldError
+		if errors.As(err, &ufe) {
+			code = CodeUnknownKey
+		}
+		var line, col int
+		if tk := yerr.GetToken(); tk != nil && tk.Position != nil {
+			line = tk.Position.Line
+			col = tk.Position.Column
+		}
+		return []Problem{{
+			Code:    code,
+			Line:    line,
+			Column:  col,
+			Message: yerr.GetMessage(),
+		}}
+	}
+
+	var pe *parseError
+	if errors.As(err, &pe) {
+		msg := pe.raw
+		if msg == "" && pe.err != nil {
+			msg = pe.err.Error()
+		}
+		key, rest, ok := splitLabel(msg)
+		if !ok {
+			rest = msg
+		}
+		return []Problem{{
+			Code:    CodeInvalidConfig,
+			Key:     key,
+			Message: rest,
+		}}
+	}
+
+	var eme *envMalformedError
+	if errors.As(err, &eme) {
+		out := make([]Problem, 0, len(eme.items))
+		for _, it := range eme.items {
+			out = append(out, Problem{
+				Code:    CodeEnvMalformed,
+				Key:     it.key,
+				Message: fmt.Sprintf("malformed ${...} reference %q", it.snippet),
+			})
+		}
+		return out
+	}
+
+	var eue *envUndefinedError
+	if errors.As(err, &eue) {
+		out := make([]Problem, 0, len(eue.items))
+		for _, it := range eue.items {
+			out = append(out, Problem{
+				Code:    CodeEnvUndefined,
+				Key:     it.key,
+				Message: fmt.Sprintf("undefined environment variable %s", it.name),
+			})
+		}
+		return out
+	}
+
+	var ve *validationError
+	if errors.As(err, &ve) {
+		out := make([]Problem, 0, len(ve.lines))
+		for _, line := range ve.lines {
+			key, rest, ok := strings.Cut(line, ": ")
+			if ok {
+				out = append(out, Problem{
+					Code:    CodeInvalidConfig,
+					Key:     key,
+					Message: rest,
+				})
+			} else {
+				out = append(out, Problem{
+					Code:    CodeInvalidConfig,
+					Message: line,
+				})
+			}
+		}
+		return out
+	}
+
+	return []Problem{{
+		Code:    CodeInvalidConfig,
+		Message: err.Error(),
+	}}
+}
