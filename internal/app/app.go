@@ -28,17 +28,6 @@ type Options struct {
 	Version    string
 }
 
-// Check validates a config file without starting anything. note is extra
-// text for the caller to print after the success message: the 1:1 NAT
-// port-forward checklist, empty otherwise.
-func Check(path string) (note string, err error) {
-	cfg, err := config.Load(path)
-	if err != nil {
-		return "", err
-	}
-	return cfg.NATChecklist(), nil
-}
-
 // Run loads the config, starts every configured component and blocks until
 // ctx is cancelled or the first component fails. The first error cancels the
 // rest and is what Run returns; a clean shutdown (ctx cancelled) returns nil.

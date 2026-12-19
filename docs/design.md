@@ -103,8 +103,9 @@ Verified by extracting the non-test imports of every package under
 ```mermaid
 graph TD
     cmd["cmd/freesbc"] --> app["internal/app"]
+    cmd --> config["internal/config"]
     app --> admin["internal/admin"]
-    app --> config["internal/config"]
+    app --> config
     app --> edge["internal/edge"]
     app --> hep["internal/hep"]
     admin --> config
@@ -234,28 +235,28 @@ gone once the handshake ends) and a `<-closed` DTLS closer
 
 ### 4.1 Entry point
 
-`cmd/freesbc/main.go` accepts exactly six subcommands (`check`, `run` and `init` take `-c`; `init` adds its own flags):
+`cmd/freesbc` dispatches subcommands through a command table (`registerCommand`, `dispatch`, `cmd/freesbc/cli_dispatch.go`); each command group registers its own entries (`cli_*.go`), and top-level usage (`buildUsage`, `cmd/freesbc/cli_dispatch.go`) is built from the table. Flags come after the command and its verb, before or after positional arguments (`splitFlagsAndPos`, `cmd/freesbc/cli_dispatch.go`). Every subcommand except `run`, `skill` and `hash-password` accepts `--json` anywhere in `argv` (before `--`), switching output to one compact JSON line on stdout for every outcome, flag errors included (`cliWriter`, `cmd/freesbc/cli_output.go`; full contract in `docs/cli.md`). Structured config errors come from `config.Problems` (`internal/config/problems.go`) and use-case errors from `app.Error` / `app.Errors` (`internal/app/apperr.go`).
 
 | Invocation | Behaviour | Exit |
 |---|---|---|
 | no args | usage to stderr | 2 |
 | `-h` / `--help` / `help` | usage to stdout | 0 |
-| `check [-c path] [--deploy [--local-addresses]]` | `app.Check` → `config.Load`; prints `"<path>: config OK"`. Plain `check` parses and validates only: it opens no certificate or key file, assigns no address and binds no socket, so a missing cert file, an address that is not local, or a port another process holds is found by `run` alone. `--deploy` (`app.CheckDeploy`, `deploy.go`) also opens what `run` opens through the same helpers (`edge.LoadTLSPair`: top-level `tls` and tls carriers' `client_cert`/`client_key`; `edge.LoadCAPool`: carrier `ca_file`; `hep.TLSConfig`), collects every failure, prints each leaf's subject, SANs, issuer and not-after (expired is an error, under 30 days a warning) and never a key; `--local-addresses` (only with `--deploy`, else exit 2) adds `edge.CheckLocalAddr` on `public.bind` and `private.ip`. Neither binds a configured port, resolves a name or dials (an unaliased 127/8 address is probed with a bind on an ephemeral port, as `run` does). On Linux `--deploy` also appends one note line per `net.core.rmem_max` / `wmem_max` below the UDP SIP socket request (`udpBufferNote`, `edge.UDPSIPBuffers`; never an error, exit stays 0). Bind ports in use and reachability stay unchecked. Everything validation can decide from the file (literal switch addresses, socket collisions between the admin listener and WS/WSS) `check` rejects exactly as `run` would | 0 / 1 |
-| `run [-c path]` | `app.Run` under `signal.NotifyContext(SIGINT, SIGTERM)` (`withSignals`) | 0 / 1 |
-| `init [-c path] [--switch …]` | `app.Init` (`internal/app/init.go`): detects `private.ip` (UDP connect toward the switch), `public.bind` (UDP connect toward the default route) and `public.ip` (echo service, then instance metadata; announced on stderr and skippable), prompts only when stdin is a terminal, validates the bytes with `config.Parse` and creates the file `O_EXCL`, mode 0600; refuses an existing file and `private.ip == public.bind` | 0 / 1 |
-| `version` | prints `freesbc <version> <go version> <os>/<arch>` (for example `freesbc v1.2.3 go1.27.2 linux/amd64`) to stdout; handled before flag parsing | 0 |
-| `version` with any argument or flag (`freesbc version -c x`) | `unexpected argument` plus usage to stderr | 2 |
-| `hash-password` | prints the bcrypt hash (cost `config.MinBcryptCost`) of a password to stdout, for `admin.password_hash`. On a terminal it prompts twice on stderr without echo and the entries must match; otherwise it reads one line of stdin (a trailing `\n` or `\r\n` is stripped, nothing else). An empty password, a mismatch or a password over bcrypt's 72 bytes is an error on stderr. It takes no `-c` and never the password as an argument: any argument but `-h`/`--help` is a usage error | 0 / 1 / 2 |
-| `skill` | prints the `SKILL.md` embedded at build time (`skillText`, `cmd/freesbc/main.go`) to stdout, byte for byte: an operating guide for a coding agent that matches the installed binary. It takes no `-c`: any argument but `-h`/`--help` is a usage error. `internal/doccheck` checks its code citations like the docs | 0 / 2 |
-| `check`/`run`/`init` with an unrecognised flag | Go's own flag usage to stderr (`flag.ContinueOnError`, mapped to exit 2 in `run`; `-h` exits 0), so `app.Run` is never reached | 2 |
-| `check`/`run`/`init` with a positional argument (`freesbc run other.yaml`) | `unexpected argument "other.yaml" (the config file is given with -c)` plus usage to stderr (audit P2-APP-007) | 2 |
-| anything else | usage to stderr | 2 |
+| `check [-c path] [--deploy [--local-addresses]] [--env-file FILE] [--json]` | `app.CheckConfig` (`deploy.go`) → `config.LoadWithEnv` (`loader.go`); prints `"<path>: config OK"` (or JSON `path` and `nat_forwards`). Plain `check` parses and validates only: it opens no certificate or key file, assigns no address and binds no socket, so a missing cert file, an address that is not local, or a port another process holds is found by `run` alone. `--env-file` (`config.LoadEnvFile`, `internal/config/envfile.go`) supplies `KEY=VALUE` variables to `${VAR}` expansion through a lookup function without calling `os.Setenv`. `--deploy` (`app.CheckConfig`, `deploy.go`) also opens what `run` opens through the same helpers (`edge.LoadTLSPair`: top-level `tls` and tls carriers' `client_cert`/`client_key`; `edge.LoadCAPool`: carrier `ca_file`; `hep.TLSConfig`), collects every failure (`check_failed`), prints each leaf's subject, SANs, issuer and not-after (expired is an error, under 30 days a warning) and never a key; `--local-addresses` (only with `--deploy`, else exit 2) adds `edge.CheckLocalAddr` on `public.bind` and `private.ip`. Neither binds a configured port, resolves a name or dials (an unaliased 127/8 address is probed with a bind on an ephemeral port, as `run` does). On Linux `--deploy` also appends one note line per `net.core.rmem_max` / `wmem_max` below the UDP SIP socket request (`udpBufferFindings`, `edge.UDPSIPBuffers`; never an error, exit stays 0). Bind ports in use and reachability stay unchecked. Everything validation can decide from the file (literal switch addresses, socket collisions between the admin listener and WS/WSS) `check` rejects exactly as `run` would | 0 / 1 |
+| `run [-c path]` | `app.Run` under `signal.NotifyContext(SIGINT, SIGTERM)` (`withSignals`, `cmd/freesbc/main.go`); takes no `--json` | 0 / 1 |
+| `init [-c path] [--non-interactive] [--dry-run] [--json] [--switch …]` | `app.InitConfig` (`internal/app/init.go`): detects `private.ip` (UDP connect toward the switch), `public.bind` (UDP connect toward the default route) and `public.ip` (echo service, then instance metadata; announced on stderr and skippable), prompts only when stdin is a terminal (`stdinIsTerminal`, `cmd/freesbc/main.go`) and neither `--non-interactive` nor `--json` is set, validates the bytes with `config.Parse` and creates the file `O_EXCL`, mode 0600 (`--dry-run` prints the YAML without writing); refuses an existing file (`file_exists`) and `private.ip == public.bind` | 0 / 1 |
+| `version [--json]` | prints `freesbc <version> <go version> <os>/<arch>` (for example `freesbc v1.2.3 go1.27.2 linux/amd64`) to stdout, or JSON `{version, go, os, arch}` under `--json` (`versionCmd`, `cmd/freesbc/cli_info.go`) | 0 |
+| `version` with any argument or unsupported flag (`freesbc version -c x`) | usage error (text to stderr, or JSON envelope under `--json`) | 2 |
+| `hash-password` | prints the bcrypt hash (cost `config.MinBcryptCost`) of a password to stdout, for `admin.password_hash`. On a terminal it prompts twice on stderr without echo and the entries must match; otherwise it reads one line of stdin (a trailing `\n` or `\r\n` is stripped, nothing else). An empty password, a mismatch or a password over bcrypt's 72 bytes is an error on stderr. It takes no `-c`, no `--json` and never the password as an argument: any argument but `-h`/`--help` is a usage error | 0 / 1 / 2 |
+| `skill` | prints the `SKILL.md` embedded at build time (`skillText`, `cmd/freesbc/main.go`) to stdout, byte for byte: an operating guide for a coding agent that matches the installed binary. It takes no `-c` and no `--json`: any argument but `-h`/`--help` is a usage error. `internal/doccheck` checks its code citations like the docs | 0 / 2 |
+| unrecognised flag or positional argument on `run`, `check`, `init` (`freesbc run other.yaml`) | Go's `flag` usage or `unexpected argument` to stderr (or JSON envelope under `--json` where supported; `-h` exits 0), so `app.Run` is never reached (audit P2-APP-007) | 2 |
+| anything else | usage to stderr (or JSON envelope under `--json` with command `freesbc`) | 2 |
 
-`-c` defaults to `freesbc.yaml`. A positional argument is a usage error
+`-c` defaults to `freesbc.yaml`. A positional argument on `run`, `check` or `init` is a usage error
 rather than silently ignored, because the only thing an operator means by one
 is a config path, and running `./freesbc.yaml` instead could serve the wrong
-config. `main` is a thin `os.Exit(run(os.Args[1:]))`, so the argument
-handling is unit-tested. The logger is a `slog.TextHandler` on stderr at the
+config. `main` calls `os.Exit(run(os.Args[1:]))`, where `run` is a thin wrapper
+over `runIO` (`cmd/freesbc/main.go`), so argument handling and output are
+unit-tested. The logger is a `slog.TextHandler` on stderr at the
 default level; there is no log-level flag. `version` is a link-time variable
 (`-X main.version=…`), default `"dev"`.
 
@@ -525,8 +526,11 @@ flushes the queue for at most 3 s and then drops what is left
 **Shield.Close**: cancel the prune loop and wait for it. Bans are in memory
 only, so none survive the process.
 
-Exit codes: 0 on a clean shutdown, 1 on any fatal component error or a bad
-config at startup, 2 on a usage error.
+Exit codes (`codeExitTable`, `cmd/freesbc/cli_output.go`; full table in
+[docs/cli.md](cli.md#exit-codes)): `0` on a clean shutdown or success, `1` on
+any fatal component error, bad config or failed check, `2` on a usage error,
+and `3`–`6` (`conflict`, `blocked`, `unreachable`, `not_applied`) for
+mutations and runtime commands.
 
 ---
 
@@ -5590,7 +5594,7 @@ internal/
 
 Everything is under `internal/`: the only consumer is `cmd/freesbc`, so no
 package carries an API promise. Dependencies run one way,
-`cmd/freesbc -> app -> {edge, admin}` (§2).
+`cmd/freesbc -> {app, config}` and `app -> {admin, config, edge, hep}` (§2).
 
 | Package | Owns | Must not own |
 |---|---|---|

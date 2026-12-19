@@ -18,23 +18,26 @@ import (
 // bytes anyway.
 const maxPasswordLine = 4096
 
-// hashPasswordCmd runs `freesbc hash-password` on the real terminal and
-// streams. The password is never an argument: it would land in shell history
-// and the process list, so anything but -h/--help is a usage error.
-func hashPasswordCmd(args []string) int {
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		fmt.Print(usage)
-		return 0
+// hashPasswordCLI runs `freesbc hash-password` against ctx's streams. The
+// password is never an argument: it would land in shell history and the
+// process list, so anything but -h/--help is a usage error.
+func hashPasswordCLI(ctx *cliCtx) int {
+	if len(ctx.Args) == 1 && (ctx.Args[0] == "-h" || ctx.Args[0] == "--help") {
+		fmt.Fprint(ctx.Stdout, buildUsage())
+		return ExitOK
 	}
-	if len(args) > 0 {
-		fmt.Fprintf(os.Stderr, "freesbc hash-password: unexpected argument %q (the password is read from the terminal or stdin, never an argument)\n\n%s", args[0], usage)
-		return 2
+	if len(ctx.Args) > 0 {
+		fmt.Fprintf(ctx.Stderr, "freesbc hash-password: unexpected argument %q (the password is read from the terminal or stdin, never an argument)\n\n%s", ctx.Args[0], buildUsage())
+		return ExitUsage
 	}
 	var readPass func() ([]byte, error)
-	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
-		readPass = func() ([]byte, error) { return term.ReadPassword(fd) }
+	if stdinIsTerminal(ctx.Stdin) {
+		if f, ok := ctx.Stdin.(*os.File); ok {
+			fd := int(f.Fd())
+			readPass = func() ([]byte, error) { return term.ReadPassword(fd) }
+		}
 	}
-	return hashPassword(os.Stdin, os.Stdout, os.Stderr, readPass)
+	return hashPassword(ctx.Stdin, ctx.Stdout, ctx.Stderr, readPass)
 }
 
 // hashPassword prints the bcrypt hash of a password to stdout and returns the

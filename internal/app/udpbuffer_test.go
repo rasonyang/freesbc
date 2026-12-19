@@ -44,7 +44,7 @@ func TestUDPBufferNote(t *testing.T) {
 		{"non-linux", "darwin", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := udpBufferNote(tc.goos, tc.read); got != tc.want {
+			if got, _ := udpBufferFindings(tc.goos, tc.read); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})

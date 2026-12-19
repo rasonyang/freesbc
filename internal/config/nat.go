@@ -10,10 +10,10 @@ import (
 // forward to public.bind: from Ports on public.ip to the same number, or to
 // To when edge.advertise translates the port.
 type NATForward struct {
-	Proto string // "udp" or "tcp"
-	Ports string // "5060" or "20000-29999": the external (advertised) side
-	To    int    // the listen port when it differs from Ports, else 0
-	Label string // the edge.listen key, "rtp" for media
+	Proto string `json:"proto"`        // "udp" or "tcp"
+	Ports string `json:"ports"`        // "5060" or "20000-29999": the external (advertised) side
+	To    int    `json:"to,omitempty"` // the listen port when it differs from Ports, else 0
+	Label string `json:"label"`        // the edge.listen key, "rtp" for media
 }
 
 // wsProxyNote replaces the plain "ws" label on a required-forwards line: a ws

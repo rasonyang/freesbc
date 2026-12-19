@@ -16,7 +16,7 @@ func TestInitSingleIPLayout(t *testing.T) {
 	o.Switch = "10.0.0.5:5080"
 	var out strings.Builder
 	o.Out = &out
-	if err := Init(context.Background(), o); err != nil {
+	if _, err := InitConfig(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	c := parseFile(t, o.Path)
@@ -37,7 +37,7 @@ func TestInitSingleIPLayout(t *testing.T) {
 	o.Switch, o.UDPPort = "10.0.0.5:5080", 16060
 	out.Reset()
 	o.Out = &out
-	if err := Init(context.Background(), o); err != nil {
+	if _, err := InitConfig(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	c = parseFile(t, o.Path)
@@ -58,13 +58,13 @@ func TestCheckSharedSocketMovedPort(t *testing.T) {
 	if err := os.WriteFile(p, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	note, err := Check(p)
+	res, err := CheckConfig(CheckOptions{Path: p})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, w := range []string{"udp/16060", "one UDP socket (10.77.0.2:16060) serves both sides", "REQUIRED forwards: udp/16060 and the rtp range"} {
-		if !strings.Contains(note, w) {
-			t.Errorf("note lacks %q:\n%s", w, note)
+		if !strings.Contains(res.Note, w) {
+			t.Errorf("note lacks %q:\n%s", w, res.Note)
 		}
 	}
 }
@@ -76,13 +76,13 @@ func TestCheckSharedSocketNote(t *testing.T) {
 	if err := os.WriteFile(p, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	note, err := Check(p)
+	res, err := CheckConfig(CheckOptions{Path: p})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, w := range []string{"one UDP socket (10.77.0.2:5060) serves both sides", "identified by its source IP (10.77.0.3)", "REQUIRED forwards: udp/5060 and the rtp range 20000-29999"} {
-		if !strings.Contains(note, w) {
-			t.Errorf("note lacks %q:\n%s", w, note)
+		if !strings.Contains(res.Note, w) {
+			t.Errorf("note lacks %q:\n%s", w, res.Note)
 		}
 	}
 	// A NAT config with separate addresses gets no such note.
@@ -90,7 +90,7 @@ func TestCheckSharedSocketNote(t *testing.T) {
 	if err := os.WriteFile(sep, []byte(strings.Replace(src, "bind: 10.77.0.2", "bind: 172.20.0.4", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if note, err := Check(sep); err != nil || strings.Contains(note, "single-IP") {
-		t.Errorf("separate-address note = %q, %v", note, err)
+	if res, err := CheckConfig(CheckOptions{Path: sep}); err != nil || strings.Contains(res.Note, "single-IP") {
+		t.Errorf("separate-address note = %q, %v", res.Note, err)
 	}
 }

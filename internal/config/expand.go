@@ -36,24 +36,34 @@ var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 //
 // Expanded environment values are never re-scanned for further ${...}
 // references: a secret that happens to contain "${" is left verbatim.
-func expandEnv(c *Config) error {
-	e := &envExpander{seenMissing: map[string]bool{}}
-	e.walk(reflect.ValueOf(c), "config")
+func expandEnv(c *Config, lookup func(string) (string, bool)) error {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	e := &envExpander{
+		seenMissing:    map[string]bool{},
+		seenMissingKey: map[envUndefinedItem]bool{},
+		lookup:         lookup,
+	}
+	e.walk(reflect.ValueOf(c), "config", "")
 	c.envRedact = e.redact
 	if len(e.malformed) > 0 {
-		return fmt.Errorf("malformed ${...} reference in config: %s", strings.Join(e.malformed, "; "))
+		return &envMalformedError{items: e.malformed}
 	}
 	if len(e.missing) > 0 {
-		return fmt.Errorf("undefined environment variable(s) referenced in config: %v", e.missing)
+		return &envUndefinedError{names: e.missing, items: e.missingItems}
 	}
 	return nil
 }
 
 type envExpander struct {
-	missing     []string
-	malformed   []string
-	seenMissing map[string]bool
-	redact      envRedaction
+	lookup         func(string) (string, bool)
+	missing        []string
+	missingItems   []envUndefinedItem
+	malformed      []envMalformedItem
+	seenMissing    map[string]bool
+	seenMissingKey map[envUndefinedItem]bool
+	redact         envRedaction
 }
 
 // envRedaction remembers what expansion put into the Config, so text built
@@ -151,9 +161,9 @@ func replaceLongestFirst(msg string, m map[string]string, repl func(string) stri
 }
 
 // walk recurses into v, expanding any string it finds. path is a
-// human-readable label (not necessarily valid Go/YAML syntax) used only for
-// error messages.
-func (e *envExpander) walk(v reflect.Value, path string) {
+// human-readable label (not necessarily valid Go/YAML syntax) used for
+// error messages; key is the dotted config key for Problem.Key.
+func (e *envExpander) walk(v reflect.Value, path, key string) {
 	if !v.IsValid() {
 		return
 	}
@@ -162,7 +172,7 @@ func (e *envExpander) walk(v reflect.Value, path string) {
 		if v.IsNil() {
 			return
 		}
-		e.walk(v.Elem(), path)
+		e.walk(v.Elem(), path, key)
 
 	case reflect.Struct:
 		t := v.Type()
@@ -171,49 +181,58 @@ func (e *envExpander) walk(v reflect.Value, path string) {
 			if sf.PkgPath != "" {
 				continue // unexported: not settable, and not user-facing data
 			}
-			e.walk(v.Field(i), path+"."+fieldLabel(sf))
+			label := fieldLabel(sf)
+			nextKey := label
+			if key != "" {
+				nextKey = key + "." + label
+			}
+			e.walk(v.Field(i), path+"."+label, nextKey)
 		}
 
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < v.Len(); i++ {
-			e.walk(v.Index(i), fmt.Sprintf("%s[%d]", path, i))
+			e.walk(v.Index(i), fmt.Sprintf("%s[%d]", path, i), fmt.Sprintf("%s[%d]", key, i))
 		}
 
 	case reflect.Map:
-		e.walkMap(v, path)
+		e.walkMap(v, path, key)
 
 	case reflect.String:
-		e.expandString(v, path)
+		e.expandString(v, path, key)
 	}
 }
 
 // walkMap expands every value of a map.
-func (e *envExpander) walkMap(v reflect.Value, path string) {
+func (e *envExpander) walkMap(v reflect.Value, path, key string) {
 	if v.IsNil() {
 		return
 	}
 	iter := v.MapRange()
 	for iter.Next() {
-		key := iter.Key()
+		mk := iter.Key()
 		mv := iter.Value()
-		elemPath := fmt.Sprintf("%s[%v]", path, key.Interface())
+		elemPath := fmt.Sprintf("%s[%v]", path, mk.Interface())
+		elemKey := fmt.Sprintf("%v", mk.Interface())
+		if key != "" {
+			elemKey = fmt.Sprintf("%s.%v", key, mk.Interface())
+		}
 		if mv.Kind() == reflect.Ptr || mv.Kind() == reflect.Interface {
 			// Pointer/interface map values reference shared memory, so
 			// walking them in place mutates the real data.
-			e.walk(mv, elemPath)
+			e.walk(mv, elemPath, elemKey)
 			continue
 		}
 		// Non-pointer map values aren't addressable straight out of the
 		// map; expand a settable copy and write it back.
 		nv := reflect.New(mv.Type()).Elem()
 		nv.Set(mv)
-		e.walk(nv, elemPath)
-		v.SetMapIndex(key, nv)
+		e.walk(nv, elemPath, elemKey)
+		v.SetMapIndex(mk, nv)
 	}
 }
 
 // expandString expands the ${VAR} references in one settable string.
-func (e *envExpander) expandString(v reflect.Value, path string) {
+func (e *envExpander) expandString(v reflect.Value, path, key string) {
 	if !v.CanSet() {
 		return
 	}
@@ -222,16 +241,24 @@ func (e *envExpander) expandString(v reflect.Value, path string) {
 		return
 	}
 	if snippet, ok := malformedRef(orig); ok {
-		e.malformed = append(e.malformed, fmt.Sprintf("%q in %s", snippet, path))
+		e.malformed = append(e.malformed, envMalformedItem{
+			key:  key,
+			text: fmt.Sprintf("%q in %s", snippet, path),
+		})
 		return
 	}
 	expanded := envRef.ReplaceAllStringFunc(orig, func(m string) string {
 		name := envRef.FindStringSubmatch(m)[1]
-		val, ok := os.LookupEnv(name)
+		val, ok := e.lookup(name)
 		if !ok {
 			if !e.seenMissing[name] {
 				e.seenMissing[name] = true
 				e.missing = append(e.missing, name)
+			}
+			item := envUndefinedItem{name: name, key: key}
+			if !e.seenMissingKey[item] {
+				e.seenMissingKey[item] = true
+				e.missingItems = append(e.missingItems, item)
 			}
 			return m
 		}

@@ -9,11 +9,17 @@ import (
 
 // Load reads and parses the config file at path.
 func Load(path string) (*Config, error) {
+	return LoadWithEnv(path, os.LookupEnv)
+}
+
+// LoadWithEnv reads and parses the config file at path, resolving ${VAR}
+// references through lookup (defaults to os.LookupEnv when nil).
+func LoadWithEnv(path string, lookup func(string) (string, bool)) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read config: %w", err)
+		return nil, &readError{prefix: "read config", err: err}
 	}
-	return Parse(data)
+	return ParseWithEnv(data, lookup)
 }
 
 // Parse strictly unmarshals the raw YAML (unknown keys are errors, reported
@@ -32,11 +38,17 @@ func Load(path string) (*Config, error) {
 // Parse never panics on any input: a bad file is an error, because the
 // reload goroutine (Watch) runs it on whatever an operator saved.
 func Parse(data []byte) (*Config, error) {
+	return ParseWithEnv(data, os.LookupEnv)
+}
+
+// ParseWithEnv is Parse with a caller-supplied ${VAR} lookup function
+// (defaults to os.LookupEnv when nil).
+func ParseWithEnv(data []byte, lookup func(string) (string, bool)) (*Config, error) {
 	var c Config
 	if err := unmarshalStrict(data, &c); err != nil {
 		return nil, err
 	}
-	if err := expandEnv(&c); err != nil {
+	if err := expandEnv(&c, lookup); err != nil {
 		return nil, err
 	}
 	withDefaults(&c)
@@ -46,6 +58,8 @@ func Parse(data []byte) (*Config, error) {
 	return &c, nil
 }
 
+const decoderPanicMsg = "malformed YAML (the decoder failed on this input; check tags such as !foo and indentation)"
+
 // unmarshalStrict is the strict YAML step. goccy/go-yaml v1.19.2 panics on
 // some malformed tags (a nil dereference in ast.(*ArrayNodeIter).Len, audit
 // P3-CORE-001), so a panic from the decoder is turned into a parse error
@@ -54,11 +68,18 @@ func Parse(data []byte) (*Config, error) {
 func unmarshalStrict(data []byte, c *Config) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("parse config: malformed YAML (the decoder failed on this input; check tags such as !foo and indentation)")
+			err = &parseError{
+				text: "parse config: " + decoderPanicMsg,
+				raw:  decoderPanicMsg,
+			}
 		}
 	}()
 	if uerr := yaml.UnmarshalWithOptions(data, c, yaml.Strict()); uerr != nil {
-		return fmt.Errorf("parse config:\n%s", yaml.FormatError(uerr, false, true))
+		return &parseError{
+			text: fmt.Sprintf("parse config:\n%s", yaml.FormatError(uerr, false, true)),
+			raw:  uerr.Error(),
+			err:  uerr,
+		}
 	}
 	return nil
 }

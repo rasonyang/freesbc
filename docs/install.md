@@ -1,6 +1,6 @@
 # Installing FreeSBC
 
-FreeSBC is one static binary. It installs in one of three ways: the [install script](#install-script), a [release download](#release-download) checked by hand, or a [build from source](#build-from-source). After that, [`freesbc init`](#freesbc-init) writes a first config, and on Linux the [systemd unit](#run-as-a-systemd-service) runs it as a service. Every config key is in [config.md](config.md); the switch-side setup is in [edge.md](edge.md#switch-side-requirements).
+FreeSBC is one static binary. It installs in one of three ways: the [install script](#install-script), a [release download](#release-download) checked by hand, or a [build from source](#build-from-source). After that, [`freesbc init`](#freesbc-init) writes a first config, and on Linux the [systemd unit](#run-as-a-systemd-service) runs it as a service. Every config key is in [config.md](config.md); the CLI flags, `--json` output and exit codes are in [cli.md](cli.md); the switch-side setup is in [edge.md](edge.md#switch-side-requirements).
 
 > **Read before exposing FreeSBC to the public internet:** [design.md](design.md) (networking and deployment topology, security model) and [edge.md](edge.md) (switch-side requirements).
 
@@ -231,13 +231,13 @@ journalctl -u freesbc -f
 
 ### Environment file
 
-For `${VAR}` values such as `admin.password_hash`, put `KEY=value` lines in `/etc/freesbc/freesbc.env` (same owner and mode, `root:freesbc` 0640); the unit reads it if present (`EnvironmentFile=-`). `freesbc check` does not read that file, so check such a config with (add `--deploy --local-addresses` as above):
+For `${VAR}` values such as `admin.password_hash`, put `KEY=value` lines in `/etc/freesbc/freesbc.env` (same owner and mode, `root:freesbc` 0640); the unit reads it if present (`EnvironmentFile=-`). Pass `--env-file` to `freesbc check` so it loads the same variables without exporting them into the shell or process arguments (add `--deploy --local-addresses` as above):
 
 ```sh
-env $(grep -v '^#' /etc/freesbc/freesbc.env) /usr/local/bin/freesbc check -c /etc/freesbc/freesbc.yaml
+/usr/local/bin/freesbc check -c /etc/freesbc/freesbc.yaml --env-file /etc/freesbc/freesbc.env
 ```
 
-Do not `. freesbc.env` instead: the shell would expand the `$` in a bcrypt hash.
+Do not `. freesbc.env` instead: the shell would expand the `$` in a bcrypt hash. See [cli.md](cli.md#environment-file---env-file) for the supported `EnvironmentFile` syntax.
 
 ### UDP socket buffers
 
@@ -269,7 +269,7 @@ What a restart loses (all of it is in memory): client bindings (a client that ho
 
 1. Note the running version (`curl` the admin API's `/api/status`, field `version`: `freesbc version` prints the binary on disk, not the process) and keep the current binary: `cp -p /usr/local/bin/freesbc /usr/local/bin/freesbc.prev`.
 2. Install the new binary: `curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install.sh | sh`, or `... | FREESBC_VERSION=vX.Y.Z sh` for a tag. The running process is not disturbed. As root on systemd the script also rewrites the unit file and runs `systemctl daemon-reload`; it does not restart anything.
-3. Check the config with the new binary, as the service user, so a problem fails now and not during the outage: `sudo -u freesbc /usr/local/bin/freesbc check --deploy --local-addresses -c /etc/freesbc/freesbc.yaml` (with an environment file, run it as in [Environment file](#environment-file)). `--deploy` opens the TLS, CA and HEP files the way `run` does, which plain `check` does not; it binds no configured port, so it is safe next to the running process. Stop here on a failure: nothing has been refused yet.
+3. Check the config with the new binary, as the service user, so a problem fails now and not during the outage: `sudo -u freesbc /usr/local/bin/freesbc check --deploy --local-addresses -c /etc/freesbc/freesbc.yaml` (with an environment file, add `--env-file /etc/freesbc/freesbc.env`; see [Environment file](#environment-file)). `--deploy` opens the TLS, CA and HEP files the way `run` does, which plain `check` does not; it binds no configured port, so it is safe next to the running process. Stop here on a failure: nothing has been refused yet.
 4. Run the script below. It drains, waits for `active_calls` to reach 0 until its deadline, restarts, and prints the running version and the drain state. At the deadline it stops without restarting and leaves the drain on, and you choose: restart anyway (every call still up is ended with a BYE, as above), or `DELETE /api/drain` to go back to normal.
 5. Make one test call, through each path you use (carrier and client).
 6. To roll back, install the previous release (`... | FREESBC_VERSION=<previous tag> sh`; a release up to v0.6.1 has no signature bundle; the default `FREESBC_VERIFY=auto` says so and goes on) or copy `freesbc.prev` back over `/usr/local/bin/freesbc`, then repeat steps 3 to 5. A downgrade needs no config change unless a key was added in between: strict YAML makes the old binary's `check` reject it (an unknown key), and the check says which.

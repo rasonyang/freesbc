@@ -46,7 +46,7 @@ func (c *Config) validate() error {
 	c.validateSockets(fail)
 
 	if len(errs) > 0 {
-		return errors.New(strings.Join(errs, "\n"))
+		return &validationError{lines: errs}
 	}
 	return nil
 }

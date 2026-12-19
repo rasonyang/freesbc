@@ -46,11 +46,11 @@ func setPrivate(t *testing.T, port int) {
 // TestCheckExamples is the guard on the shipped example: it must keep
 // loading and validating exactly as `freesbc check` runs it.
 func TestCheckExamples(t *testing.T) {
-	if _, err := Check(filepath.Join("..", "..", "freesbc.example.yaml")); err != nil {
-		t.Errorf("Check(freesbc.example.yaml): %v", err)
+	if _, err := CheckConfig(CheckOptions{Path: filepath.Join("..", "..", "freesbc.example.yaml")}); err != nil {
+		t.Errorf("CheckConfig(freesbc.example.yaml): %v", err)
 	}
-	if _, err := Check(filepath.Join(t.TempDir(), "absent.yaml")); err == nil {
-		t.Error("Check on a missing file must fail")
+	if _, err := CheckConfig(CheckOptions{Path: filepath.Join(t.TempDir(), "absent.yaml")}); err == nil {
+		t.Error("CheckConfig on a missing file must fail")
 	}
 }
 
@@ -207,16 +207,16 @@ func TestCheckNATNote(t *testing.T) {
 		}
 		return p
 	}
-	note, err := Check(write(", bind: 172.20.0.4"))
+	res, err := CheckConfig(CheckOptions{Path: write(", bind: 172.20.0.4")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, w := range []string{"NAT mode: advertised public endpoint = 203.0.113.7", "REQUIRED forwards -> 172.20.0.4", "udp/5060", "(rtp)"} {
-		if !strings.Contains(note, w) {
-			t.Errorf("note lacks %q:\n%s", w, note)
+		if !strings.Contains(res.Note, w) {
+			t.Errorf("note lacks %q:\n%s", w, res.Note)
 		}
 	}
-	if note, err := Check(write("")); err != nil || note != "" {
-		t.Errorf("non-NAT Check = %q, %v; want empty note", note, err)
+	if res, err := CheckConfig(CheckOptions{Path: write("")}); err != nil || res.Note != "" {
+		t.Errorf("non-NAT CheckConfig = %q, %v; want empty note", res.Note, err)
 	}
 }
