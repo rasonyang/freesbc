@@ -83,10 +83,11 @@ func TestCheckDeploySuccess(t *testing.T) {
     sys: { host: "sip.sys.test:5061", transport: tls }
 tls: { cert: %q, key: %q }
 `, ca, ccert, ckey, cert, key))
-	report, _, err := CheckDeploy(cfg, false)
+	res, err := CheckConfig(CheckOptions{Path: cfg, Deploy: true})
 	if err != nil {
-		t.Fatalf("CheckDeploy: %v\n%s", err, report)
+		t.Fatalf("CheckConfig: %v\n%s", err, res.Report)
 	}
+	report := res.Report
 	for _, want := range []string{
 		"config OK",
 		"tls.cert/tls.key: loaded", "subject:   CN=soon", "DNS:soon.example.test", "IP:192.0.2.9", "issuer:    CN=soon", "not after:",
@@ -135,9 +136,9 @@ func TestCheckDeployFailures(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := CheckDeploy(deployConfig(t, tc.yaml), false)
+			_, err := CheckConfig(CheckOptions{Path: deployConfig(t, tc.yaml), Deploy: true})
 			if err == nil {
-				t.Fatal("CheckDeploy passed; want an error")
+				t.Fatal("CheckConfig passed; want an error")
 			}
 			for _, w := range tc.want {
 				if !strings.Contains(err.Error(), w) {
@@ -156,7 +157,7 @@ func TestCheckDeployCollectsAllFailures(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "absent.pem")
 	cfg := deployConfig(t, fmt.Sprintf("  carriers:\n    acme: { host: \"sip.acme.test:5061\", transport: tls, ca_file: %q }\ntls: { cert: %q, key: %q }\n", missing, missing, missing))
-	_, _, err := CheckDeploy(cfg, false)
+	_, err := CheckConfig(CheckOptions{Path: cfg, Deploy: true})
 	if err == nil || !strings.Contains(err.Error(), "edge.carriers.acme.ca_file") || !strings.Contains(err.Error(), "tls.cert/tls.key") {
 		t.Fatalf("want both failures, got %v", err)
 	}
@@ -165,14 +166,14 @@ func TestCheckDeployCollectsAllFailures(t *testing.T) {
 func TestCheckDeployLocalAddresses(t *testing.T) {
 	p := deployConfig(t, "")
 	// private.ip 192.0.2.250 is TEST-NET-1: never local.
-	report, _, err := CheckDeploy(p, true)
+	res, err := CheckConfig(CheckOptions{Path: p, Deploy: true, LocalAddresses: true})
 	if err == nil || !strings.Contains(err.Error(), "private.ip 192.0.2.250") || strings.Contains(err.Error(), "public.bind") {
 		t.Fatalf("want only private.ip to fail, got %v", err)
 	}
-	if !strings.Contains(report, "public.bind 127.0.0.1: on interface ") {
-		t.Errorf("report does not name the interface:\n%s", report)
+	if !strings.Contains(res.Report, "public.bind 127.0.0.1: on interface ") {
+		t.Errorf("report does not name the interface:\n%s", res.Report)
 	}
-	if _, _, err := CheckDeploy(p, false); err != nil {
+	if _, err := CheckConfig(CheckOptions{Path: p, Deploy: true}); err != nil {
 		t.Errorf("without --local-addresses the addresses are not checked: %v", err)
 	}
 }

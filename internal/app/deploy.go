@@ -59,6 +59,14 @@ type CheckResult struct {
 // --deploy / --local-addresses) and returns both structured results and the
 // existing text output. Any error is returned as *Errors so callers get
 // structured codes alongside the unchanged text.
+//
+// With Deploy, it opens what `run` opens (the tls pair, every tls carrier's
+// ca_file and client pair, the HEP TLS files and, with LocalAddresses, the
+// bind addresses), binds no configured port, resolves no name and contacts no
+// peer (an unaliased 127/8 address is probed with a bind on an ephemeral port,
+// as run does), and collects every failure. Expanded ${VAR} values are
+// redacted from both text and structured output; private keys are never
+// printed.
 func CheckConfig(opts CheckOptions) (CheckResult, error) {
 	lookup, err := LoadEnvLookup(opts.EnvFile)
 	if err != nil {
@@ -99,31 +107,6 @@ func CheckConfig(opts CheckOptions) (CheckResult, error) {
 	return res, nil
 }
 
-// CheckDeploy is Check plus what `run` would open: the tls pair, every tls
-// carrier's ca_file and client pair, the HEP TLS files and, with
-// localAddresses, the bind addresses. It binds no configured port, resolves
-// no name and contacts no peer (an unaliased 127/8 address is probed with a
-// bind on an ephemeral port, as run does). Every failure is collected, not
-// just the first. report is the "config OK" line and the findings, one block
-// per file. err (nil when all checks passed) joins the failures and is
-// returned even when report is not empty. note is advice that never fails the
-// check: the NAT checklist and, on Linux, a line per UDP socket buffer cap
-// (net.core.rmem_max, wmem_max) below what every UDP SIP socket requests
-// (udpBufferNote). A config that does not load returns that error with an
-// empty report. Private keys are never printed.
-func CheckDeploy(path string, localAddresses bool) (report, note string, err error) {
-	cfg, err := config.Load(path)
-	if err != nil {
-		return "", "", err
-	}
-	return checkDeploy(path, cfg, localAddresses, time.Now(), runtime.GOOS, os.ReadFile)
-}
-
-func checkDeploy(path string, cfg *config.Config, localAddresses bool, now time.Time, goos string, read func(string) ([]byte, error)) (report, note string, err error) {
-	report, note, _, _, _, err = checkDeployDetailed(path, cfg, localAddresses, now, goos, read)
-	return report, note, err
-}
-
 func checkDeployDetailed(path string, cfg *config.Config, localAddresses bool, now time.Time, goos string, read func(string) ([]byte, error)) (report, note string, findings []DeployFinding, certs []DeployCert, appErrs []Error, err error) {
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s: config OK\n", path)
@@ -131,7 +114,7 @@ func checkDeployDetailed(path string, cfg *config.Config, localAddresses bool, n
 	certs = []DeployCert{}
 	var errs []error
 	addErr := func(key, msg string, textErr error) {
-		errs = append(errs, textErr)
+		errs = append(errs, errors.New(cfg.RedactEnv(textErr.Error())))
 		redacted := cfg.RedactEnv(msg)
 		findings = append(findings, DeployFinding{Severity: "error", Key: key, Message: redacted})
 		appErrs = append(appErrs, Error{Code: CodeCheckFailed, Key: key, Message: redacted})
@@ -190,7 +173,7 @@ func checkDeployDetailed(path string, cfg *config.Config, localAddresses bool, n
 		} else if _, err := edge.LoadCAPool(c.CAFile); err != nil {
 			fail(key+".ca_file", c.CAFile, err)
 		} else {
-			fmt.Fprintf(&out, "%s.ca_file %s: loaded\n", key, c.CAFile)
+			fmt.Fprintf(&out, "%s.ca_file %s: loaded\n", key, cfg.RedactEnv(c.CAFile))
 			findings = append(findings, DeployFinding{Severity: "ok", Key: key + ".ca_file", Message: "loaded"})
 		}
 		if c.ClientCert != "" {
@@ -209,7 +192,7 @@ func checkDeployDetailed(path string, cfg *config.Config, localAddresses bool, n
 				out.WriteString("hep.tls.ca: unset, system roots\n")
 				findings = append(findings, DeployFinding{Severity: "ok", Key: "hep.tls.ca", Message: "unset, system roots"})
 			} else {
-				fmt.Fprintf(&out, "hep.tls.ca %s: loaded\n", ca)
+				fmt.Fprintf(&out, "hep.tls.ca %s: loaded\n", cfg.RedactEnv(ca))
 				findings = append(findings, DeployFinding{Severity: "ok", Key: "hep.tls.ca", Message: "loaded"})
 			}
 			for _, c := range conf.Certificates {
@@ -223,7 +206,9 @@ func checkDeployDetailed(path string, cfg *config.Config, localAddresses bool, n
 			ip  netip.Addr
 		}{{"public.bind", cfg.PublicBind()}, {"private.ip", cfg.PrivateIP()}} {
 			if iface, err := edge.CheckLocalAddr(a.key, a.ip); err != nil {
-				addErr(a.key, err.Error(), err)
+				msg := strings.TrimPrefix(err.Error(), "proxy: ")
+				msg = strings.TrimPrefix(msg, a.key+" ")
+				addErr(a.key, msg, err)
 			} else {
 				fmt.Fprintf(&out, "%s %s: on interface %s\n", a.key, a.ip, iface)
 				findings = append(findings, DeployFinding{

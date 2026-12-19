@@ -209,6 +209,9 @@ edge:
 	if env.OK || env.Exit != 1 || len(env.Errors) != 1 || env.Errors[0].Code != app.CodeCheckFailed || env.Errors[0].Key != "private.ip" {
 		t.Fatalf("unexpected error envelope: %+v", env)
 	}
+	if strings.HasPrefix(env.Errors[0].Message, "proxy:") || strings.HasPrefix(env.Errors[0].Message, "private.ip") {
+		t.Errorf("local-addresses JSON error repeats prefix/key: %q", env.Errors[0].Message)
+	}
 }
 
 func TestCheckJSONUnknownKey(t *testing.T) {
@@ -789,5 +792,29 @@ func TestSplitFlagsAndPosInterleaved(t *testing.T) {
 	wantPos := []string{"pos1", "pos2", "--not-a-flag", "-"}
 	if strings.Join(pos, "|") != strings.Join(wantPos, "|") {
 		t.Errorf("pos=%q, want %q", pos, wantPos)
+	}
+}
+
+func TestFlagValueNamedJSONDoesNotEnableJSONMode(t *testing.T) {
+	// `-c --json` uses "--json" as the config path, not as the --json flag.
+	code, out, errOut := runCLI("check", "-c", "--json")
+	if code != 1 {
+		t.Fatalf("exit %d, want 1; stdout=%q stderr=%q", code, out, errOut)
+	}
+	if out != "" {
+		t.Errorf("expected empty stdout in text mode, got %q", out)
+	}
+	if !strings.Contains(errOut, "read config:") {
+		t.Errorf("expected read config text error on stderr, got %q", errOut)
+	}
+
+	// Passing an actual --json flag after `-c --json` enables JSON mode.
+	code, out, _ = runCLI("check", "-c", "--json", "--json")
+	if code != 1 {
+		t.Fatalf("exit %d, want 1; stdout=%q", code, out)
+	}
+	env := parseJSONLine(t, out)
+	if env.OK || env.Command != "check" || env.Exit != 1 || len(env.Errors) != 1 || env.Errors[0].Code != app.CodeReadFailed {
+		t.Fatalf("unexpected envelope: %+v", env)
 	}
 }

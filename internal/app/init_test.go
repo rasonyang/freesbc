@@ -61,7 +61,7 @@ func TestInitTopologies(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			o, lookups := fakeInit(t, tc.priv, tc.route, tc.pub)
 			o.Switch = "10.77.0.10"
-			if err := Init(context.Background(), o); err != nil {
+			if _, err := InitConfig(context.Background(), o); err != nil {
 				t.Fatal(err)
 			}
 			c := parseFile(t, o.Path)
@@ -93,7 +93,7 @@ func TestInitTopologies(t *testing.T) {
 func TestInitExplicitValuesSkipDetection(t *testing.T) {
 	o, lookups := fakeInit(t, "10.9.9.9", "172.16.0.1", "198.51.100.1")
 	o.Switch, o.PrivateIP, o.PublicIP, o.PublicBind, o.UDPPort = "10.0.0.5:5070", "10.0.0.2", "203.0.113.7", "192.0.2.10", 5080
-	if err := Init(context.Background(), o); err != nil {
+	if _, err := InitConfig(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	c := parseFile(t, o.Path)
@@ -110,7 +110,7 @@ func TestInitNoPublicLookup(t *testing.T) {
 	o.Switch, o.NoPublicLookup = "10.0.0.5:5060", true
 	var errOut strings.Builder
 	o.Err = &errOut
-	if err := Init(context.Background(), o); err != nil {
+	if _, err := InitConfig(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	if *lookups != 0 {
@@ -126,7 +126,7 @@ func TestInitLookupNoticeNamesService(t *testing.T) {
 	o.Switch = "10.0.0.5"
 	var errOut strings.Builder
 	o.Err = &errOut
-	if err := Init(context.Background(), o); err != nil {
+	if _, err := InitConfig(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(errOut.String(), "api.ipify.org") || !strings.Contains(errOut.String(), "--no-public-lookup") {
@@ -140,7 +140,7 @@ func TestInitRefusesExistingFile(t *testing.T) {
 	if err := os.WriteFile(o.Path, []byte("keep me"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := Init(context.Background(), o)
+	_, err := InitConfig(context.Background(), o)
 	if !errors.Is(err, ErrInitFileExists) || !strings.Contains(err.Error(), o.Path) {
 		t.Fatalf("err = %v, want refusal naming the path", err)
 	}
@@ -163,7 +163,7 @@ func TestInitNonInteractiveNeedsSwitchAndNeverReads(t *testing.T) {
 	o, _ := fakeInit(t, "10.0.0.2", "192.0.2.10", "203.0.113.7")
 	o.In = failReader{t}
 	o.ReadPassword = func() (string, error) { t.Error("password read"); return "", nil }
-	err := Init(context.Background(), o)
+	_, err := InitConfig(context.Background(), o)
 	if err == nil || !strings.Contains(err.Error(), "switch") {
 		t.Fatalf("err = %v, want missing switch error", err)
 	}
@@ -175,7 +175,7 @@ func TestInitNonInteractiveNeedsSwitchAndNeverReads(t *testing.T) {
 func TestInitPrivateEqualsBind(t *testing.T) {
 	o, _ := fakeInit(t, "10.0.0.2", "10.0.0.2", "")
 	o.Switch, o.NoPublicLookup = "10.0.0.5", true
-	err := Init(context.Background(), o)
+	_, err := InitConfig(context.Background(), o)
 	if err == nil || !strings.Contains(err.Error(), "second IP") {
 		t.Fatalf("err = %v, want second-IP error", err)
 	}
@@ -186,7 +186,7 @@ func TestInitPrivateEqualsBind(t *testing.T) {
 	// bind defaulting to public.ip counts as well.
 	o, _ = fakeInit(t, "10.0.0.2", "", "")
 	o.Switch, o.PublicIP = "10.0.0.5", "10.0.0.2"
-	if err := Init(context.Background(), o); err == nil || !strings.Contains(err.Error(), "second IP") {
+	if _, err := InitConfig(context.Background(), o); err == nil || !strings.Contains(err.Error(), "second IP") {
 		t.Fatalf("err = %v, want second-IP error", err)
 	}
 }
@@ -194,7 +194,7 @@ func TestInitPrivateEqualsBind(t *testing.T) {
 func TestInitBadSwitch(t *testing.T) {
 	o, _ := fakeInit(t, "10.0.0.2", "192.0.2.10", "")
 	o.Switch = "pbx.example.net:5060"
-	if err := Init(context.Background(), o); err == nil || !strings.Contains(err.Error(), "edge.switch") {
+	if _, err := InitConfig(context.Background(), o); err == nil || !strings.Contains(err.Error(), "edge.switch") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -209,7 +209,7 @@ func TestInitInteractive(t *testing.T) {
 	o.Out = &out
 	pws := []string{"s3cret-pw", "s3cret-pw"}
 	o.ReadPassword = func() (string, error) { p := pws[0]; pws = pws[1:]; return p, nil }
-	if err := Init(context.Background(), o); err != nil {
+	if _, err := InitConfig(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	c := parseFile(t, o.Path)
@@ -237,7 +237,7 @@ func TestInitInteractiveDeclineLookupAndSkipAdmin(t *testing.T) {
 	o.Interactive = true
 	o.In = strings.NewReader("10.0.0.5\n\n\nn\n\n\n")
 	o.ReadPassword = func() (string, error) { return "", nil }
-	if err := Init(context.Background(), o); err != nil {
+	if _, err := InitConfig(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	if *lookups != 0 {
@@ -256,7 +256,7 @@ func TestInitAdminPasswordMismatch(t *testing.T) {
 	o.NoPublicLookup = true
 	pws := []string{"one", "two"}
 	o.ReadPassword = func() (string, error) { p := pws[0]; pws = pws[1:]; return p, nil }
-	if err := Init(context.Background(), o); err == nil || !strings.Contains(err.Error(), "do not match") {
+	if _, err := InitConfig(context.Background(), o); err == nil || !strings.Contains(err.Error(), "do not match") {
 		t.Fatalf("err = %v", err)
 	}
 	if _, serr := os.Stat(o.Path); !errors.Is(serr, os.ErrNotExist) {
@@ -276,7 +276,7 @@ func TestInitPrintsNATChecklist(t *testing.T) {
 			o.Switch = "10.77.0.10"
 			var out strings.Builder
 			o.Out = &out
-			if err := Init(context.Background(), o); err != nil {
+			if _, err := InitConfig(context.Background(), o); err != nil {
 				t.Fatal(err)
 			}
 			if got := strings.Contains(out.String(), "REQUIRED forwards -> 172.31.5.10"); got != tc.want {
@@ -289,7 +289,7 @@ func TestInitPrintsNATChecklist(t *testing.T) {
 func TestInitRTPRange(t *testing.T) {
 	o, _ := fakeInit(t, "10.9.9.9", "172.16.0.1", "198.51.100.1")
 	o.Switch = "10.0.0.5"
-	if err := Init(context.Background(), o); err != nil {
+	if _, err := InitConfig(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	def, _ := os.ReadFile(o.Path)
@@ -303,7 +303,7 @@ func TestInitRTPRange(t *testing.T) {
 	o2, _ := fakeInit(t, "10.9.9.9", "172.16.0.1", "198.51.100.1")
 	o2.Switch = "10.0.0.5"
 	o2.RTP = config.PortRange{Min: 16062, Max: 16090}
-	if err := Init(context.Background(), o2); err != nil {
+	if _, err := InitConfig(context.Background(), o2); err != nil {
 		t.Fatal(err)
 	}
 	if c := parseFile(t, o2.Path); c.RTP != o2.RTP {
@@ -320,7 +320,7 @@ func TestInitRTPInvalidWritesNothing(t *testing.T) {
 	o, _ := fakeInit(t, "10.9.9.9", "172.16.0.1", "198.51.100.1")
 	o.Switch = "10.0.0.5"
 	o.RTP = config.PortRange{Min: 16090, Max: 16062}
-	if err := Init(context.Background(), o); err == nil {
+	if _, err := InitConfig(context.Background(), o); err == nil {
 		t.Fatal("inverted range accepted")
 	}
 	if _, err := os.Stat(o.Path); !errors.Is(err, os.ErrNotExist) {
@@ -333,7 +333,7 @@ func TestInitRTPInvalidWritesNothing(t *testing.T) {
 func TestInitNonInteractiveLookupFailureIsError(t *testing.T) {
 	o, lookups := fakeInit(t, "10.77.0.2", "192.0.2.10", "")
 	o.Switch = "10.77.0.10"
-	err := Init(context.Background(), o)
+	_, err := InitConfig(context.Background(), o)
 	if err == nil {
 		t.Fatal("failed lookup without a terminal returned nil")
 	}
@@ -351,7 +351,7 @@ func TestInitNonInteractiveLookupFailureIsError(t *testing.T) {
 
 	o, lookups = fakeInit(t, "10.77.0.2", "192.0.2.10", "")
 	o.Switch, o.NoPublicLookup = "10.77.0.10", true
-	if err := Init(context.Background(), o); err != nil {
+	if _, err := InitConfig(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	if *lookups != 0 {
@@ -371,7 +371,7 @@ func TestInitInteractiveLookupFailureFallsBack(t *testing.T) {
 	o.ReadPassword = func() (string, error) { return "", nil }
 	var errOut strings.Builder
 	o.Err = &errOut
-	if err := Init(context.Background(), o); err != nil {
+	if _, err := InitConfig(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	if c := parseFile(t, o.Path); c.Public.IP != "192.0.2.10" {

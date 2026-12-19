@@ -43,7 +43,9 @@ Rules:
   always present (empty `[]` when there are no entries).
 - `key` is the dotted config key (for example `public.ip`, `edge.switch[0]`).
   `line` and `column` (1-based; `column` counts characters, not bytes) refer to
-  the YAML file on disk and are omitted when not applicable.
+  the YAML file on disk and are omitted when not applicable. YAML decode errors
+  (`yaml_syntax`, `unknown_key`) carry `line` and `column` without `key`;
+  validation and `${VAR}` errors carry `key` without `line` or `column`.
 - Times are RFC 3339 UTC to the second; durations are whole seconds in
   `*_seconds` fields.
 - No error message carries an excerpt of the config file or an expanded
@@ -103,10 +105,12 @@ after positional arguments (`splitFlagsAndPos`, `cmd/freesbc/cli_dispatch.go`).
 - Blank lines and lines starting with `#` or `;` (after leading spaces or tabs)
   are skipped.
 - Whitespace around `=` and trailing whitespace on the line (including after a
-  closing quote) is trimmed, matching systemd `EnvironmentFile`.
+  closing quote) is trimmed, as in systemd `EnvironmentFile`.
 - One pair of surrounding single (`'...'`) or double (`"..."`) quotes is
   stripped from `VALUE` (spaces inside the quotes are kept); `$` inside values
   (such as bcrypt hashes) is never expanded.
+- Not supported (unlike full systemd `EnvironmentFile`): backslash line
+  continuations, backslash escapes inside quotes, and multi-line quoted values.
 - Any unreadable line returns an `env_malformed` error without echoing any
   value; an unreadable file returns `read_failed`.
 - Values are layered over the process environment through a lookup function
@@ -181,8 +185,9 @@ Write a minimal validated config file (`initCmd`, `cmd/freesbc/cli_init.go`;
 - `--non-interactive`: never prompts and never reads `stdin`, even when `stdin`
   is a terminal. `--json` implies `--non-interactive`.
 - `--dry-run`: validates the generated config and prints the YAML it would
-  write without creating or modifying any file; skips the interactive admin
-  password prompt so no password hash is ever printed.
+  write to `stdout` without creating or modifying any file (interactive prompts
+  go to `stderr` so `stdout` stays valid YAML, and the interactive admin
+  password prompt is skipped so no password hash is ever printed).
 
 JSON `result`: `path`, `written` (bool), `nat_forwards` (array, empty `[]`
 outside NAT mode), and `yaml` (present under `--dry-run`).

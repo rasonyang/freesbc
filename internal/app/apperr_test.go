@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/freesbc/freesbc/internal/config"
 )
 
 func TestCheckConfigDeployFindingsAndCertificates(t *testing.T) {
@@ -58,8 +60,60 @@ func TestCheckConfigDeployFailureCode(t *testing.T) {
 	if len(errs) != 1 || errs[0].Code != CodeCheckFailed || errs[0].Key != "tls.cert/tls.key" {
 		t.Fatalf("unexpected errs: %+v", errs)
 	}
-	if len(res.Findings) != 1 || res.Findings[0].Severity != "error" {
-		t.Fatalf("unexpected findings: %+v", res.Findings)
+	// On Linux, CheckConfig may also append net.core.* UDP buffer warnings, so
+	// check error findings rather than total finding count.
+	var errFindings []DeployFinding
+	for _, f := range res.Findings {
+		if f.Severity == "error" {
+			errFindings = append(errFindings, f)
+		}
+	}
+	if len(errFindings) != 1 || errFindings[0].Key != "tls.cert/tls.key" {
+		t.Fatalf("unexpected error findings: %+v (all: %+v)", errFindings, res.Findings)
+	}
+}
+
+func TestCheckConfigDeployLocalAddressesErrorCleanMessage(t *testing.T) {
+	cfgPath := deployConfig(t, "")
+	_, err := CheckConfig(CheckOptions{Path: cfgPath, Deploy: true, LocalAddresses: true})
+	if err == nil {
+		t.Fatal("want error for non-local 192.0.2.250")
+	}
+	errs := AsErrors(err)
+	if len(errs) != 1 || errs[0].Code != CodeCheckFailed || errs[0].Key != "private.ip" {
+		t.Fatalf("unexpected errs: %+v", errs)
+	}
+	if strings.HasPrefix(errs[0].Message, "proxy:") || strings.HasPrefix(errs[0].Message, "private.ip") {
+		t.Errorf("local-addresses error message repeats prefix/key: %q", errs[0].Message)
+	}
+	if !strings.Contains(errs[0].Message, "192.0.2.250") {
+		t.Errorf("local-addresses error message missing address: %q", errs[0].Message)
+	}
+}
+
+func TestCheckConfigDeployRedactsEnvInTextAndJSON(t *testing.T) {
+	dir := t.TempDir()
+	secretCert := filepath.Join(dir, "secret-cert-path.pem")
+	secretKey := filepath.Join(dir, "secret-key-path.key")
+	envPath := filepath.Join(dir, "freesbc.env")
+	if err := os.WriteFile(envPath, []byte("DEPLOY_TLS_CERT="+secretCert+"\nDEPLOY_TLS_KEY="+secretKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := deployConfig(t, "tls: { cert: \"${DEPLOY_TLS_CERT}\", key: \"${DEPLOY_TLS_KEY}\" }\n")
+	res, err := CheckConfig(CheckOptions{Path: cfgPath, Deploy: true, EnvFile: envPath})
+	if err == nil {
+		t.Fatal("want deploy error for missing cert")
+	}
+	if strings.Contains(err.Error(), "secret-cert-path.pem") || strings.Contains(err.Error(), "secret-key-path.key") {
+		t.Errorf("text error leaked expanded ${VAR} path: %v", err)
+	}
+	if strings.Contains(res.Report, "secret-cert-path.pem") || strings.Contains(res.Report, "secret-key-path.key") {
+		t.Errorf("text report leaked expanded ${VAR} path: %s", res.Report)
+	}
+	for _, e := range AsErrors(err) {
+		if strings.Contains(e.Message, "secret-cert-path.pem") || strings.Contains(e.Message, "secret-key-path.key") {
+			t.Errorf("structured error leaked expanded ${VAR} path: %+v", e)
+		}
 	}
 }
 
@@ -138,21 +192,19 @@ func TestInitConfigDryRunAndFileExists(t *testing.T) {
 		t.Fatalf("dry-run modified existing file: %q", data)
 	}
 
-	// Interactive --dry-run skips the admin password prompt so no hash is printed.
+	// Interactive --dry-run prompts on Err, keeps Out pure valid YAML, and skips
+	// the admin password prompt so no hash is printed.
 	out.Reset()
+	var errOut bytes.Buffer
 	pwCalled := false
 	dryIntRes, err := InitConfig(context.Background(), InitOptions{
 		Path:           filepath.Join(dir, "interactive-dry.yaml"),
-		Switch:         "10.77.0.10:5060",
-		PrivateIP:      "10.77.0.2",
-		PublicIP:       "203.0.113.7",
-		PublicBind:     "203.0.113.7",
-		UDPPort:        5060,
 		NoPublicLookup: true,
 		Interactive:    true,
 		DryRun:         true,
-		In:             strings.NewReader(""),
+		In:             strings.NewReader("10.77.0.10:5060\n10.77.0.2\n203.0.113.7\n203.0.113.7\n5060\n"),
 		Out:            &out,
+		Err:            &errOut,
 		ReadPassword: func() (string, error) {
 			pwCalled = true
 			return "secret", nil
@@ -163,6 +215,15 @@ func TestInitConfigDryRunAndFileExists(t *testing.T) {
 	}
 	if pwCalled {
 		t.Error("interactive --dry-run must not prompt for admin password")
+	}
+	if !strings.Contains(errOut.String(), "edge.switch") {
+		t.Errorf("expected interactive prompts on Err, got %q", errOut.String())
+	}
+	if out.String() != dryIntRes.YAML {
+		t.Errorf("stdout under interactive --dry-run mixed non-YAML output:\n%s", out.String())
+	}
+	if _, perr := config.Parse(out.Bytes()); perr != nil {
+		t.Errorf("stdout under interactive --dry-run is not valid YAML: %v\n%s", perr, out.String())
 	}
 	if strings.Contains(out.String(), "password_hash") || strings.Contains(dryIntRes.YAML, "password_hash") {
 		t.Errorf("interactive --dry-run output contains password_hash:\n%s", out.String())

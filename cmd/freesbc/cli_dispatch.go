@@ -81,15 +81,11 @@ type cliCtx struct {
 }
 
 // newFlagSet builds a FlagSet for this command, automatically registering
-// --json when AllowJSON is true and suppressing FlagSet's own error output in
-// JSON mode so flag errors go only into the JSON envelope.
+// --json when AllowJSON is true. Output suppression for JSON mode is applied
+// in parseFlags once all command flags are registered.
 func (c *cliCtx) newFlagSet() *flag.FlagSet {
 	fs := flag.NewFlagSet(c.Command, flag.ContinueOnError)
-	if c.JSON {
-		fs.SetOutput(io.Discard)
-	} else {
-		fs.SetOutput(c.Stderr)
-	}
+	fs.SetOutput(c.Stderr)
 	if c.AllowJSON {
 		var unused bool
 		fs.BoolVar(&unused, "json", false, "output one line of compact JSON")
@@ -98,9 +94,20 @@ func (c *cliCtx) newFlagSet() *flag.FlagSet {
 }
 
 // parseFlags parses flags that may appear before or after positional arguments
-// using stdlib flag. On flag error it writes the error (JSON envelope or
-// already-printed FlagSet output) and returns ok=false with the exit code.
+// using stdlib flag. It determines JSON mode using the registered FlagSet so a
+// value-taking flag like `-c --json` is never misread as the --json flag. On
+// flag error it writes the error (JSON envelope or already-printed FlagSet
+// output) and returns ok=false with the exit code.
 func (c *cliCtx) parseFlags(fs *flag.FlagSet) (pos []string, exit int, ok bool) {
+	c.JSON = c.AllowJSON && hasJSONFlag(fs, c.Args)
+	if c.Out != nil {
+		c.Out.json = c.JSON
+	}
+	if c.JSON {
+		fs.SetOutput(io.Discard)
+	} else {
+		fs.SetOutput(c.Stderr)
+	}
 	flagArgs, posArgs := splitFlagsAndPos(fs, c.Args)
 	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -118,6 +125,40 @@ func (c *cliCtx) parseFlags(fs *flag.FlagSet) (pos []string, exit int, ok bool) 
 		return nil, ExitUsage, false
 	}
 	return posArgs, ExitOK, true
+}
+
+// hasJSONFlag scans args (before "--") for --json or -json as an actual flag,
+// skipping values that belong to value-taking flags registered in fs (such as
+// `-c --json`).
+func hasJSONFlag(fs *flag.FlagSet, args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return false
+		}
+		if len(a) <= 1 || a[0] != '-' {
+			continue
+		}
+		if a == "--json" || a == "-json" {
+			return true
+		}
+		if v, ok := strings.CutPrefix(a, "--json="); ok {
+			return !isFalseLiteral(v)
+		}
+		if v, ok := strings.CutPrefix(a, "-json="); ok {
+			return !isFalseLiteral(v)
+		}
+		name := strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")
+		if strings.Contains(name, "=") || name == "h" || name == "help" {
+			continue
+		}
+		if f := fs.Lookup(name); f != nil {
+			if bf, ok := f.Value.(boolFlagger); !ok || !bf.IsBoolFlag() {
+				i++
+			}
+		}
+	}
+	return false
 }
 
 // wantsJSON scans argv (before any "--" terminator) for --json or -json so
