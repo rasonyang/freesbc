@@ -129,24 +129,28 @@ func (c *cliCtx) parseFlags(fs *flag.FlagSet) (pos []string, exit int, ok bool) 
 
 // hasJSONFlag scans args (before "--") for --json or -json as an actual flag,
 // skipping values that belong to value-taking flags registered in fs (such as
-// `-c --json`).
+// `-c --json`). Like stdlib flag, the last occurrence wins.
 func hasJSONFlag(fs *flag.FlagSet, args []string) bool {
+	found := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
-			return false
+			break
 		}
 		if len(a) <= 1 || a[0] != '-' {
 			continue
 		}
 		if a == "--json" || a == "-json" {
-			return true
+			found = true
+			continue
 		}
 		if v, ok := strings.CutPrefix(a, "--json="); ok {
-			return !isFalseLiteral(v)
+			found = !isFalseLiteral(v)
+			continue
 		}
 		if v, ok := strings.CutPrefix(a, "-json="); ok {
-			return !isFalseLiteral(v)
+			found = !isFalseLiteral(v)
+			continue
 		}
 		name := strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")
 		if strings.Contains(name, "=") || name == "h" || name == "help" {
@@ -158,27 +162,31 @@ func hasJSONFlag(fs *flag.FlagSet, args []string) bool {
 			}
 		}
 	}
-	return false
+	return found
 }
 
-// wantsJSON scans argv (before any "--" terminator) for --json or -json so
-// JSON mode is active before flag parsing runs.
+// wantsJSON scans argv (before any "--" terminator) for --json or -json when
+// no command FlagSet is available yet (unknown command or top-level help).
 func wantsJSON(args []string) bool {
+	found := false
 	for _, a := range args {
 		if a == "--" {
-			return false
+			break
 		}
 		if a == "--json" || a == "-json" {
-			return true
+			found = true
+			continue
 		}
 		if v, ok := strings.CutPrefix(a, "--json="); ok {
-			return !isFalseLiteral(v)
+			found = !isFalseLiteral(v)
+			continue
 		}
 		if v, ok := strings.CutPrefix(a, "-json="); ok {
-			return !isFalseLiteral(v)
+			found = !isFalseLiteral(v)
+			continue
 		}
 	}
-	return false
+	return found
 }
 
 func isFalseLiteral(v string) bool {

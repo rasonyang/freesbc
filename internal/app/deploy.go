@@ -210,11 +210,12 @@ func checkDeployDetailed(path string, cfg *config.Config, localAddresses bool, n
 				msg = strings.TrimPrefix(msg, a.key+" ")
 				addErr(a.key, msg, err)
 			} else {
-				fmt.Fprintf(&out, "%s %s: on interface %s\n", a.key, a.ip, iface)
+				addr := cfg.RedactEnv(a.ip.String())
+				fmt.Fprintf(&out, "%s %s: on interface %s\n", a.key, addr, iface)
 				findings = append(findings, DeployFinding{
 					Severity: "ok",
 					Key:      a.key,
-					Message:  fmt.Sprintf("%s on interface %s", a.ip, iface),
+					Message:  fmt.Sprintf("%s on interface %s", addr, iface),
 				})
 			}
 		}

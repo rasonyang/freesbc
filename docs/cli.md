@@ -8,8 +8,9 @@ CLI output contract, exit codes, error codes, common flags and each subcommand.
 ### Output modes (`--json`)
 
 Every subcommand except `run`, `skill` and `hash-password` accepts `--json`.
-Passing `--json` anywhere in `argv` (before `--`) selects JSON mode for the
-entire invocation, including flag errors and misplaced flags (`wantsJSON`,
+Passing `--json` as a flag anywhere in `argv` (before `--`, and not as the
+value of another flag such as `-c --json`) selects JSON mode for the entire
+invocation, including flag errors and misplaced flags (`hasJSONFlag`,
 `cmd/freesbc/cli_dispatch.go`).
 
 With `--json`, `stdout` carries **exactly one line of compact JSON** for every
@@ -43,9 +44,12 @@ Rules:
   always present (empty `[]` when there are no entries).
 - `key` is the dotted config key (for example `public.ip`, `edge.switch[0]`).
   `line` and `column` (1-based; `column` counts characters, not bytes) refer to
-  the YAML file on disk and are omitted when not applicable. YAML decode errors
-  (`yaml_syntax`, `unknown_key`) carry `line` and `column` without `key`;
-  validation and `${VAR}` errors carry `key` without `line` or `column`.
+  the YAML file on disk and are omitted when not applicable. YAML parser and
+  strict-decode errors (`yaml_syntax`, `unknown_key`) carry `line` and `column`
+  without `key`; custom unmarshaler errors and a recovered decoder panic map to
+  `invalid_config` without `line` or `column` (`config.Problems`,
+  `internal/config/problems.go`); validation and `${VAR}` errors carry `key`
+  without `line` or `column`.
 - Times are RFC 3339 UTC to the second; durations are whole seconds in
   `*_seconds` fields.
 - No error message carries an excerpt of the config file or an expanded

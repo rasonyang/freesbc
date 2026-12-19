@@ -115,6 +115,39 @@ func TestCheckConfigDeployRedactsEnvInTextAndJSON(t *testing.T) {
 			t.Errorf("structured error leaked expanded ${VAR} path: %+v", e)
 		}
 	}
+
+	// Expanded bind IP on a passing --local-addresses line is also redacted.
+	envPath2 := filepath.Join(dir, "bind.env")
+	if err := os.WriteFile(envPath2, []byte("DEPLOY_BIND_IP=127.0.0.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath2 := filepath.Join(dir, "bind.yaml")
+	if err := os.WriteFile(cfgPath2, []byte(`
+public: { ip: "${DEPLOY_BIND_IP}" }
+private: { ip: 192.0.2.250 }
+rtp: 10010-10029
+edge:
+  switch: [127.0.0.1:5062]
+  listen: { udp: 5060 }
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res2, _ := CheckConfig(CheckOptions{Path: cfgPath2, Deploy: true, LocalAddresses: true, EnvFile: envPath2})
+	if !strings.Contains(res2.Report, "public.bind ${DEPLOY_BIND_IP}: on interface ") || strings.Contains(res2.Report, "public.bind 127.0.0.1:") {
+		t.Errorf("text report did not redact expanded public.bind:\n%s", res2.Report)
+	}
+	var sawRedacted bool
+	for _, f := range res2.Findings {
+		if f.Key == "public.bind" && f.Severity == "ok" {
+			if strings.Contains(f.Message, "127.0.0.1") || !strings.Contains(f.Message, "${DEPLOY_BIND_IP}") {
+				t.Errorf("finding leaked expanded public.bind: %+v", f)
+			}
+			sawRedacted = true
+		}
+	}
+	if !sawRedacted {
+		t.Errorf("missing public.bind ok finding: %+v", res2.Findings)
+	}
 }
 
 func TestCheckConfigEnvUndefinedHasHintAndPassesWithEnvFile(t *testing.T) {

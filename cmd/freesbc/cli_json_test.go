@@ -817,4 +817,14 @@ func TestFlagValueNamedJSONDoesNotEnableJSONMode(t *testing.T) {
 	if env.OK || env.Command != "check" || env.Exit != 1 || len(env.Errors) != 1 || env.Errors[0].Code != app.CodeReadFailed {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
+
+	// Last --json occurrence wins, matching stdlib flag.
+	code, out, _ = runCLI("version", "--json=false", "--json")
+	if code != 0 {
+		t.Fatalf("--json=false --json exit %d, want 0; stdout=%q", code, out)
+	}
+	env = parseJSONLine(t, out)
+	if !env.OK || env.Command != "version" {
+		t.Fatalf("unexpected envelope: %+v", env)
+	}
 }
