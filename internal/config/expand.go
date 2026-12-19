@@ -40,7 +40,11 @@ func expandEnv(c *Config, lookup func(string) (string, bool)) error {
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
-	e := &envExpander{seenMissing: map[string]bool{}, lookup: lookup}
+	e := &envExpander{
+		seenMissing:    map[string]bool{},
+		seenMissingKey: map[envUndefinedItem]bool{},
+		lookup:         lookup,
+	}
 	e.walk(reflect.ValueOf(c), "config", "")
 	c.envRedact = e.redact
 	if len(e.malformed) > 0 {
@@ -53,12 +57,13 @@ func expandEnv(c *Config, lookup func(string) (string, bool)) error {
 }
 
 type envExpander struct {
-	lookup       func(string) (string, bool)
-	missing      []string
-	missingItems []envUndefinedItem
-	malformed    []envMalformedItem
-	seenMissing  map[string]bool
-	redact       envRedaction
+	lookup         func(string) (string, bool)
+	missing        []string
+	missingItems   []envUndefinedItem
+	malformed      []envMalformedItem
+	seenMissing    map[string]bool
+	seenMissingKey map[envUndefinedItem]bool
+	redact         envRedaction
 }
 
 // envRedaction remembers what expansion put into the Config, so text built
@@ -237,9 +242,8 @@ func (e *envExpander) expandString(v reflect.Value, path, key string) {
 	}
 	if snippet, ok := malformedRef(orig); ok {
 		e.malformed = append(e.malformed, envMalformedItem{
-			key:     key,
-			snippet: snippet,
-			text:    fmt.Sprintf("%q in %s", snippet, path),
+			key:  key,
+			text: fmt.Sprintf("%q in %s", snippet, path),
 		})
 		return
 	}
@@ -250,7 +254,11 @@ func (e *envExpander) expandString(v reflect.Value, path, key string) {
 			if !e.seenMissing[name] {
 				e.seenMissing[name] = true
 				e.missing = append(e.missing, name)
-				e.missingItems = append(e.missingItems, envUndefinedItem{name: name, key: key})
+			}
+			item := envUndefinedItem{name: name, key: key}
+			if !e.seenMissingKey[item] {
+				e.seenMissingKey[item] = true
+				e.missingItems = append(e.missingItems, item)
 			}
 			return m
 		}

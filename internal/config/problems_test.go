@@ -291,11 +291,38 @@ func TestProblemsAllFormats(t *testing.T) {
 		}
 	})
 
-	t.Run("env_malformed", func(t *testing.T) {
-		src := "public: { ip: \"${BAD:-default}\" }\nprivate: { ip: 10.77.0.2 }\nedge:\n  switch: [10.77.0.10:5060]\n  listen: { udp: 5060 }\n"
+	t.Run("env_undefined_same_var_multiple_keys", func(t *testing.T) {
+		src := "public: { ip: \"${SHARED_IP}\" }\nprivate: { ip: \"${SHARED_IP}\" }\nedge:\n  switch: [10.77.0.10:5060]\n  listen: { udp: 5060 }\n"
+		_, err := ParseWithEnv([]byte(src), func(string) (string, bool) { return "", false })
+		if want := "undefined environment variable(s) referenced in config: [SHARED_IP]"; err.Error() != want {
+			t.Fatalf("Error() = %q, want %q", err.Error(), want)
+		}
+		ps := Problems(err)
+		if len(ps) != 2 {
+			t.Fatalf("got %#v, want 2 problems (one per key)", ps)
+		}
+		if ps[0].Key != "public.ip" || ps[1].Key != "private.ip" {
+			t.Fatalf("keys = [%q, %q], want [public.ip, private.ip]", ps[0].Key, ps[1].Key)
+		}
+	})
+
+	t.Run("env_malformed_does_not_echo_raw_ref", func(t *testing.T) {
+		const hash = "$2a$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+		src := minimalYAML + "admin:\n  listen: 127.0.0.1:8080\n  password_hash: \"${H:-" + hash + "}\"\n"
 		_, err := Parse([]byte(src))
 		ps := Problems(err)
-		if len(ps) != 1 || ps[0].Code != CodeEnvMalformed || ps[0].Key != "public.ip" {
+		if len(ps) != 1 || ps[0].Code != CodeEnvMalformed || ps[0].Key != "admin.password_hash" {
+			t.Fatalf("got %#v", ps)
+		}
+		if strings.Contains(ps[0].Message, hash) || strings.Contains(ps[0].Message, "$2a$10$") {
+			t.Fatalf("env_malformed message leaked raw reference: %q", ps[0].Message)
+		}
+	})
+
+	t.Run("validation_prose_line_has_empty_key", func(t *testing.T) {
+		ve := &validationError{lines: []string{"not a config key: prose explanation"}}
+		ps := Problems(ve)
+		if len(ps) != 1 || ps[0].Code != CodeInvalidConfig || ps[0].Key != "" || ps[0].Message != "not a config key: prose explanation" {
 			t.Fatalf("got %#v", ps)
 		}
 	})

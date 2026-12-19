@@ -28,15 +28,16 @@ func LoadEnvFile(path string) (map[string]string, error) {
 
 // ParseEnvFile parses the simple part of a systemd EnvironmentFile: one
 // KEY=VALUE per line, blank lines and lines starting with '#' or ';' skipped,
-// and one pair of surrounding single or double quotes removed from the value.
-// Any line that cannot be parsed returns an error without echoing any value.
+// surrounding whitespace around KEY and unquoted VALUE trimmed, and one pair
+// of surrounding single or double quotes removed from VALUE. Any line that
+// cannot be parsed returns an error without echoing any value.
 func ParseEnvFile(data []byte) (map[string]string, error) {
 	out := make(map[string]string)
 	lines := strings.Split(string(data), "\n")
 	for i, raw := range lines {
 		lineNum := i + 1
 		line := strings.TrimSuffix(raw, "\r")
-		trimmed := strings.TrimLeft(line, " \t")
+		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || trimmed[0] == '#' || trimmed[0] == ';' {
 			continue
 		}
@@ -44,9 +45,11 @@ func ParseEnvFile(data []byte) (map[string]string, error) {
 		if !ok {
 			return nil, &envFileError{msg: fmt.Sprintf("line %d: expected KEY=VALUE", lineNum)}
 		}
+		key = strings.TrimRight(key, " \t")
 		if !envVarName.MatchString(key) {
 			return nil, &envFileError{msg: fmt.Sprintf("line %d: invalid variable name", lineNum)}
 		}
+		val = strings.TrimLeft(val, " \t")
 		if len(val) > 0 && (val[0] == '"' || val[0] == '\'') {
 			q := val[0]
 			if len(val) < 2 || val[len(val)-1] != q {

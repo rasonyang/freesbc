@@ -46,9 +46,8 @@ func (e *parseError) Error() string { return e.text }
 func (e *parseError) Unwrap() error { return e.err }
 
 type envMalformedItem struct {
-	key     string
-	snippet string
-	text    string
+	key  string
+	text string
 }
 
 type envMalformedError struct {
@@ -173,7 +172,7 @@ func Problems(err error) []Problem {
 			out = append(out, Problem{
 				Code:    CodeEnvMalformed,
 				Key:     it.key,
-				Message: fmt.Sprintf("malformed ${...} reference %q", it.snippet),
+				Message: "malformed ${...} reference (only ${VAR_NAME} is supported)",
 			})
 		}
 		return out
@@ -196,19 +195,12 @@ func Problems(err error) []Problem {
 	if errors.As(err, &ve) {
 		out := make([]Problem, 0, len(ve.lines))
 		for _, line := range ve.lines {
-			key, rest, ok := strings.Cut(line, ": ")
-			if ok {
-				out = append(out, Problem{
-					Code:    CodeInvalidConfig,
-					Key:     key,
-					Message: rest,
-				})
-			} else {
-				out = append(out, Problem{
-					Code:    CodeInvalidConfig,
-					Message: line,
-				})
-			}
+			key, rest, _ := splitLabel(line)
+			out = append(out, Problem{
+				Code:    CodeInvalidConfig,
+				Key:     key,
+				Message: rest,
+			})
 		}
 		return out
 	}
