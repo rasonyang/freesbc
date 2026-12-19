@@ -15,7 +15,7 @@ func init() {
 		Run:       versionCmd,
 	})
 	registerCommand(&command{
-		Name: "hash-password",
+		Name:  "hash-password",
 		Order: 50,
 		Usage: "  freesbc hash-password             print a bcrypt hash for admin.password_hash\n" +
 			"                                    (prompts on a terminal, else reads one line of stdin)\n",
