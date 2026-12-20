@@ -438,6 +438,8 @@ func TestFlagErrorsUnderJSON(t *testing.T) {
 		{"version_positional_and_json", []string{"version", "extra", "--json"}, "version"},
 		{"init_bad_udp_port", []string{"init", "--udp-port", "abc", "--json"}, "init"},
 		{"unknown_command_with_json", []string{"nosuchcmd", "--json"}, "freesbc"},
+		{"secret_as_command", []string{testHash, "--json"}, "freesbc"},
+		{"secret_as_flag", []string{"--" + testHash, "--json"}, "freesbc"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -451,6 +453,9 @@ func TestFlagErrorsUnderJSON(t *testing.T) {
 			}
 			if errOut != "" {
 				t.Errorf("flag error under --json wrote to stderr: %q", errOut)
+			}
+			if strings.Contains(out, testHash[7:]) {
+				t.Errorf("the error repeats the secret: %s", out)
 			}
 		})
 	}

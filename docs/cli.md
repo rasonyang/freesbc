@@ -174,9 +174,17 @@ not: a service user that reads the file through `setfacl` loses access until the
 ACL is set again.
 
 The reload class compares the file before and after the edit and nothing else.
-`hot` does not prove that the change is live: a process can still run with an
-older startup config that an earlier edit changed, and refuse the file because of
-it. The process log (`config reloaded` or `config reload failed`) and `reload` in
+`hot` does not prove that the change is live. A process can refuse the file in
+two cases that the command does not see:
+
+- It still runs with an older startup config that an earlier edit changed.
+- The file has a `${VAR}` that is not in the environment the process started
+  with. `--env-file` serves this command only, and a variable added to the
+  service's env file reaches the process at its next restart. Until then, or
+  until the reference is removed, it refuses every later edit too, `shield` keys
+  included.
+
+The process log (`config reloaded` or `config reload failed`) and `reload` in
 `/api/status` say whether the process took the file.
 
 Writing needs write access to the directory of the config file. In the

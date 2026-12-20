@@ -257,11 +257,11 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if cmd == nil {
 		if wantsJSON(args) {
 			w := &cliWriter{command: "freesbc", json: true, stdout: stdout, stderr: stderr}
-			// What follows "=" can be a secret typed without its command.
-			first, _, _ := strings.Cut(first, "=")
-			msg := fmt.Sprintf("unknown command %q", first)
+			// The argument is not repeated: it can be a secret typed without
+			// its command.
+			msg := "unknown command: freesbc --help lists the commands"
 			if strings.HasPrefix(first, "-") {
-				msg = fmt.Sprintf("missing command (unexpected flag %q)", first)
+				msg = "missing command: it comes before every flag"
 			}
 			return w.usage(msg, "")
 		}
