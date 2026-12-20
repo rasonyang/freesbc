@@ -311,8 +311,9 @@ func sipAddr(ip netip.Addr, port int) sip.Addr {
 	return sip.Addr{IP: net.IP(ip.AsSlice()), Port: port}
 }
 
-// publicSide returns the side for a client transport, and false when the
-// process has none for that transport.
+// publicSide returns the public side for a client or carrier transport,
+// including the outbound-only sides addCarrierSides adds, and false when
+// the process has none for that transport.
 func (t *topology) publicSide(transport string) (side, bool) {
 	transport = strings.ToLower(transport)
 	if s, ok := t.publicSides()[transport]; ok {
