@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/freesbc/freesbc/internal/config"
+	"github.com/freesbc/freesbc/internal/yamledit"
 )
 
 // Error codes defined by the CLI contract (docs/cli.md). Every code belongs to
@@ -162,6 +163,29 @@ func ConfigErrors(err error, envFile string) error {
 		Text:  err.Error(),
 		cause: err,
 	}
+}
+
+// withLines fills the line of every entry that names a key and has none yet
+// from src, the file on disk. A key src does not have gets no line, even when
+// its section is there.
+func withLines(err error, src []byte) error {
+	var es *Errors
+	if errors.As(err, &es) {
+		for i := range es.List {
+			if e := &es.List[i]; e.Line == 0 {
+				e.Line = labelLine(src, e.Key)
+			}
+		}
+	}
+	return err
+}
+
+// labelLine is the line of key in src, or 0 when src does not have the key.
+func labelLine(src []byte, key string) int {
+	if loc, err := yamledit.LocateLabel(src, key); err == nil && loc.Found {
+		return loc.Line
+	}
+	return 0
 }
 
 // LoadEnvLookup returns the ${VAR} lookup function for config loading. When

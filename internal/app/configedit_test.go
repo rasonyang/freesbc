@@ -1,0 +1,346 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/freesbc/freesbc/internal/config"
+)
+
+const editYAML = `# header
+public:
+  ip: 203.0.113.7   # advertised
+private:
+  ip: 10.77.0.2
+edge:
+  switch: [10.77.0.10:5060]
+  listen:
+    udp: 5060
+shield:
+  ban: 1h
+`
+
+func setKey(path, key, value string) (EditResult, error) {
+	return ConfigSet(EditOptions{Path: path}, []KeyValue{{key, value}})
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func wantCode(t *testing.T, err error, code string) Error {
+	t.Helper()
+	errs := AsErrors(err)
+	if len(errs) == 0 || errs[0].Code != code {
+		t.Fatalf("got %+v, want code %s", errs, code)
+	}
+	return errs[0]
+}
+
+// wantOnly fails when the directory holds anything but the named files: no
+// path through the transaction may leave its temporary file.
+func wantOnly(t *testing.T, dir string, names ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	if !slices.Equal(got, names) {
+		t.Errorf("directory holds %v, want %v", got, names)
+	}
+}
+
+func TestEditLeavesTheFileAlone(t *testing.T) {
+	path := writeConfig(t, editYAML)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, key, value, code string }{
+		{name: "no-op", key: "shield.ban", value: "1h"},
+		{name: "invalid result", key: "public.ip", value: "nope", code: CodeInvalidConfig},
+		{name: "value the decoder refuses", key: "rtp", value: "nope", code: CodeInvalidConfig},
+	} {
+		res, err := setKey(path, tc.key, tc.value)
+		if tc.code != "" {
+			wantCode(t, err, tc.code)
+		} else if err != nil || res.Changed || res.Written || res.Reload.Class != ReloadNone {
+			t.Errorf("%s: %+v, %v", tc.name, res, err)
+		}
+		after, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if readFile(t, path) != editYAML || !os.SameFile(before, after) {
+			t.Errorf("%s: the file was touched", tc.name)
+		}
+	}
+	wantOnly(t, filepath.Dir(path), "freesbc.yaml")
+}
+
+func TestEditKeepsModeOwnerAndSymlink(t *testing.T) {
+	path := writeConfig(t, editYAML)
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	// Any group of this user that a new file here would not get by itself.
+	// Without one the group is still compared, but proves less.
+	fi, _ := os.Stat(path)
+	gid := int(fi.Sys().(*syscall.Stat_t).Gid)
+	groups, _ := os.Getgroups()
+	for _, g := range groups {
+		if g != gid && g != os.Getgid() && os.Chown(path, -1, g) == nil {
+			gid = g
+			break
+		}
+	}
+	link := filepath.Join(t.TempDir(), "link.yaml")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := setKey(link, "shield.ban", "2h")
+	if err != nil || !res.Written || res.Path != link {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the symlink was replaced: %v, %v", fi, err)
+	}
+	if want := strings.Replace(editYAML, "ban: 1h", "ban: 2h", 1); readFile(t, path) != want {
+		t.Errorf("target holds:\n%s", readFile(t, path))
+	}
+	fi, err = os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := fi.Sys().(*syscall.Stat_t); fi.Mode().Perm() != 0o640 || int(st.Gid) != gid || int(st.Uid) != os.Getuid() {
+		t.Errorf("mode %v owner %d:%d, want 0640 %d:%d", fi.Mode(), st.Uid, st.Gid, os.Getuid(), gid)
+	}
+	wantOnly(t, filepath.Dir(link), "link.yaml")
+	wantOnly(t, filepath.Dir(path), "freesbc.yaml")
+}
+
+func TestEditConcurrentAllLand(t *testing.T) {
+	path := writeConfig(t, editYAML)
+	// Every shield key, and enough others to make twenty.
+	pairs := []KeyValue{
+		{"shield.rate_limit", "21/s per_ip"}, {"shield.carrier_rate_limit", "201/s per_ip"}, {"shield.ban", "2h"},
+		{"shield.max_sessions", "77"}, {"shield.invite_rate_limit", "9/s"}, {"shield.register_ban", "11/10m"},
+		{"shield.register_ban_aor", "12/10m"}, {"shield.admission_ban", "51/5m"}, {"shield.register_ban_long", "21/1h"},
+		{"shield.register_ban_aor_long", "22/1h"}, {"shield.admission_ban_long", "31/1h"},
+		{"edge.listen.tcp", "5070"}, {"edge.listen.ws", "8081"}, {"edge.advertise.udp", "16060"},
+		{"edge.switch_carrier_port", "5080"}, {"edge.srtp", "optional"}, {"edge.allow_insecure_sdes", "true"},
+		{"edge.allow_register_auth_mismatch", "true"}, {"rtp", "30000-30999"}, {"public.bind", "172.31.5.10"},
+	}
+	errs := make([]error, len(pairs))
+	var wg sync.WaitGroup
+	for i, p := range pairs {
+		wg.Go(func() { _, errs[i] = setKey(path, p.Key, p.Value) })
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range pairs {
+		if got, err := ConfigGet(path, "", p.Key); err != nil || fmt.Sprint(got.Value) != p.Value {
+			t.Errorf("%s = %v, %v; want %s", p.Key, got.Value, err, p.Value)
+		}
+	}
+	wantOnly(t, filepath.Dir(path), "freesbc.yaml")
+}
+
+func TestEditLosesRaceToOutsideWriter(t *testing.T) {
+	outside := strings.Replace(editYAML, "ban: 1h", "ban: 9h", 1)
+	for name, write := range map[string]func(path string) error{
+		"in place": func(path string) error { return os.WriteFile(path, []byte(outside), 0o600) },
+		"rename": func(path string) error {
+			tmp := filepath.Join(filepath.Dir(path), "editor.tmp")
+			if err := os.WriteFile(tmp, []byte(outside), 0o600); err != nil {
+				return err
+			}
+			return os.Rename(tmp, path)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeConfig(t, editYAML)
+			testHookBeforeCommit = func() {
+				if err := write(path); err != nil {
+					t.Error(err)
+				}
+			}
+			t.Cleanup(func() { testHookBeforeCommit = nil })
+			_, err := setKey(path, "shield.ban", "2h")
+			wantCode(t, err, CodeFileChanged)
+			if readFile(t, path) != outside {
+				t.Error("the outside writer's file was overwritten")
+			}
+			wantOnly(t, filepath.Dir(path), "freesbc.yaml")
+		})
+	}
+}
+
+func TestEditLockTimeout(t *testing.T) {
+	path := writeConfig(t, editYAML)
+	lockWait = 50 * time.Millisecond
+	t.Cleanup(func() { lockWait = 5 * time.Second })
+	f, err := lockConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = setKey(path, "shield.ban", "2h")
+	wantCode(t, err, CodeLockTimeout)
+	f.Close()
+	if _, err := setKey(path, "shield.ban", "2h"); err != nil {
+		t.Fatalf("after the lock is gone: %v", err)
+	}
+}
+
+func TestEditUnreadableAndUnwritable(t *testing.T) {
+	dir := t.TempDir()
+	_, err := setKey(filepath.Join(dir, "absent.yaml"), "shield.ban", "2h")
+	wantCode(t, err, CodeReadFailed)
+
+	fifo := filepath.Join(dir, "fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = setKey(fifo, "shield.ban", "2h") // must not wait for a writer
+	wantCode(t, err, CodeReadFailed)
+
+	if os.Getuid() == 0 {
+		t.Skip("root writes to a read-only directory")
+	}
+	path := writeConfig(t, editYAML)
+	if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(path), 0o700) })
+	_, err = setKey(path, "shield.ban", "2h")
+	if e := wantCode(t, err, CodeWriteFailed); e.Hint == "" {
+		t.Error("no hint about access to the directory")
+	}
+	if readFile(t, path) != editYAML {
+		t.Error("the file changed")
+	}
+}
+
+// What is wrong with the file is reported at its line on disk, also when the
+// edit moved it, and a key the file does not have has no line.
+func TestEditProblemsNameLinesOnDisk(t *testing.T) {
+	t.Run("unknown key below an insertion", func(t *testing.T) {
+		path := writeConfig(t, editYAML+"bogus: 1\n")
+		_, err := setKey(path, "public.bind", "203.0.113.7")
+		if e := wantCode(t, err, CodeUnknownKey); e.Line != 12 || e.Column != 1 {
+			t.Errorf("line %d column %d, want 12 and 1", e.Line, e.Column)
+		}
+	})
+	t.Run("validation", func(t *testing.T) {
+		path := writeConfig(t, editYAML)
+		_, err := ConfigSet(EditOptions{Path: path}, []KeyValue{{"public.ip", "nope"}, {"tls.cert", "/c.pem"}})
+		lines := map[string]int{}
+		for _, e := range AsErrors(err) {
+			lines[e.Key] = e.Line
+		}
+		if lines["public.ip"] != 3 || lines["public.bind"] != 0 || len(lines) < 3 {
+			t.Errorf("lines %v, want public.ip at 3 and none for public.bind", lines)
+		}
+	})
+	t.Run("not YAML", func(t *testing.T) {
+		path := writeConfig(t, "public: [1\n")
+		_, err := setKey(path, "shield.ban", "2h")
+		if e := wantCode(t, err, CodeYAMLSyntax); e.Line != 1 {
+			t.Errorf("line %d, want 1", e.Line)
+		}
+	})
+	t.Run("refused shape", func(t *testing.T) {
+		path := writeConfig(t, strings.Replace(editYAML, "shield:\n", "shield: &s\n", 1))
+		_, err := ConfigSet(EditOptions{Path: path}, []KeyValue{{"public.bind", "203.0.113.7"}, {"shield.ban", "2h"}})
+		if e := wantCode(t, err, CodeUnsupportedYAML); e.Line != 10 || e.Key != "shield" {
+			t.Errorf("%+v, want shield at line 10", e)
+		}
+	})
+}
+
+// One edit under a running process is one reload.
+func TestEditReloadsRunningProcessOnce(t *testing.T) {
+	for attempt := 1; ; attempt++ {
+		setPrivate(t, freeUDPPort(t))
+		sipPort := freeUDPPort(t)
+		path := writeConfig(t, edgeRunYAML(sipPort, freeUDPPort(t))+"shield: { ban: 1h }\n")
+		stores := make(chan *config.Store, 1)
+		testHookWatchStarted = func(s *config.Store) { stores <- s }
+		t.Cleanup(func() { testHookWatchStarted = nil })
+		logs := &lockedBuffer{}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- Run(ctx, Options{ConfigPath: path, Log: slog.New(slog.NewTextHandler(logs, nil))})
+		}()
+		t.Cleanup(cancel)
+		if err := waitServing(sipPort, done); err != nil {
+			cancel()
+			if isAddrInUse(err) && attempt < 3 {
+				continue
+			}
+			t.Fatalf("edge plane never served: %v", err)
+		}
+
+		res, err := setKey(path, "shield.ban", "42m")
+		if err != nil || res.Reload.Class != ReloadHot || len(res.Warnings) != 0 {
+			t.Fatalf("%+v, %v", res, err)
+		}
+		store, deadline := <-stores, time.Now().Add(5*time.Second)
+		for store.Current().Shield.Ban.Std() != 42*time.Minute {
+			if time.Now().After(deadline) {
+				t.Fatalf("the edit was never loaded; log:\n%s", logs)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(600 * time.Millisecond) // three debounce windows: a second reload would show
+		if n := strings.Count(logs.String(), "config reloaded"); n != 1 {
+			t.Errorf("%d reloads, want 1; log:\n%s", n, logs)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+		return
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}

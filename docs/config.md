@@ -405,7 +405,7 @@ There is no password key: HOMER 11 ignores the HEP auth key. The sender dials on
 
 ## Reload classes
 
-`config.Watch` watches the file's parent directory (200 ms debounce, symlink-aware) and publishes each valid file as an immutable snapshot. An invalid file, or one whose switch nodes or carriers the running edge cannot take (see [`edge.switch`](#edgeswitch) and [`edge.carriers`](#edgecarriers)), is logged and the previous snapshot stays. FreeSBC never writes the file: the operator edits it (run `freesbc check` first) and the watcher does the reload.
+`config.Watch` watches the file's parent directory (200 ms debounce, symlink-aware) and publishes each valid file as an immutable snapshot. An invalid file, or one whose switch nodes or carriers the running edge cannot take (see [`edge.switch`](#edgeswitch) and [`edge.carriers`](#edgecarriers)), is logged and the previous snapshot stays. The running process never writes the file. `freesbc config` edits it as an editor would, validated and atomically ([cli.md](cli.md#editing-the-config-file)), or the operator edits it by hand (run `freesbc check` first), and the watcher does the reload.
 
 | Setting | Class |
 |---|---|

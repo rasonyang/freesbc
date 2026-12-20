@@ -1,0 +1,146 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/freesbc/freesbc/internal/app"
+	"github.com/freesbc/freesbc/internal/config"
+)
+
+func init() {
+	registerCommand(&command{
+		Name:  "config",
+		Order: 35,
+		Usage: "  freesbc config get KEY [-c freesbc.yaml]   print one key of the config file, or its default\n" +
+			"  freesbc config set KEY=VALUE... [-c freesbc.yaml] [--dry-run] [--confirm-risk CODE[,CODE]]\n" +
+			"        change keys: the result is validated, then replaces the file atomically\n" +
+			"        (KEY=- reads the value from one line of stdin)\n" +
+			"  freesbc config unset KEY... [-c freesbc.yaml] [--if-exists] [--dry-run]\n" +
+			"        [--confirm-risk CODE[,CODE]]   remove keys or sections the same way\n",
+		AllowJSON: true,
+		Verbs: []*command{
+			{Name: "get", AllowJSON: true, Run: configGetCmd},
+			{Name: "set", AllowJSON: true, Run: configSetCmd},
+			{Name: "unset", AllowJSON: true, Run: configUnsetCmd},
+		},
+	})
+}
+
+func configGetCmd(ctx *cliCtx) int {
+	fs := ctx.newFlagSet()
+	path := fs.String("c", "freesbc.yaml", "path to config file")
+	envFile := fs.String("env-file", "", "load KEY=VALUE variables for ${VAR} expansion from FILE")
+	pos, exit, ok := ctx.parseFlags(fs)
+	if !ok {
+		return exit
+	}
+	if len(pos) != 1 {
+		return ctx.usageError(fmt.Sprintf("want one KEY, got %d arguments", len(pos)), "")
+	}
+	res, err := app.ConfigGet(*path, *envFile, pos[0])
+	if err != nil {
+		return ctx.failed(err, nil, nil)
+	}
+	return ctx.Out.ok(res, nil, func(stdout io.Writer) {
+		v := res.Value
+		if !res.Set {
+			v = res.Default
+			note := "not in the file, and it has no default"
+			if v != nil {
+				note = "not in the file; this is the default"
+			}
+			fmt.Fprintf(ctx.Stderr, "%s: %s\n", res.Key, note)
+		}
+		switch v := v.(type) {
+		case nil:
+		case string:
+			fmt.Fprintln(stdout, v)
+		default:
+			enc := json.NewEncoder(stdout)
+			enc.SetEscapeHTML(false)
+			_ = enc.Encode(v)
+		}
+	})
+}
+
+const passwordHashKey = "admin.password_hash"
+
+// maxValueLine bounds the line KEY=- reads from stdin.
+const maxValueLine = 4096
+
+func configSetCmd(ctx *cliCtx) int {
+	fs := ctx.newFlagSet()
+	opts := mutationFlags(fs)
+	pos, exit, ok := ctx.parseFlags(fs)
+	if !ok {
+		return exit
+	}
+	if len(pos) == 0 {
+		return ctx.usageError("want KEY=VALUE", "")
+	}
+	var pairs []app.KeyValue
+	fromStdin := -1
+	for i, arg := range pos {
+		key, value, ok := strings.Cut(arg, "=")
+		if !ok {
+			// Not repeated: it can be a hash written apart from its key.
+			return ctx.usageError(fmt.Sprintf("argument %d is not KEY=VALUE", i+1), "")
+		}
+		switch {
+		case value == "-":
+			if fromStdin >= 0 {
+				return ctx.usageError("only one key can be read from stdin", "")
+			}
+			fromStdin = i
+		case key == passwordHashKey && !config.IsEnvRef(value):
+			return ctx.usageError(passwordHashKey+" is not accepted on the command line, where other users and the shell history can see it",
+				"pipe the hash to "+passwordHashKey+"=-, or give a ${VAR} reference")
+		}
+		pairs = append(pairs, app.KeyValue{Key: key, Value: value})
+	}
+	if fromStdin >= 0 {
+		if stdinIsTerminal(ctx.Stdin) {
+			return ctx.usageError(pairs[fromStdin].Key+"=- reads one line of stdin, and stdin is a terminal", "pipe the value in")
+		}
+		value, err := readValueLine(ctx.Stdin)
+		if err != nil {
+			return ctx.usageError(pairs[fromStdin].Key+"=-: "+err.Error(), "")
+		}
+		pairs[fromStdin].Value = value
+	}
+	return ctx.runMutation(opts, func(o app.EditOptions) (app.EditResult, error) { return app.ConfigSet(o, pairs) })
+}
+
+// readValueLine reads one line and strips its ending, nothing else.
+func readValueLine(in io.Reader) (string, error) {
+	line, err := bufio.NewReader(io.LimitReader(in, maxValueLine+1)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("read stdin: %w", err)
+	}
+	if line == "" {
+		return "", errors.New("stdin is empty")
+	}
+	if len(line) > maxValueLine {
+		return "", fmt.Errorf("the line on stdin is longer than %d bytes", maxValueLine)
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), nil
+}
+
+func configUnsetCmd(ctx *cliCtx) int {
+	fs := ctx.newFlagSet()
+	opts := mutationFlags(fs)
+	ifExists := fs.Bool("if-exists", false, "accept a key the file does not have")
+	pos, exit, ok := ctx.parseFlags(fs)
+	if !ok {
+		return exit
+	}
+	if len(pos) == 0 {
+		return ctx.usageError("want KEY", "")
+	}
+	return ctx.runMutation(opts, func(o app.EditOptions) (app.EditResult, error) { return app.ConfigUnset(o, pos, *ifExists) })
+}

@@ -295,6 +295,9 @@ func fieldLabel(sf reflect.StructField) string {
 	return tag
 }
 
+// IsEnvRef reports whether s is exactly one ${VAR} reference.
+func IsEnvRef(s string) bool { return envRef.FindString(s) == s && s != "" }
+
 // malformedRef reports whether s contains a "${...}" span that does not
 // match the strict envRef syntax (e.g. bash-style ${VAR:-default}). Only
 // text that envRef fails to recognize at all is flagged — a reference to an

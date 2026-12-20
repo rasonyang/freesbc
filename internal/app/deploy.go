@@ -73,9 +73,13 @@ func CheckConfig(opts CheckOptions) (CheckResult, error) {
 	if err != nil {
 		return CheckResult{}, err
 	}
-	cfg, err := config.LoadWithEnv(opts.Path, lookup)
+	data, err := config.ReadFile(opts.Path)
 	if err != nil {
 		return CheckResult{}, ConfigErrors(err, opts.EnvFile)
+	}
+	cfg, err := config.ParseWithEnv(data, lookup)
+	if err != nil {
+		return CheckResult{}, withLines(ConfigErrors(err, opts.EnvFile), data)
 	}
 	fw := cfg.NATForwards()
 	if fw == nil {

@@ -1,0 +1,462 @@
+package app
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/freesbc/freesbc/internal/config"
+	"github.com/freesbc/freesbc/internal/yamledit"
+)
+
+// Warning codes of an edit (docs/cli.md). A confirmed risk is a warning under
+// its own code.
+const (
+	WarnRestartPending = "restart_pending"
+	WarnBaseInvalid    = "base_invalid"
+)
+
+// Reload classes of an edit.
+const (
+	ReloadNone    = "none"
+	ReloadHot     = "hot"
+	ReloadRestart = "restart"
+	ReloadUnknown = "unknown" // the file did not validate before the edit
+)
+
+// EditOptions are the inputs every edit of the config file shares.
+type EditOptions struct {
+	Path        string
+	EnvFile     string
+	DryRun      bool
+	ConfirmRisk []string // risk codes let through as warnings
+}
+
+// EditReload says what a running process does with the edited file.
+type EditReload struct {
+	Class string
+	Keys  []string // the restart-only keys; empty unless Class is restart
+}
+
+// EditResult is the outcome of an edit. It is also set, with Changed, beside
+// the error of an edit that a risk blocked or that failed after the rename.
+type EditResult struct {
+	Changed   bool
+	Written   bool
+	Path      string // absolute, symlinks kept
+	EntryName string // what the command edited, under the name it has in the result
+	Entry     any
+	Reload    EditReload
+	Diff      string // with DryRun, or when a risk blocked the edit
+	Warnings  []Warning
+}
+
+// editPlan is what one command wants done to the file.
+type editPlan struct {
+	ops       []yamledit.Op // none is a no-op
+	entryName string
+	entry     any
+	warnings  []Warning
+}
+
+// editFunc decides an edit on the bytes read under the lock. old is nil when
+// they do not validate.
+type editFunc func(src []byte, old *config.Config) (editPlan, error)
+
+// lockWait bounds the whole wait for the file's lock. A variable for tests.
+var lockWait = 5 * time.Second
+
+// testHookBeforeCommit, when non-nil, runs after the edit is computed and
+// before the file on disk is compared with the one that was read.
+var testHookBeforeCommit func()
+
+// editConfig is the one transaction through which the CLI changes the config
+// file: lock, read, edit, validate, evaluate the risks, check the file is
+// still the one that was read, and replace it atomically. The running process
+// takes no part; its watcher sees one rename.
+func editConfig(opts EditOptions, edit editFunc) (EditResult, error) {
+	if err := checkRiskCodes(opts.ConfirmRisk); err != nil {
+		return EditResult{}, err
+	}
+	lookup, err := LoadEnvLookup(opts.EnvFile)
+	if err != nil {
+		return EditResult{}, err
+	}
+	path, err := filepath.Abs(opts.Path)
+	if err != nil {
+		return EditResult{}, editError(CodeReadFailed, err)
+	}
+	locked, err := lockConfig(path)
+	if err != nil {
+		return EditResult{}, err
+	}
+	defer locked.Close()
+	src, err := io.ReadAll(locked)
+	if err != nil {
+		return EditResult{}, editError(CodeReadFailed, err)
+	}
+
+	old, oldErr := config.ParseWithEnv(src, lookup)
+	if oldErr != nil {
+		oldErr = withLines(ConfigErrors(oldErr, opts.EnvFile), src)
+	}
+	plan, err := edit(src, old)
+	if err != nil {
+		return EditResult{}, yamlError(err, oldErr)
+	}
+	out, err := applyOps(src, plan.ops)
+	if err != nil {
+		return EditResult{}, yamlError(err, oldErr)
+	}
+	res := EditResult{
+		Path:      path,
+		EntryName: plan.entryName,
+		Entry:     plan.entry,
+		Reload:    EditReload{Class: ReloadNone, Keys: []string{}},
+		Warnings:  plan.warnings,
+	}
+	if bytes.Equal(src, out) {
+		return res, nil
+	}
+	res.Changed = true
+	hunks := diffLines(splitLines(src), splitLines(out))
+
+	next, err := config.ParseWithEnv(out, lookup)
+	if err != nil {
+		return EditResult{}, candidateErrors(err, opts.EnvFile, src, hunks)
+	}
+	blocked := res.evaluateRisks(old, next, src, opts.ConfirmRisk)
+	res.classify(old, next)
+	if blocked != nil || opts.DryRun {
+		res.Diff = renderDiff(hunks, src, out)
+	}
+	if blocked != nil {
+		return res, blocked
+	}
+	if opts.DryRun {
+		return res, nil
+	}
+
+	if testHookBeforeCommit != nil {
+		testHookBeforeCommit()
+	}
+	target, err := unchangedTarget(path, locked, src)
+	if err != nil {
+		return EditResult{}, err
+	}
+	if res.Written, err = replaceFile(target, locked, out); err != nil {
+		if res.Written {
+			return res, err
+		}
+		return EditResult{}, err
+	}
+	return res, nil
+}
+
+// applyOps applies ops in order. A refusal names the line of src, not of the
+// text an earlier op of the same edit has already shifted.
+func applyOps(src []byte, ops []yamledit.Op) ([]byte, error) {
+	cur := src
+	for _, op := range ops {
+		next, err := yamledit.Apply(cur, op)
+		if err != nil {
+			var refused *yamledit.RefusalError
+			if errors.As(err, &refused) {
+				refused.Line = oldLine(diffLines(splitLines(src), splitLines(cur)), refused.Line)
+			}
+			return nil, err
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+func checkRiskCodes(codes []string) error {
+	var known []string
+	for _, r := range config.RiskRules {
+		known = append(known, r.Code)
+	}
+	for _, c := range codes {
+		if slices.Contains(known, c) {
+			continue
+		}
+		hint := "this build has no risk to confirm"
+		if len(known) > 0 {
+			hint = "known codes: " + strings.Join(known, ", ")
+		}
+		return &Error{Code: CodeUsage, Message: fmt.Sprintf("--confirm-risk: unknown risk code %q", c), Hint: hint}
+	}
+	return nil
+}
+
+// evaluateRisks adds the warnings of the edit to res, confirmed risks
+// included, and returns the risks nobody confirmed, or nil.
+func (res *EditResult) evaluateRisks(old, next *config.Config, src []byte, confirmed []string) error {
+	raised, warnings := config.EditRisks(old, next)
+	var blocked Errors
+	for _, r := range raised {
+		msg := next.RedactEnv(r.Message)
+		if slices.Contains(confirmed, r.Code) {
+			res.Warnings = append(res.Warnings, Warning{Code: r.Code, Message: msg, Key: r.Key})
+			continue
+		}
+		blocked.List = append(blocked.List, Error{
+			Code: CodeRisk, Message: msg, Key: r.Key, Line: labelLine(src, r.Key), Confirm: r.Code,
+		})
+	}
+	for _, w := range warnings {
+		res.Warnings = append(res.Warnings, Warning{Code: w.Code, Message: next.RedactEnv(w.Message), Key: w.Key})
+	}
+	if len(blocked.List) > 0 {
+		return &blocked
+	}
+	return nil
+}
+
+// classify sets the reload class of the edit and the warning that goes with
+// it.
+func (res *EditResult) classify(old, next *config.Config) {
+	if old == nil {
+		res.Reload.Class = ReloadUnknown
+		res.Warnings = append(res.Warnings, Warning{
+			Code:    WarnBaseInvalid,
+			Message: "the file did not validate before this edit, so what a running process still has to take from it is unknown",
+		})
+		return
+	}
+	if keys := config.RestartOnlyChanges(old, next); len(keys) > 0 {
+		res.Reload = EditReload{Class: ReloadRestart, Keys: keys}
+		verb := "takes"
+		if len(keys) > 1 {
+			verb = "take"
+		}
+		res.Warnings = append(res.Warnings, Warning{
+			Code:    WarnRestartPending,
+			Message: fmt.Sprintf("%s %s effect at the next restart; a restart drops every call", strings.Join(keys, ", "), verb),
+		})
+		return
+	}
+	if !reflect.DeepEqual(old, next) {
+		res.Reload.Class = ReloadHot
+	}
+}
+
+// candidateErrors reports why the edited text does not validate, with lines
+// of the file on disk: the candidate itself is never written.
+func candidateErrors(err error, envFile string, src []byte, hunks []hunk) error {
+	err = ConfigErrors(err, envFile)
+	var es *Errors
+	if errors.As(err, &es) {
+		for i := range es.List {
+			if e := &es.List[i]; e.Line > 0 {
+				if e.Line = oldLine(hunks, e.Line); e.Line == 0 {
+					e.Column = 0
+				}
+			}
+		}
+	}
+	return withLines(err, src)
+}
+
+// yamlError translates an error of package yamledit; any other error passes
+// through. base is what is wrong with the file as read: when that is its
+// syntax, it says more than the editor does. The editor's own text can quote
+// the file and is never shown.
+func yamlError(err, base error) error {
+	var refused *yamledit.RefusalError
+	isRefusal := errors.As(err, &refused)
+	if !isRefusal && !errors.Is(err, yamledit.ErrInvalidYAML) {
+		return err
+	}
+	if errors.Is(err, yamledit.ErrInvalidYAML) || errors.Is(err, yamledit.ErrTabIndentation) {
+		if base != nil && AsErrors(base)[0].Code == CodeYAMLSyntax {
+			return base
+		}
+	}
+	e := &Error{
+		Code:    CodeUnsupportedYAML,
+		Message: "the file uses YAML that cannot be edited safely",
+		Hint:    "edit the file by hand and run freesbc check",
+		cause:   err,
+	}
+	if isRefusal {
+		e.Message = strings.TrimPrefix(refused.Err.Error(), "yamledit: ")
+		if refused.Detail != "" {
+			e.Message += ": " + refused.Detail
+		}
+		e.Key = refused.Path.String()
+		if refused.Line > 0 {
+			e.Line, e.Column = refused.Line, refused.Column
+		}
+	}
+	return e
+}
+
+func editError(code string, err error) *Error {
+	e := &Error{Code: code, Message: err.Error(), cause: err}
+	if code == CodeWriteFailed && errors.Is(err, fs.ErrPermission) {
+		e.Hint = "writing needs write access to the config file's directory (root in the packaged layout)"
+	}
+	return e
+}
+
+// openConfig opens the regular file path names, following symlinks. The
+// returned file's Name is the resolved path. It never blocks: a FIFO at path
+// is refused, not waited for.
+func openConfig(path string) (*os.File, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, editError(CodeReadFailed, err)
+	}
+	f, err := os.OpenFile(target, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, editError(CodeReadFailed, err)
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", path)
+	}
+	if err != nil {
+		f.Close()
+		return nil, editError(CodeReadFailed, err)
+	}
+	return f, nil
+}
+
+// lockConfig opens the config file and takes an exclusive lock on it. An edit
+// replaces the file, so a lock can turn out to be on a file path no longer
+// names; then it starts over on the new one.
+func lockConfig(path string) (*os.File, error) {
+	deadline := time.Now().Add(lockWait)
+	for {
+		f, err := openConfig(path)
+		if err != nil {
+			return nil, err
+		}
+		for {
+			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+			if (err != syscall.EWOULDBLOCK && err != syscall.EINTR) || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err == nil && sameFile(path, f) {
+			return f, nil
+		}
+		f.Close()
+		switch {
+		case err != nil && err != syscall.EWOULDBLOCK && err != syscall.EINTR:
+			return nil, editError(CodeWriteFailed, fmt.Errorf("lock %s: %w", path, err))
+		case time.Now().After(deadline):
+			return nil, &Error{
+				Code:    CodeLockTimeout,
+				Message: fmt.Sprintf("%s stayed locked by another edit for %s", path, lockWait),
+				Hint:    "run the command again",
+			}
+		}
+	}
+}
+
+// sameFile reports whether path still names f.
+func sameFile(path string, f *os.File) bool {
+	now, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	fi, err := f.Stat()
+	return err == nil && os.SameFile(now, fi)
+}
+
+// unchangedTarget returns the resolved path to replace, after checking that
+// path still names the locked file and that it still holds src. An editor
+// does not take the lock, and its save can be a rename the locked descriptor
+// would never see.
+func unchangedTarget(path string, locked *os.File, src []byte) (string, error) {
+	changed := &Error{
+		Code:    CodeFileChanged,
+		Message: fmt.Sprintf("%s changed while it was being edited; nothing was written", path),
+		Hint:    "run the command again",
+	}
+	f, err := openConfig(path)
+	if err != nil {
+		changed.cause = err
+		return "", changed
+	}
+	defer f.Close()
+	now, err := io.ReadAll(f)
+	if err != nil || !sameFile(f.Name(), locked) || !bytes.Equal(now, src) {
+		changed.cause = err
+		return "", changed
+	}
+	return f.Name(), nil
+}
+
+// replaceFile renames a new file holding data over target, with the mode,
+// owner and group of old, so a service user that could read the file still
+// can. written reports whether the rename happened, which an error after it
+// does not undo.
+func replaceFile(target string, old *os.File, data []byte) (written bool, err error) {
+	dir := filepath.Dir(target)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".*.tmp")
+	if err != nil {
+		return false, editError(CodeWriteFailed, err)
+	}
+	defer func() {
+		tmp.Close()
+		if !written {
+			os.Remove(tmp.Name())
+		}
+	}()
+	if err := copyOwnerAndMode(tmp, old); err != nil {
+		return false, editError(CodeWriteFailed, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return false, editError(CodeWriteFailed, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return false, editError(CodeWriteFailed, err)
+	}
+	if err := os.Rename(tmp.Name(), target); err != nil {
+		return false, editError(CodeWriteFailed, err)
+	}
+	if err := syncDir(dir); err != nil {
+		return true, editError(CodeWriteFailed, fmt.Errorf("the new file is in place, but a crash of the host could still undo it: %w", err))
+	}
+	return true, nil
+}
+
+func copyOwnerAndMode(tmp, old *os.File) error {
+	want, err := old.Stat()
+	if err != nil {
+		return err
+	}
+	have, err := tmp.Stat()
+	if err != nil {
+		return err
+	}
+	w, h := want.Sys().(*syscall.Stat_t), have.Sys().(*syscall.Stat_t)
+	if w.Uid != h.Uid || w.Gid != h.Gid {
+		if err := tmp.Chown(int(w.Uid), int(w.Gid)); err != nil {
+			return err
+		}
+	}
+	return tmp.Chmod(want.Mode().Perm())
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}

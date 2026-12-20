@@ -36,7 +36,8 @@ Rules:
   `check`, `init`, `version`); an unknown command reports `freesbc`.
 - `result` is present when `ok` is `true`, and may accompany `errors` when a
   command computed partial or diagnostic data before failing (for example
-  `check --deploy` findings when a check fails).
+  `check --deploy` findings when a check fails, or the diff of an edit a risk
+  blocked).
 - `errors` is present when `ok` is `false`. `exit` is the exit code of its
   first entry (`exitCodeFor`, `cmd/freesbc/cli_output.go`).
 - `warnings` is present only when there is at least one warning.
@@ -49,14 +50,16 @@ Rules:
   without `key`; custom unmarshaler errors and a recovered decoder panic map to
   `invalid_config` without `line` or `column` (`config.Problems`,
   `internal/config/problems.go`); validation and `${VAR}` errors carry `key`
-  without `line` or `column`.
+  and the `line` of that key, without `column`. A key that is not itself in the
+  file has no `line`, even when its section is there (`withLines`,
+  `internal/app/apperr.go`).
 - Times are RFC 3339 UTC to the second; durations are whole seconds in
   `*_seconds` fields.
 - No error message or deploy finding carries an excerpt of the config file or
   an expanded `${VAR}` value (`config.Problems`, `internal/config/problems.go`,
   and `Config.RedactEnv`, `internal/config/expand.go`). The NAT checklist in
   text mode intentionally shows resolved addresses to forward to.
-  `admin.password_hash` is never printed.
+  `admin.password_hash` is always shown as `***`.
 
 ### Exit codes
 
@@ -70,8 +73,8 @@ Rules:
 | 5 | `unreachable` | No process answers on the control socket, or it runs another file | Start FreeSBC or fix `-c` |
 | 6 | `not_applied` | The process has not loaded the file on disk, or a wait timed out | Inspect reload state and errors |
 
-Codes `0`, `1` and `2` keep their existing meanings. Codes `3` through `6` are
-reserved for mutations and runtime commands.
+Codes `3` and `4` are used by commands that edit the config file. `5` and `6`
+are reserved for runtime commands.
 
 ### Error codes
 
@@ -88,14 +91,24 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 | 5 | `not_running`, `no_response`, `permission_denied`, `instance_mismatch` |
 | 6 | `reload_failed`, `not_in_sync`, `wait_timeout` |
 
+### Warning codes
+
+| Code | Meaning |
+|---|---|
+| `restart_pending` | The edit changes restart-only keys; a running process keeps its startup values until it restarts |
+| `base_invalid` | The file did not validate before the edit, so the reload class is `unknown` |
+| a risk code | A risk let through with `--confirm-risk` |
+
 ### Common flags
 
 | Flag | Commands | Notes |
 |---|---|---|
 | `-h`, `--help` | all commands | Print usage and exit `0` |
 | `--json` | all commands except `run`, `skill`, `hash-password` | Emit one compact JSON line on `stdout`; unknown flag (text exit `2`) on `run`, `skill`, `hash-password` |
-| `-c FILE` | `run`, `check`, `init` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
-| `--env-file FILE` | `check` | Load `KEY=VALUE` variables for `${VAR}` expansion without exporting them into the process environment |
+| `-c FILE` | `run`, `check`, `init`, `config` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
+| `--env-file FILE` | `check`, `config` | Load `KEY=VALUE` variables for `${VAR}` expansion without exporting them into the process environment |
+| `--dry-run` | `init`, `config set`, `config unset` | Do everything but the write; an edit shows its diff |
+| `--confirm-risk CODE[,CODE]` | `config set`, `config unset` | Let the named risks through as warnings |
 
 Flags come after the command (and its verb, when any), and may appear before or
 after positional arguments (`splitFlagsAndPos`, `cmd/freesbc/cli_dispatch.go`).
@@ -119,8 +132,48 @@ after positional arguments (`splitFlagsAndPos`, `cmd/freesbc/cli_dispatch.go`).
 - Any unreadable line returns an `env_malformed` error without echoing any
   value; an unreadable file returns `read_failed`.
 - Values are layered over the process environment through a lookup function
-  passed to `config.LoadWithEnv` (`internal/config/loader.go`) and never go
+  passed to `config.ParseWithEnv` (`internal/config/loader.go`) and never go
   through `os.Setenv`.
+
+### Editing the config file
+
+Every command that changes the config file runs one transaction (`editConfig`,
+`internal/app/configedit.go`). It edits the file the way an editor does: the
+running process takes no part, and its watcher reloads the new file.
+
+1. Follow symlinks to the regular file `-c` names and take an exclusive
+   `flock` on it, waiting at most 5 s (`lock_timeout`). Edits by FreeSBC
+   commands therefore never overwrite each other.
+2. Read it and change only the lines of the edited keys (`internal/yamledit`).
+   A YAML shape that cannot be edited safely, such as an anchor on the way to
+   the key, is refused (`unsupported_yaml`). When nothing changes, the command
+   ends with `changed:false` and does not touch the file.
+3. Validate the whole result with the same rules as `check`. `${VAR}`
+   references need their variables, from the environment or `--env-file`.
+4. Evaluate the risks (`config.EditRisks`, `internal/config/editrisks.go`). An
+   edit raises the risks the new config has and the old one had not. Each one
+   is an error with code `risk` and its own code in `confirm`, and the command
+   exits `4`. `--confirm-risk CODE` turns it into a warning; it never skips
+   validation. An unknown code is a usage error, and a code that is not raised
+   is ignored. This build has no risk rule yet.
+5. Compare the file on disk with the one that was read (`file_changed`), write
+   a temporary file beside it with the same mode, owner and group, `fsync` it
+   and rename it over the file. A symlink stays a symlink. No backup is left.
+
+Writing needs write access to the directory of the config file. In the
+packaged layout (`/etc/freesbc`, config `root:freesbc` 0640) that is root.
+
+JSON `result` of an edit (`EditResult`, `internal/app/configedit.go`):
+
+| Member | Meaning |
+|---|---|
+| `changed` | Whether the edit changes the file |
+| `written` | Whether the file was replaced. `false` with `--dry-run` or when a risk blocked the edit. `true` beside a `write_failed` error means the new file is in place but its directory could not be synced |
+| `path` | The config file, absolute, symlinks not resolved |
+| `reload` | `class`: `none`, `hot`, `restart` or `unknown`; `keys`: the restart-only keys of class `restart`, else `[]` ([Reload classes](config.md#reload-classes)) |
+| `diff` | With `--dry-run` or when a risk blocked the edit: for each changed range, `@@ line N` (the first changed line in the file on disk), then its `-` and `+` lines |
+
+The command adds what it edited, as described below.
 
 ---
 
@@ -196,6 +249,72 @@ Write a minimal validated config file (`initCmd`, `cmd/freesbc/cli_init.go`;
 
 JSON `result`: `path`, `written` (bool), `nat_forwards` (array, empty `[]`
 outside NAT mode), and `yaml` (present under `--dry-run`).
+
+### `freesbc config get`
+
+```sh
+freesbc config get KEY [-c freesbc.yaml] [--env-file FILE] [--json]
+```
+
+Print one key of the config file (`configGetCmd`, `cmd/freesbc/cli_config.go`;
+`app.ConfigGet`, `internal/app/configkeys.go`). It takes no lock and works on a
+file that does not validate.
+
+`KEY` is a dotted path of the schema ([config.md](config.md)), such as
+`edge.listen.udp`, or a section such as `shield`. The set of keys is read from
+the config types (`Schema`, `internal/config/schemakeys.go`). One carrier is not
+a key: read `edge.carriers`. Any other name is a usage error.
+
+JSON `result`:
+
+- `key`, and `set`: whether the file has the key. A key that is not set is not
+  an error.
+- `value`: the value as written, so `${VAR}` stays a reference. A mapping or a
+  list is JSON. Left out for a key that is there without a value (`tls:`).
+- `line`: the line of the key.
+- `default`: for a key the file does not have, the value FreeSBC uses instead,
+  in a form `config set` accepts. Left out when there is none or when the file
+  does not validate.
+
+Text mode prints the value or the default on `stdout`, and says on `stderr`
+when the key is not in the file.
+
+### `freesbc config set`
+
+```sh
+freesbc config set KEY=VALUE... [-c freesbc.yaml] [--dry-run] \
+  [--confirm-risk CODE[,CODE]] [--env-file FILE] [--json]
+```
+
+Write one or more scalar keys in one edit, so keys that need each other, such
+as `tls.cert` and `tls.key`, can be set together (`configSetCmd`,
+`cmd/freesbc/cli_config.go`; `app.ConfigSet`, `internal/app/configkeys.go`). See
+[Editing the config file](#editing-the-config-file). `result` adds `set`, an
+object of each key and its value.
+
+- The value is written as the key's type: a string, an integer, or `true` or
+  `false`. A value of another type is a usage error.
+- `KEY=-` reads the value from one line of `stdin` (at most 4096 bytes), for
+  one key per command. It is a usage error when `stdin` is a terminal or empty.
+- `admin.password_hash` is accepted only as `admin.password_hash=-` or as one
+  `${VAR}` reference, never as a hash on the command line:
+  `printf '%s' "$PW" | freesbc hash-password | freesbc config set admin.password_hash=-`.
+- `edge.switch`, `edge.carriers` and everything under it, and
+  `edge.carrier_sources` are usage errors here and in `config unset`: they
+  belong to the `switch`, `carrier` and `carrier source` commands. So is
+  `admin.allowed_hosts`, which is edited by hand.
+
+### `freesbc config unset`
+
+```sh
+freesbc config unset KEY... [--if-exists] [-c freesbc.yaml] [--dry-run] \
+  [--confirm-risk CODE[,CODE]] [--env-file FILE] [--json]
+```
+
+Remove keys or whole sections in one edit (`configUnsetCmd`,
+`cmd/freesbc/cli_config.go`; `app.ConfigUnset`, `internal/app/configkeys.go`). A
+key the file does not have is `not_found` (exit `3`) and nothing is written;
+`--if-exists` accepts it. `result` adds `unset`, the list of keys removed.
 
 ### `freesbc version`
 

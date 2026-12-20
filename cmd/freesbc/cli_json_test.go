@@ -669,6 +669,12 @@ Usage:
         [--switch IP[:port]] [--private-ip IP] [--public-ip IP] [--public-bind IP]
         [--udp-port N] [--rtp FIRST-LAST] [--no-public-lookup]   (env: FREESBC_SWITCH,
         FREESBC_PRIVATE_IP, FREESBC_PUBLIC_IP, FREESBC_PUBLIC_BIND, FREESBC_UDP_PORT, FREESBC_RTP)
+  freesbc config get KEY [-c freesbc.yaml]   print one key of the config file, or its default
+  freesbc config set KEY=VALUE... [-c freesbc.yaml] [--dry-run] [--confirm-risk CODE[,CODE]]
+        change keys: the result is validated, then replaces the file atomically
+        (KEY=- reads the value from one line of stdin)
+  freesbc config unset KEY... [-c freesbc.yaml] [--if-exists] [--dry-run]
+        [--confirm-risk CODE[,CODE]]   remove keys or sections the same way
   freesbc version                   print the version and exit
   freesbc hash-password             print a bcrypt hash for admin.password_hash
                                     (prompts on a terminal, else reads one line of stdin)
