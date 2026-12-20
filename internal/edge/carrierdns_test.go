@@ -290,16 +290,16 @@ func TestCarrierSnapshotCarrierFor(t *testing.T) {
 		wantName string
 		wantOK   bool
 	}{
-		{"192.0.2.1:5070", "udp", "beta", true},             // exact IP:port beats the first name by IP
-		{"192.0.2.1:9999", "udp", "alpha", true},            // IP only: first by sorted name
-		{"192.0.2.2:9999", "udp", "beta", true},             // IP only
-		{"[::ffff:192.0.2.1]:5060", "udp", "alpha", true},   // mapped address
-		{"198.51.100.77:5060", "udp", carrierUnknown, true}, // in carrier_sources, matches no entry
-		{"198.51.100.77:5060", "tls", carrierUnknown, true}, // carrier_sources match on any transport
-		{"203.0.113.1:5060", "udp", "", false},              // not a carrier source
-		{"192.0.2.9:44000", "tls", "tlsco", true},           // a tls carrier over tls, any source port
-		{"192.0.2.9:5061", "udp", "", false},                // a tls carrier's IP over UDP is nobody
-		{"192.0.2.1:5060", "tls", "", false},                // a udp carrier's IP over tls is nobody
+		{"192.0.2.1:5070", "udp", "beta", true},                    // exact IP:port beats the first name by IP
+		{"192.0.2.1:9999", "udp", "alpha", true},                   // IP only: first by sorted name
+		{"192.0.2.2:9999", "udp", "beta", true},                    // IP only
+		{"[::ffff:192.0.2.1]:5060", "udp", "alpha", true},          // mapped address
+		{"198.51.100.77:5060", "udp", config.CarrierUnknown, true}, // in carrier_sources, matches no entry
+		{"198.51.100.77:5060", "tls", config.CarrierUnknown, true}, // carrier_sources match on any transport
+		{"203.0.113.1:5060", "udp", "", false},                     // not a carrier source
+		{"192.0.2.9:44000", "tls", "tlsco", true},                  // a tls carrier over tls, any source port
+		{"192.0.2.9:5061", "udp", "", false},                       // a tls carrier's IP over UDP is nobody
+		{"192.0.2.1:5060", "tls", "", false},                       // a udp carrier's IP over tls is nobody
 		{"192.0.2.1:5060", "tcp", "", false},
 	} {
 		name, ok := snap.carrierFor(ap(c.src), c.network)

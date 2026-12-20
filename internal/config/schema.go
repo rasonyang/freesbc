@@ -19,6 +19,11 @@ const PrivateSIPPort = 5060
 // names none.
 const DefaultCarrierPort = 5060
 
+// CarrierUnknown is the name stamped on a request from a carrier source that
+// matches no edge.carriers entry. It is reserved and cannot be used as a
+// carrier name.
+const CarrierUnknown = "unknown"
+
 // Config is the root of freesbc.yaml (schema v2).
 //
 // Lifecycle: Parse (the only supported entry point) unmarshals the file

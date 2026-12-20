@@ -74,7 +74,7 @@ func TestCarrierErrors(t *testing.T) {
 		{"own tls socket", "udp: 5060, tls: 5061", "    a: {host: \"203.0.113.7:5061\", transport: tls}\n", "own public TLS socket"},
 		{"dup across transports", "udp: 5060", "    a: 1.2.3.4\n    b: {host: \"1.2.3.4:5060\", transport: tcp}\n", "already used by edge.carriers.a"},
 		{"bad host in map", "udp: 5060", "    a: {host: \"bad_host!\", transport: tcp}\n", "edge.carriers.a"},
-		{"reserved name", "udp: 5060", "    unknown: 1.2.3.4\n", "edge.carriers.unknown: the name is reserved"},
+		{"reserved name", "udp: 5060", "    " + CarrierUnknown + ": 1.2.3.4\n", "edge.carriers." + CarrierUnknown + ": the name is reserved"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

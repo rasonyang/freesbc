@@ -60,9 +60,6 @@ const (
 	carrierDNSNegTTL = 10 * time.Second
 	// carrierLookupTimeout bounds one DNS query.
 	carrierLookupTimeout = 3 * time.Second
-	// carrierUnknown is the name stamped on a request from a carrier source
-	// that matches no edge.carriers entry by address.
-	carrierUnknown = "unknown"
 )
 
 // carrierView is the edge's compiled reading of edge.carriers and
@@ -156,7 +153,7 @@ func (c *carrierSnapshot) isAddress(src netip.AddrPort, network string) bool {
 // over UDP is no carrier. An exact IP:port match wins; failing that the
 // first entry (by sorted name) with that IP; a source inside
 // edge.carrier_sources (any transport) that matches no entry is
-// carrierUnknown. ok is false for a source that is no carrier source at
+// config.CarrierUnknown. ok is false for a source that is no carrier source at
 // all.
 func (c *carrierSnapshot) carrierFor(src netip.AddrPort, network string) (name string, ok bool) {
 	ip := src.Addr().Unmap().WithZone("")
@@ -180,7 +177,7 @@ func (c *carrierSnapshot) carrierFor(src netip.AddrPort, network string) (name s
 	}
 	for _, p := range c.extra {
 		if p.Contains(ip) {
-			return carrierUnknown, true
+			return config.CarrierUnknown, true
 		}
 	}
 	return "", false
