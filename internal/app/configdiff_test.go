@@ -43,6 +43,27 @@ func TestDiffLinesRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMaskedLinesPlainText(t *testing.T) {
+	for line, want := range map[string]string{
+		`# old password_hash: my secret pw`:                   `# old password_hash: ***`,
+		`#password_hash: "my" secret, pw`:                     `#password_hash: ***`,
+		`ban: 1h # password_hash: a b, password_hash: c`:      `ban: 1h # password_hash: ***`,
+		`password_hash: my secret pw # kept`:                  `password_hash: *** # kept`,
+		`password_hash: ${A} b#c # kept`:                      `password_hash: *** # kept`,
+		`{ password_hash: my secret pw, pprof: true } # kept`: `{ password_hash: ***, pprof: true } # kept`,
+		`password_hash: # kept`:                               `password_hash: # kept`,
+	} {
+		if got := maskedLines([]byte("edge:\n  " + line + "\n"))[1]; got != "  "+want {
+			t.Errorf("%s\n got %s\nwant   %s", line, got, want)
+		}
+	}
+	// At its own place the value is found by the parser, and its comment stays.
+	src := "admin:\n  password_hash: my secret, pw # kept\n"
+	if got := maskedLines([]byte(src))[1]; got != "  password_hash: *** # kept" {
+		t.Errorf("got %s", got)
+	}
+}
+
 func TestRenderDiffMasksPasswordHash(t *testing.T) {
 	const hash = "$2a$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
 	const other = "$2b$12$zzzzzzzzzzzzzzzzzzzzzzABCDEFGHIJKLMNOPQRSTUVWXYZ01234"

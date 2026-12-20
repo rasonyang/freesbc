@@ -349,6 +349,26 @@ shield: *srtp
 	}
 }
 
+func TestConfigGetNonFiniteNumbers(t *testing.T) {
+	path := writeFile(t, t.TempDir(), "freesbc.yaml", `hep: { address: "10.0.0.1:9060", capture_id: .INF }
+edge:
+  switch: [.nan]
+  switch_carrier_port: &p -.inf
+`)
+	for _, tc := range []struct{ key, want string }{
+		{"hep", `{"key":"hep","set":true,"value":{"address":"10.0.0.1:9060","capture_id":".INF"},"line":1}`},
+		{"hep.capture_id", `{"key":"hep.capture_id","set":true,"value":".INF","line":1}`},
+		{"edge", `{"key":"edge","set":true,"value":{"switch":[".nan"],"switch_carrier_port":"-.inf"},"line":2}`},
+	} {
+		if e, _ := runJSON(t, 0, "", "config", "get", tc.key, "-c", path); string(e.Result) != tc.want {
+			t.Errorf("get %s = %s, want %s", tc.key, e.Result, tc.want)
+		}
+	}
+	if code, out, _ := runCLI("config", "get", "hep", "-c", path); code != 0 || out != `{"address":"10.0.0.1:9060","capture_id":".INF"}`+"\n" {
+		t.Errorf("text: exit %d, %q", code, out)
+	}
+}
+
 // Whatever default config get reports, the file takes it back.
 func TestConfigDefaultsAreAccepted(t *testing.T) {
 	full := edgeConfig + "admin: { listen: 127.0.0.1:8080, password_hash: \"" + testHash + "\" }\nhep: { address: 10.0.0.1:9060 }\n"

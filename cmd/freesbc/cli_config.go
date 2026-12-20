@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -46,26 +45,41 @@ func configGetCmd(ctx *cliCtx) int {
 	if err != nil {
 		return ctx.failed(err, nil, nil)
 	}
+	v := res.Value
+	if !res.Set {
+		v = res.Default
+	}
+	text, err := valueText(v)
+	if err != nil {
+		return ctx.failed(err, nil, nil)
+	}
 	return ctx.Out.ok(res, nil, func(stdout io.Writer) {
-		v := res.Value
 		if !res.Set {
-			v = res.Default
-			note := "not in the file, and it has no default"
+			note := "not in the file, and it has no fixed default"
 			if v != nil {
 				note = "not in the file; this is the default"
 			}
 			fmt.Fprintf(ctx.Stderr, "%s: %s\n", res.Key, note)
 		}
-		switch v := v.(type) {
-		case nil:
-		case string:
-			fmt.Fprintln(stdout, v)
-		default:
-			enc := json.NewEncoder(stdout)
-			enc.SetEscapeHTML(false)
-			_ = enc.Encode(v)
-		}
+		_, _ = stdout.Write(text)
 	})
+}
+
+// valueText is how config get prints v: a string as it is, anything else as
+// JSON, and no value as nothing.
+func valueText(v any) ([]byte, error) {
+	switch v := v.(type) {
+	case nil:
+		return nil, nil
+	case string:
+		return []byte(v + "\n"), nil
+	}
+	line, err := jsonLine(v)
+	if err != nil {
+		e := encodeError(err)
+		return nil, &e
+	}
+	return line, nil
 }
 
 const passwordHashKey = "admin.password_hash"

@@ -89,25 +89,40 @@ type cliWriter struct {
 	stderr  io.Writer
 }
 
-func (w *cliWriter) writeJSON(env envelope) {
+// writeJSON writes env as one line and returns its exit code. A result that
+// cannot be encoded is a failure, not an empty stdout.
+func (w *cliWriter) writeJSON(env envelope) int {
+	line, err := jsonLine(env)
+	if err != nil {
+		env = envelope{Command: w.command, Exit: ExitFailed, Errors: []app.Error{encodeError(err)}}
+		line, _ = jsonLine(env)
+	}
+	_, _ = w.stdout.Write(line)
+	return env.Exit
+}
+
+func jsonLine(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	_ = enc.Encode(env)
-	_, _ = w.stdout.Write(buf.Bytes())
+	err := enc.Encode(v)
+	return buf.Bytes(), err
+}
+
+func encodeError(err error) app.Error {
+	return app.Error{Code: app.CodeFailed, Message: fmt.Sprintf("the result cannot be written as JSON: %v", err)}
 }
 
 // ok emits a successful outcome and returns ExitOK.
 func (w *cliWriter) ok(result any, warnings []app.Warning, writeText func(stdout io.Writer)) int {
 	if w.json {
-		w.writeJSON(envelope{
+		return w.writeJSON(envelope{
 			OK:       true,
 			Command:  w.command,
 			Exit:     ExitOK,
 			Result:   result,
 			Warnings: warnings,
 		})
-		return ExitOK
 	}
 	if writeText != nil {
 		writeText(w.stdout)
@@ -129,7 +144,7 @@ func (w *cliWriter) fail(errs []app.Error, result any, warnings []app.Warning, w
 	}
 	exit := exitCodeFor(norm[0].Code)
 	if w.json {
-		w.writeJSON(envelope{
+		return w.writeJSON(envelope{
 			OK:       false,
 			Command:  w.command,
 			Exit:     exit,
@@ -137,7 +152,6 @@ func (w *cliWriter) fail(errs []app.Error, result any, warnings []app.Warning, w
 			Warnings: warnings,
 			Errors:   norm,
 		})
-		return exit
 	}
 	if writeText != nil {
 		writeText(w.stdout, w.stderr)

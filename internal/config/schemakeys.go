@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -120,10 +121,14 @@ func (k SchemaKey) ParseInt(s string) (int64, error) {
 // is nil. A value of the wrong type for the key is returned in the type it
 // has, so a file that does not validate can still be read.
 func (k SchemaKey) DecodeValue(text string) (any, error) {
-	v, err := DecodeAny([]byte(text))
+	v, err := decodeYAML([]byte(text))
 	if err != nil {
 		return nil, err
 	}
+	if f, ok := v.(float64); ok && nonFinite(f) != "" {
+		return strings.TrimSpace(text), nil
+	}
+	v = jsonSafe(v)
 	switch v.(type) {
 	case nil, string, []any, map[string]any:
 	default:
@@ -141,8 +146,46 @@ func (k SchemaKey) DecodeValue(text string) (any, error) {
 }
 
 // DecodeAny decodes YAML without a schema, with anchors, aliases and merge
-// keys resolved. Its error does not quote src.
-func DecodeAny(src []byte) (v any, err error) {
+// keys resolved, into values encoding/json accepts. Its error does not quote
+// src.
+func DecodeAny(src []byte) (any, error) {
+	v, err := decodeYAML(src)
+	return jsonSafe(v), err
+}
+
+// nonFinite is the YAML text of a float JSON has no number for, else "".
+func nonFinite(f float64) string {
+	switch {
+	case math.IsNaN(f):
+		return ".nan"
+	case math.IsInf(f, 1):
+		return ".inf"
+	case math.IsInf(f, -1):
+		return "-.inf"
+	}
+	return ""
+}
+
+// jsonSafe replaces each non-finite float in v by its YAML text.
+func jsonSafe(v any) any {
+	switch v := v.(type) {
+	case float64:
+		if text := nonFinite(v); text != "" {
+			return text
+		}
+	case []any:
+		for i := range v {
+			v[i] = jsonSafe(v[i])
+		}
+	case map[string]any:
+		for name := range v {
+			v[name] = jsonSafe(v[name])
+		}
+	}
+	return v
+}
+
+func decodeYAML(src []byte) (v any, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			v, err = nil, errors.New(decoderPanicMsg)

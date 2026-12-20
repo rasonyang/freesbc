@@ -184,6 +184,11 @@ func TestEditLosesRaceToOutsideWriter(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			path := writeConfig(t, editYAML)
 			testHookBeforeCommit = func() {
+				// The comparison comes last: the new file is already complete.
+				tmp, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".freesbc.yaml.*.tmp"))
+				if len(tmp) != 1 || readFile(t, tmp[0]) != strings.Replace(editYAML, "ban: 1h", "ban: 2h", 1) {
+					t.Errorf("the new file is not ready: %v", tmp)
+				}
 				if err := write(path); err != nil {
 					t.Error(err)
 				}
@@ -412,13 +417,15 @@ func TestEditChownRefused(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root may give a file any owner")
 	}
-	old, err := os.Open("/etc/hosts") // owned by root
+	fd, err := syscall.Open("/etc/hosts", syscall.O_RDONLY, 0) // owned by root
 	if err != nil {
 		t.Skip(err)
 	}
-	defer old.Close()
 	dir := t.TempDir()
-	_, err = replaceFile(filepath.Join(dir, "freesbc.yaml"), old, nil)
+	path := filepath.Join(dir, "freesbc.yaml")
+	old := os.NewFile(uintptr(fd), path)
+	defer old.Close()
+	_, err = replaceFile(path, old, nil, nil)
 	if e := wantCode(t, err, CodeWriteFailed); !strings.Contains(e.Hint, "owner") || strings.Contains(e.Hint, "directory") {
 		t.Errorf("hint = %q", e.Hint)
 	}

@@ -75,14 +75,14 @@ type editFunc func(src []byte, old *config.Config) (editPlan, error)
 // lockWait bounds the whole wait for the file's lock. A variable for tests.
 var lockWait = 5 * time.Second
 
-// testHookBeforeCommit, when non-nil, runs after the edit is computed and
+// testHookBeforeCommit, when non-nil, runs when the new file is complete and
 // before the file on disk is compared with the one that was read.
 var testHookBeforeCommit func()
 
 // editConfig is the one transaction through which the CLI changes the config
-// file: lock, read, edit, validate, evaluate the risks, check the file is
-// still the one that was read, and replace it atomically. The running process
-// takes no part; its watcher sees one rename.
+// file: lock, read, edit, validate, evaluate the risks, write the new file,
+// check the old one is still the one that was read, and rename over it. The
+// running process takes no part; its watcher sees one rename.
 func editConfig(opts EditOptions, edit editFunc) (EditResult, error) {
 	if err := checkRiskCodes(opts.ConfirmRisk); err != nil {
 		return EditResult{}, err
@@ -146,14 +146,7 @@ func editConfig(opts EditOptions, edit editFunc) (EditResult, error) {
 		return res, nil
 	}
 
-	if testHookBeforeCommit != nil {
-		testHookBeforeCommit()
-	}
-	target, err := unchangedTarget(path, locked, src)
-	if err != nil {
-		return EditResult{}, err
-	}
-	if res.Written, err = replaceFile(target, locked, out); err != nil {
+	if res.Written, err = replaceFile(path, locked, src, out); err != nil {
 		if res.Written {
 			return res, err
 		}
@@ -405,11 +398,10 @@ func sameFile(path string, f *os.File) bool {
 	return err == nil && os.SameFile(now, fi)
 }
 
-// unchangedTarget returns the resolved path to replace, after checking that
-// path still names the locked file and that it still holds src. An editor
-// does not take the lock, and its save can be a rename the locked descriptor
-// would never see.
-func unchangedTarget(path string, locked *os.File, src []byte) (string, error) {
+// checkUnchanged fails unless path still names the locked file and it still
+// holds src. An editor does not take the lock, and its save can be a rename
+// the locked descriptor would never see.
+func checkUnchanged(path string, locked *os.File, src []byte) error {
 	changed := &Error{
 		Code:    CodeFileChanged,
 		Message: fmt.Sprintf("%s changed while it was being edited; nothing was written", path),
@@ -418,23 +410,26 @@ func unchangedTarget(path string, locked *os.File, src []byte) (string, error) {
 	f, err := openConfig(path)
 	if err != nil {
 		changed.cause = err
-		return "", changed
+		return changed
 	}
 	defer f.Close()
 	now, err := io.ReadAll(f)
-	if err != nil || !sameFile(f.Name(), locked) || !bytes.Equal(now, src) {
+	if err != nil || f.Name() != locked.Name() || !sameFile(f.Name(), locked) || !bytes.Equal(now, src) {
 		changed.cause = err
-		return "", changed
+		return changed
 	}
-	return f.Name(), nil
+	return nil
 }
 
-// replaceFile renames a new file holding data over target, with the mode,
-// owner and group of old, so a service user that could read the file still
-// can. written reports whether the rename happened, which an error after it
-// does not undo.
-func replaceFile(target string, old *os.File, data []byte) (written bool, err error) {
+// replaceFile renames a new file holding data over the locked one, with its
+// mode, owner and group, so a service user that could read the file still
+// can. The check that path still holds src comes last, right before the
+// rename: a save by an editor between those two is lost, and nothing can be
+// done to see it. written reports whether the rename happened, which an error
+// after it does not undo.
+func replaceFile(path string, locked *os.File, src, data []byte) (written bool, err error) {
 	const dirHint = "writing needs write access to the config file's directory (root in the packaged layout)"
+	target := locked.Name()
 	dir := filepath.Dir(target)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".*.tmp")
 	if err != nil {
@@ -446,7 +441,7 @@ func replaceFile(target string, old *os.File, data []byte) (written bool, err er
 			os.Remove(tmp.Name())
 		}
 	}()
-	if err := copyOwnerAndMode(tmp, old); err != nil {
+	if err := copyOwnerAndMode(tmp, locked); err != nil {
 		return false, editError(CodeWriteFailed, err).permissionHint(
 			"the new file must keep the owner and group of the old one: run as root, or as a user who can give a file both")
 	}
@@ -455,6 +450,12 @@ func replaceFile(target string, old *os.File, data []byte) (written bool, err er
 	}
 	if err := tmp.Sync(); err != nil {
 		return false, editError(CodeWriteFailed, err)
+	}
+	if testHookBeforeCommit != nil {
+		testHookBeforeCommit()
+	}
+	if err := checkUnchanged(path, locked, src); err != nil {
+		return false, err
 	}
 	if err := os.Rename(tmp.Name(), target); err != nil {
 		return false, editError(CodeWriteFailed, err).permissionHint(dirHint)

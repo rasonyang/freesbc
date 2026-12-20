@@ -144,7 +144,10 @@ running process takes no part, and its watcher reloads the new file.
 
 1. Follow symlinks to the regular file `-c` names and take an exclusive
    `flock` on it, waiting at most 5 s (`lock_timeout`). Edits by FreeSBC
-   commands therefore never overwrite each other.
+   commands therefore never overwrite each other. The lock is taken on a
+   descriptor opened for reading, which Linux NFS is expected to refuse (not
+   tested): the command then fails with `write_failed`, also with `--dry-run`.
+   Keep the file on a local filesystem.
 2. Read it and change only the lines of the edited keys (`internal/yamledit`).
    A YAML shape that cannot be edited safely, such as an anchor on the way to
    the key, is refused (`unsupported_yaml`). When nothing changes, the command
@@ -157,9 +160,15 @@ running process takes no part, and its watcher reloads the new file.
    exits `4`. `--confirm-risk CODE` turns it into a warning; it never skips
    validation. An unknown code is a usage error, and a code that is not raised
    is ignored. This build has no risk rule yet.
-5. Compare the file on disk with the one that was read (`file_changed`), write
-   a temporary file beside it with the same mode, owner and group, `fsync` it
-   and rename it over the file. A symlink stays a symlink. No backup is left.
+5. Write a temporary file beside it with the same mode, owner and group and
+   `fsync` it. Then compare the file on disk with the one that was read
+   (`file_changed`) and at once rename the new file over it. An editor does not
+   take the lock, so a save in the very short time between the comparison and
+   the rename is still lost. A symlink stays a symlink. No backup is left.
+
+Only the mode, owner and group are kept. ACLs and other extended attributes are
+not: a service user that reads the file through `setfacl` loses access until the
+ACL is set again.
 
 The reload class compares the file before and after the edit and nothing else.
 `hot` does not prove that the change is live: a process can still run with an
@@ -278,12 +287,16 @@ JSON `result`:
   an error.
 - `value`: the value as written, so `${VAR}` stays a reference. A mapping or a
   list is JSON. Left out for a key that is there without a value (`tls:`).
-  Anchors, aliases and merge keys are resolved.
+  Anchors, aliases and merge keys are resolved. `.inf` and `.nan`, for which
+  JSON has no number, are strings.
 - `line`: the line of the key. Left out when an anchor, an alias, a merge key or
   a tag hides it.
-- `default`: for a key the file does not have, the value FreeSBC uses instead,
-  in a form `config set` accepts. Left out when there is none or when the file
-  does not validate.
+- `default`: for a key the file does not have, the value the loaded config has
+  instead, in a form `config set` accepts. Left out when the file does not
+  validate, or when the config holds no value for the key. Then the key is off,
+  or what applies is worked out elsewhere: without `edge.advertise.udp` the
+  listen port is advertised, and without `edge.switch_carrier_port` each node's
+  own port is used.
 
 Text mode prints the value or the default on `stdout`, and says on `stderr`
 when the key is not in the file.

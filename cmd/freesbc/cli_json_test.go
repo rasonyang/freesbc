@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net"
 	"os"
@@ -654,6 +655,25 @@ func TestUnlistedCodeMapsToFailed(t *testing.T) {
 	env := parseJSONLine(t, out.String())
 	if env.Exit != ExitFailed || len(env.Errors) != 1 || env.Errors[0].Code != "brand_new_code" {
 		t.Errorf("unexpected envelope: %+v", env)
+	}
+}
+
+func TestUnencodableResultIsAnError(t *testing.T) {
+	var out bytes.Buffer
+	w := &cliWriter{command: "test", json: true, stdout: &out, stderr: io.Discard}
+	for name, emit := range map[string]func() int{
+		"ok":   func() int { return w.ok(math.NaN(), nil, nil) },
+		"fail": func() int { return w.fail([]app.Error{{Code: app.CodeRisk}}, math.NaN(), nil, nil) },
+	} {
+		out.Reset()
+		exit := emit()
+		env := parseJSONLine(t, out.String())
+		if exit != ExitFailed || env.OK || env.Exit != ExitFailed || len(env.Errors) != 1 || env.Errors[0].Code != app.CodeFailed {
+			t.Errorf("%s: exit %d, envelope %+v", name, exit, env)
+		}
+	}
+	if _, err := valueText(math.NaN()); err == nil {
+		t.Error("valueText: no error")
 	}
 }
 

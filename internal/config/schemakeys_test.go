@@ -68,6 +68,9 @@ func TestDecodeValue(t *testing.T) {
 		{"edge.listen.udp", "5060", int64(5060)},
 		{"edge.listen.udp", `"5060"`, int64(5060)},
 		{"edge.listen.udp", "abc", "abc"},
+		{"edge.listen.udp", ".INF", ".INF"}, // JSON has no such number
+		{"hep.node_name", "-.Inf", "-.Inf"},
+		{"edge.switch", "[.inf, -.INF, {a: .NaN}, 1.5]", []any{".inf", "-.inf", map[string]any{"a": ".nan"}, 1.5}},
 		{"edge.allow_insecure_sdes", "true", true},
 		{"edge.switch", "[10.0.0.1:5060]", []any{"10.0.0.1:5060"}},
 		{"edge.carriers", "{}", map[string]any{}},

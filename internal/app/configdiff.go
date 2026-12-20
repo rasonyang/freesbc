@@ -117,15 +117,22 @@ const (
 	secretMask      = "***"
 )
 
+// plainWord is one word of a plain YAML value that can hold a ${VAR}.
+const plainWord = `(?:\$\{[^}]*\}|[^\s,}#])(?:\$\{[^}]*\}|[^\s,}])*`
+
 var (
 	passwordHashPath = yamledit.KeyPath("admin", "password_hash")
 
 	// bcryptText matches a bcrypt hash wherever it stands, also in a comment
 	// or on the command line.
 	bcryptText = regexp.MustCompile(`\$2[a-z]?\$[^\s"',}\]]*`)
+	// passwordHashComment matches a password_hash value in a comment, where
+	// nothing says how far it goes: to the end of the line.
+	passwordHashComment = regexp.MustCompile(`((?:^|\s)#.*?password_hash["']?\s*:\s*)\S.*`)
 	// passwordHashText matches a password_hash value on the key's own line,
-	// where the key is not at its place in the schema or is commented out.
-	passwordHashText = regexp.MustCompile(`(password_hash["']?\s*:\s*)("[^"]*"|'[^']*'|\$\{[^}]*\}|[^\s,}]+)`)
+	// where the key is not at its place in the schema. A plain value can hold
+	// spaces; it ends at a comment or at the next item of a flow mapping.
+	passwordHashText = regexp.MustCompile(`(password_hash["']?\s*:\s*)("[^"]*"|'[^']*'|` + plainWord + `(?:\s+` + plainWord + `)*)`)
 )
 
 // maskedLines splits src into lines that show no admin password hash.
@@ -152,6 +159,7 @@ func maskedLines(src []byte) []string {
 	}
 	lines := splitLines(masked)
 	for i, l := range lines {
+		l = passwordHashComment.ReplaceAllString(l, "${1}"+secretMask)
 		l = passwordHashText.ReplaceAllString(l, "${1}"+secretMask)
 		lines[i] = bcryptText.ReplaceAllLiteralString(l, secretMask)
 	}
