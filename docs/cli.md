@@ -174,8 +174,8 @@ not: a service user that reads the file through `setfacl` loses access until the
 ACL is set again.
 
 The reload class compares the file before and after the edit and nothing else.
-`hot` does not prove that the change is live. A process can refuse the file in
-two cases that the command does not see:
+`hot` does not prove that the change is live. A process can refuse the file for
+reasons that the command does not see, for example:
 
 - It still runs with an older startup config that an earlier edit changed.
 - The file has a `${VAR}` that is not in the environment the process started
@@ -183,6 +183,8 @@ two cases that the command does not see:
   service's env file reaches the process at its next restart. Until then, or
   until the reference is removed, it refuses every later edit too, `shield` keys
   included.
+- A TLS file of a carrier, such as its `ca_file`, cannot be loaded.
+  `check --deploy` finds this.
 
 The process log (`config reloaded` or `config reload failed`) and `reload` in
 `/api/status` say whether the process took the file.
