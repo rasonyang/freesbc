@@ -405,8 +405,8 @@ func TestCarrierReloadCarrierSources(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("INVITE from an added carrier source: got %d, want 200", res.StatusCode)
 	}
-	if got := rig.cs.waitFor(sip.INVITE, 1, 3*time.Second); len(got) != 1 || len(carrierHeaders(got[0])) != 1 || carrierHeaders(got[0])[0] != carrierUnknown {
-		t.Errorf("the switch's carrier port saw %v, want one INVITE from carrier %q", got, carrierUnknown)
+	if got := rig.cs.waitFor(sip.INVITE, 1, 3*time.Second); len(got) != 1 || len(carrierHeaders(got[0])) != 1 || carrierHeaders(got[0])[0] != config.CarrierUnknown {
+		t.Errorf("the switch's carrier port saw %v, want one INVITE from carrier %q", got, config.CarrierUnknown)
 	}
 	sendAck(t, phone, invite, res, rig.publicUDP)
 	if bye := phone.do(t, buildBye(phone, invite, res), rig.publicUDP); bye.StatusCode != 200 {

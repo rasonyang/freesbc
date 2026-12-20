@@ -383,6 +383,9 @@ func (c *Config) validateCarriers(fail failFunc) {
 			fail("edge.carriers: name %q must match [A-Za-z0-9._-]+", name)
 			continue
 		}
+		if name == CarrierUnknown {
+			fail("%s: the name is reserved for a carrier source that matches no entry", label)
+		}
 		cc := e.Carriers[name]
 		tr := cc.Transport
 		if tr == "" {
