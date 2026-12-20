@@ -15,11 +15,21 @@ func Load(path string) (*Config, error) {
 // LoadWithEnv reads and parses the config file at path, resolving ${VAR}
 // references through lookup (defaults to os.LookupEnv when nil).
 func LoadWithEnv(path string, lookup func(string) (string, bool)) (*Config, error) {
+	data, err := ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWithEnv(data, lookup)
+}
+
+// ReadFile reads the config file at path without parsing it. Its error is
+// the one Load returns for the same failure.
+func ReadFile(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, &readError{prefix: "read config", err: err}
 	}
-	return ParseWithEnv(data, lookup)
+	return data, nil
 }
 
 // Parse strictly unmarshals the raw YAML (unknown keys are errors, reported

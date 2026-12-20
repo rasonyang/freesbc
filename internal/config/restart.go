@@ -106,6 +106,14 @@ func ValidateSwitchSocket(running, next *Config) error {
 		strings.Join(keys, ", "), running.PrivateAddr(), next.PrivateAddr())
 }
 
+// SameSettings reports whether a and b give a process the same settings,
+// whether or not a value is written as a ${VAR} reference.
+func SameSettings(a, b *Config) bool {
+	x, y := *a, *b
+	x.envRedact, y.envRedact = envRedaction{}, envRedaction{}
+	return reflect.DeepEqual(x, y)
+}
+
 // SameSwitches reports whether a and b give the same switch nodes, in any
 // order, each with the same carrier port (edge.switch_carrier_port, else the
 // node's own port): whether a reload from a to b leaves the edge's switch

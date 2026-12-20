@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/freesbc/freesbc/internal/config"
+	"github.com/freesbc/freesbc/internal/yamledit"
 )
 
 // Error codes defined by the CLI contract (docs/cli.md). Every code belongs to
@@ -109,25 +111,29 @@ func (e *Errors) Error() string {
 func (e *Errors) Unwrap() error { return e.cause }
 
 // AsErrors extracts the structured Error list from err. It returns nil for a
-// nil error, and wraps an unstructured error under CodeFailed.
+// nil error, and wraps an unstructured error under CodeFailed. A message can
+// repeat a value, and a password hash can be given to any key by mistake, so
+// hashes are masked here, where every structured error passes.
 func AsErrors(err error) []Error {
 	if err == nil {
 		return nil
 	}
+	var out []Error
 	var es *Errors
-	if errors.As(err, &es) && len(es.List) > 0 {
-		out := make([]Error, len(es.List))
-		copy(out, es.List)
-		return out
-	}
 	var e *Error
-	if errors.As(err, &e) {
-		return []Error{*e}
+	switch {
+	case errors.As(err, &es) && len(es.List) > 0:
+		out = slices.Clone(es.List)
+	case errors.As(err, &e):
+		out = []Error{*e}
+	default:
+		out = []Error{{Code: CodeFailed, Message: err.Error()}}
 	}
-	return []Error{{
-		Code:    CodeFailed,
-		Message: err.Error(),
-	}}
+	for i := range out {
+		out[i].Message = maskHashes(out[i].Message)
+		out[i].Hint = maskHashes(out[i].Hint)
+	}
+	return out
 }
 
 // ConfigErrors translates an error returned by internal/config into *Errors,
@@ -162,6 +168,29 @@ func ConfigErrors(err error, envFile string) error {
 		Text:  err.Error(),
 		cause: err,
 	}
+}
+
+// withLines fills the line of every entry that names a key and has none yet
+// from src, the file on disk. A key src does not have gets no line, even when
+// its section is there.
+func withLines(err error, src []byte) error {
+	var es *Errors
+	if errors.As(err, &es) {
+		for i := range es.List {
+			if e := &es.List[i]; e.Line == 0 {
+				e.Line = labelLine(src, e.Key)
+			}
+		}
+	}
+	return err
+}
+
+// labelLine is the line of key in src, or 0 when src does not have the key.
+func labelLine(src []byte, key string) int {
+	if loc, err := yamledit.LocateLabel(src, key); err == nil && loc.Found {
+		return loc.Line
+	}
+	return 0
 }
 
 // LoadEnvLookup returns the ${VAR} lookup function for config loading. When

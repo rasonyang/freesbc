@@ -75,6 +75,8 @@ type envRedaction struct {
 	fields map[string]string
 	// values maps each substituted environment value to its variable name.
 	values map[string]string
+	// templates maps the dotted key of each expanded field to its template.
+	templates map[string]string
 }
 
 // tainted reports whether value is the final value of a field that ${VAR}
@@ -270,8 +272,10 @@ func (e *envExpander) expandString(v reflect.Value, path, key string) {
 	}
 	if e.redact.fields == nil {
 		e.redact.fields = map[string]string{}
+		e.redact.templates = map[string]string{}
 	}
 	e.redact.fields[expanded] = orig
+	e.redact.templates[key] = orig
 	v.SetString(expanded)
 }
 
@@ -294,6 +298,9 @@ func fieldLabel(sf reflect.StructField) string {
 	}
 	return tag
 }
+
+// IsEnvRef reports whether s is exactly one ${VAR} reference.
+func IsEnvRef(s string) bool { return envRef.FindString(s) == s && s != "" }
 
 // malformedRef reports whether s contains a "${...}" span that does not
 // match the strict envRef syntax (e.g. bash-style ${VAR:-default}). Only

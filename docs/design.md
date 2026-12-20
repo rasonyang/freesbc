@@ -108,6 +108,7 @@ graph TD
     app --> config
     app --> edge["internal/edge"]
     app --> hep["internal/hep"]
+    app --> yamledit["internal/yamledit"]
     admin --> config
     edge --> config
     edge --> hep
@@ -116,14 +117,13 @@ graph TD
     edge --> sip["internal/sip"]
     edge --> sdp["internal/sip/sdp"]
     shield --> config
-    yamledit["internal/yamledit"]
 ```
 
 `internal/config`, `internal/hep`, `internal/media`, `internal/sip`,
 `internal/sip/sdp` and `internal/yamledit` import nothing from this module (`hep` is the HEPv3 sender
 library; `app` builds its `Sender` and `edge` is handed it as a `*hep.Sender`,
 §7.1b; `yamledit` edits YAML source bytes in place and knows nothing about
-FreeSBC keys). `internal/sip` does
+FreeSBC keys; `app` calls it to edit the config file). `internal/sip` does
 not import the rest of the module either (its package doc,
 `internal/sip/doc.go`): it holds protocol primitives with no policy.
 
@@ -241,9 +241,10 @@ gone once the handshake ends) and a `<-closed` DTLS closer
 |---|---|---|
 | no args | usage to stderr | 2 |
 | `-h` / `--help` / `help` | usage to stdout | 0 |
-| `check [-c path] [--deploy [--local-addresses]] [--env-file FILE] [--json]` | `app.CheckConfig` (`deploy.go`) → `config.LoadWithEnv` (`loader.go`); prints `"<path>: config OK"` (or JSON `path` and `nat_forwards`). Plain `check` parses and validates only: it opens no certificate or key file, assigns no address and binds no socket, so a missing cert file, an address that is not local, or a port another process holds is found by `run` alone. `--env-file` (`config.LoadEnvFile`, `internal/config/envfile.go`) supplies `KEY=VALUE` variables to `${VAR}` expansion through a lookup function without calling `os.Setenv`. `--deploy` (`app.CheckConfig`, `deploy.go`) also opens what `run` opens through the same helpers (`edge.LoadTLSPair`: top-level `tls` and tls carriers' `client_cert`/`client_key`; `edge.LoadCAPool`: carrier `ca_file`; `hep.TLSConfig`), collects every failure (`check_failed`), prints each leaf's subject, SANs, issuer and not-after (expired is an error, under 30 days a warning) and never a key; `--local-addresses` (only with `--deploy`, else exit 2) adds `edge.CheckLocalAddr` on `public.bind` and `private.ip`. Neither binds a configured port, resolves a name or dials (an unaliased 127/8 address is probed with a bind on an ephemeral port, as `run` does). On Linux `--deploy` also appends one note line per `net.core.rmem_max` / `wmem_max` below the UDP SIP socket request (`udpBufferFindings`, `edge.UDPSIPBuffers`; never an error, exit stays 0). Bind ports in use and reachability stay unchecked. Everything validation can decide from the file (literal switch addresses, socket collisions between the admin listener and WS/WSS) `check` rejects exactly as `run` would | 0 / 1 |
+| `check [-c path] [--deploy [--local-addresses]] [--env-file FILE] [--json]` | `app.CheckConfig` (`deploy.go`) → `config.ParseWithEnv` (`loader.go`); prints `"<path>: config OK"` (or JSON `path` and `nat_forwards`). Plain `check` parses and validates only: it opens no certificate or key file, assigns no address and binds no socket, so a missing cert file, an address that is not local, or a port another process holds is found by `run` alone. `--env-file` (`config.LoadEnvFile`, `internal/config/envfile.go`) supplies `KEY=VALUE` variables to `${VAR}` expansion through a lookup function without calling `os.Setenv`. `--deploy` (`app.CheckConfig`, `deploy.go`) also opens what `run` opens through the same helpers (`edge.LoadTLSPair`: top-level `tls` and tls carriers' `client_cert`/`client_key`; `edge.LoadCAPool`: carrier `ca_file`; `hep.TLSConfig`), collects every failure (`check_failed`), prints each leaf's subject, SANs, issuer and not-after (expired is an error, under 30 days a warning) and never a key; `--local-addresses` (only with `--deploy`, else exit 2) adds `edge.CheckLocalAddr` on `public.bind` and `private.ip`. Neither binds a configured port, resolves a name or dials (an unaliased 127/8 address is probed with a bind on an ephemeral port, as `run` does). On Linux `--deploy` also appends one note line per `net.core.rmem_max` / `wmem_max` below the UDP SIP socket request (`udpBufferFindings`, `edge.UDPSIPBuffers`; never an error, exit stays 0). Bind ports in use and reachability stay unchecked. Everything validation can decide from the file (literal switch addresses, socket collisions between the admin listener and WS/WSS) `check` rejects exactly as `run` would | 0 / 1 |
 | `run [-c path]` | `app.Run` under `signal.NotifyContext(SIGINT, SIGTERM)` (`withSignals`, `cmd/freesbc/main.go`); takes no `--json` | 0 / 1 |
 | `init [-c path] [--non-interactive] [--dry-run] [--json] [--switch …]` | `app.InitConfig` (`internal/app/init.go`): detects `private.ip` (UDP connect toward the switch), `public.bind` (UDP connect toward the default route) and `public.ip` (echo service, then instance metadata; announced on stderr and skippable), prompts only when stdin is a terminal (`stdinIsTerminal`, `cmd/freesbc/main.go`) and neither `--non-interactive` nor `--json` is set, validates the bytes with `config.Parse` and creates the file `O_EXCL`, mode 0600 (`--dry-run` prints the YAML without writing); refuses an existing file (`file_exists`) and `private.ip == public.bind` | 0 / 1 |
+| `config get KEY`, `config set KEY=VALUE...`, `config unset KEY...` (`[-c path] [--env-file FILE] [--json]`; the last two also `[--dry-run] [--confirm-risk CODE,…]`) | `app.ConfigGet`, `app.ConfigSet`, `app.ConfigUnset` (`internal/app/configkeys.go`): read one schema key or edit the file in one locked, validated, atomic transaction (`editConfig`, `internal/app/configedit.go`; steps in [docs/cli.md](cli.md#editing-the-config-file)). The running process takes no part: its watcher sees one rename | 0 / 1 / 2 / 3 / 4 |
 | `version [--json]` | prints `freesbc <version> <go version> <os>/<arch>` (for example `freesbc v1.2.3 go1.27.2 linux/amd64`) to stdout, or JSON `{version, go, os, arch}` under `--json` (`versionCmd`, `cmd/freesbc/cli_info.go`) | 0 |
 | `version` with any argument or unsupported flag (`freesbc version -c x`) | usage error (text to stderr, or JSON envelope under `--json`) | 2 |
 | `hash-password` | prints the bcrypt hash (cost `config.MinBcryptCost`) of a password to stdout, for `admin.password_hash`. On a terminal it prompts twice on stderr without echo and the entries must match; otherwise it reads one line of stdin (a trailing `\n` or `\r\n` is stripped, nothing else). An empty password, a mismatch or a password over bcrypt's 72 bytes is an error on stderr. It takes no `-c`, no `--json` and never the password as an argument: any argument but `-h`/`--help` is a usage error | 0 / 1 / 2 |
@@ -559,8 +560,8 @@ class. This section is the mechanism.
 `config.Store` (`store.go`) publishes immutable `*Config` snapshots through an
 atomic pointer. Code reads `store.Current()` at the point of use, once per
 unit of work. `config.Watch` is the only caller of `Store.Replace`; the
-admin API never writes the file: the operator edits it and the watcher
-reloads it (§4.4). The edge reads restart-only values from its `boot` snapshot and the
+running process never writes the file: the operator or `freesbc config`
+edits it and the watcher reloads it (§4.4). The edge reads restart-only values from its `boot` snapshot and the
 shield reads its hot values per check. Custom scalar types (`Duration`,
 `PortRange`, `RateLimit`) are in `internal/config/types.go`.
 
@@ -5594,13 +5595,13 @@ internal/
 
 Everything is under `internal/`: the only consumer is `cmd/freesbc`, so no
 package carries an API promise. Dependencies run one way,
-`cmd/freesbc -> {app, config}` and `app -> {admin, config, edge, hep}` (§2).
+`cmd/freesbc -> {app, config}` and `app -> {admin, config, edge, hep, yamledit}` (§2).
 
 | Package | Owns | Must not own |
 |---|---|---|
 | `cmd/freesbc` | argv, subcommands, signal wiring, exit codes, the process logger | anything about SIP, media or config semantics |
-| `internal/app` | construction order, the errgroup, the `admin.Deps` wiring | protocol logic; it never touches a SIP message or an SDP body |
-| `internal/config` | the schema, custom scalar types, `${ENV}` expansion, defaults, every validation rule, the atomic snapshot store, the fsnotify watcher, the restart-only diff (`RestartOnlyChanges`) | any knowledge of how the edge uses a value; it imports nothing from this module |
+| `internal/app` | construction order, the errgroup, the `admin.Deps` wiring, the CLI use cases, the config edit transaction (`editConfig`, `internal/app/configedit.go`) | protocol logic; it never touches a SIP message or an SDP body |
+| `internal/config` | the schema, custom scalar types, `${ENV}` expansion, defaults, every validation rule, the atomic snapshot store, the fsnotify watcher, the restart-only diff (`RestartOnlyChanges`), the list of keys (`Schema`), the risks of an edit (`EditRisks`) | any knowledge of how the edge uses a value; it imports nothing from this module |
 | `internal/sip` | reusable SIP primitives only: safe header accessors, transport-source parsing with `Unmap`, default ports, listener matching, branch/token generation, REGISTER expiry parsing (`DeltaSeconds`, `GrantedExpires`), `BuildCancel`/`TeardownRequest`, the read-filter wrapper | policy, workflow, or state: "a transcription of RFC 3261/3264 with no policy of its own" |
 | `internal/sip/sdp` | the bounded typed parse, codec intersection, and body construction from scratch | copying anything from another leg's body; deciding SDES policy (the package parses and builds `a=crypto`, the edge decides); DNS |
 | `internal/media` | port pools, latching, the payload-agnostic relay, the silence watchdog, the ICE-lite/DTLS-SRTP browser leg, the per-process DTLS identity, packet/byte counters | SIP, SDP, or any protocol above UDP. Its doc: "It knows nothing about SIP" |

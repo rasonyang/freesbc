@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net"
 	"os"
@@ -437,6 +438,8 @@ func TestFlagErrorsUnderJSON(t *testing.T) {
 		{"version_positional_and_json", []string{"version", "extra", "--json"}, "version"},
 		{"init_bad_udp_port", []string{"init", "--udp-port", "abc", "--json"}, "init"},
 		{"unknown_command_with_json", []string{"nosuchcmd", "--json"}, "freesbc"},
+		{"secret_as_command", []string{testHash, "--json"}, "freesbc"},
+		{"secret_as_flag", []string{"--" + testHash, "--json"}, "freesbc"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -450,6 +453,9 @@ func TestFlagErrorsUnderJSON(t *testing.T) {
 			}
 			if errOut != "" {
 				t.Errorf("flag error under --json wrote to stderr: %q", errOut)
+			}
+			if strings.Contains(out, testHash[7:]) {
+				t.Errorf("the error repeats the secret: %s", out)
 			}
 		})
 	}
@@ -657,6 +663,25 @@ func TestUnlistedCodeMapsToFailed(t *testing.T) {
 	}
 }
 
+func TestUnencodableResultIsAnError(t *testing.T) {
+	var out bytes.Buffer
+	w := &cliWriter{command: "test", json: true, stdout: &out, stderr: io.Discard}
+	for name, emit := range map[string]func() int{
+		"ok":   func() int { return w.ok(math.NaN(), nil, nil) },
+		"fail": func() int { return w.fail([]app.Error{{Code: app.CodeRisk}}, math.NaN(), nil, nil) },
+	} {
+		out.Reset()
+		exit := emit()
+		env := parseJSONLine(t, out.String())
+		if exit != ExitFailed || env.OK || env.Exit != ExitFailed || len(env.Errors) != 1 || env.Errors[0].Code != app.CodeFailed {
+			t.Errorf("%s: exit %d, envelope %+v", name, exit, env)
+		}
+	}
+	if _, err := valueText(math.NaN()); err == nil {
+		t.Error("valueText: no error")
+	}
+}
+
 func TestUsageTextMatchesExistingCommands(t *testing.T) {
 	const want = `FreeSBC — SIP/WebRTC edge session border controller
 
@@ -669,6 +694,12 @@ Usage:
         [--switch IP[:port]] [--private-ip IP] [--public-ip IP] [--public-bind IP]
         [--udp-port N] [--rtp FIRST-LAST] [--no-public-lookup]   (env: FREESBC_SWITCH,
         FREESBC_PRIVATE_IP, FREESBC_PUBLIC_IP, FREESBC_PUBLIC_BIND, FREESBC_UDP_PORT, FREESBC_RTP)
+  freesbc config get KEY [-c freesbc.yaml]   print one key of the config file, or its default
+  freesbc config set KEY=VALUE... [-c freesbc.yaml] [--dry-run] [--confirm-risk CODE[,CODE]]
+        change keys: the result is validated, then replaces the file atomically
+        (KEY=- reads the value from one line of stdin)
+  freesbc config unset KEY... [-c freesbc.yaml] [--if-exists] [--dry-run]
+        [--confirm-risk CODE[,CODE]]   remove keys or sections the same way
   freesbc version                   print the version and exit
   freesbc hash-password             print a bcrypt hash for admin.password_hash
                                     (prompts on a terminal, else reads one line of stdin)
