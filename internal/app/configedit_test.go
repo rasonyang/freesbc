@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -202,6 +203,72 @@ func TestEditLosesRaceToOutsideWriter(t *testing.T) {
 			wantOnly(t, filepath.Dir(path), "freesbc.yaml")
 		})
 	}
+}
+
+func TestEditInterrupted(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		t.Run(sig.String(), func(t *testing.T) {
+			// The test's own registration keeps a miss from killing the test
+			// binary, and shows that the signal has arrived.
+			seen := make(chan os.Signal, 1)
+			signal.Notify(seen, sig)
+			defer signal.Stop(seen)
+			path := writeConfig(t, editYAML)
+			testHookBeforeCommit = func() {
+				if err := syscall.Kill(os.Getpid(), sig); err != nil {
+					t.Error(err)
+				}
+				<-seen
+				// Channels are served one by one: the second signal is seen only
+				// when every channel has had the first.
+				if err := syscall.Kill(os.Getpid(), sig); err != nil {
+					t.Error(err)
+				}
+				<-seen
+			}
+			t.Cleanup(func() { testHookBeforeCommit = nil })
+			res, err := setKey(path, "shield.ban", "2h")
+			if e := wantCode(t, err, CodeFailed); !strings.Contains(e.Message, sig.String()) || res.Written {
+				t.Errorf("%+v, %+v", res, e)
+			}
+			if readFile(t, path) != editYAML {
+				t.Error("the file changed")
+			}
+			wantOnly(t, filepath.Dir(path), "freesbc.yaml")
+		})
+	}
+}
+
+func TestEditRemovesStaleTemporaryFiles(t *testing.T) {
+	path := writeConfig(t, editYAML)
+	dir := filepath.Dir(path)
+	stale := ".freesbc.yaml.123.tmp"
+	kept := []string{".freesbc.yaml.12.tmp.bak", ".freesbc.yaml.12a.tmp", ".freesbc.yaml.tmp", ".other.yaml.12.tmp", "freesbc.yaml.12.tmp"}
+	for _, name := range append(kept, stale) {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".freesbc.yaml.9.tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kept = append(kept, ".freesbc.yaml.9.tmp", "freesbc.yaml")
+
+	if _, err := ConfigSet(EditOptions{Path: path, DryRun: true}, []KeyValue{{"shield.ban", "2h"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setKey(path, "shield.ban", "1h"); err != nil { // a no-op
+		t.Fatal(err)
+	}
+	slices.Sort(kept)
+	before := append(slices.Clone(kept), stale)
+	slices.Sort(before)
+	wantOnly(t, dir, before...)
+
+	if _, err := setKey(path, "shield.ban", "2h"); err != nil {
+		t.Fatal(err)
+	}
+	wantOnly(t, dir, kept...)
 }
 
 func TestEditLockTimeout(t *testing.T) {

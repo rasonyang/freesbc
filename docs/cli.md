@@ -97,7 +97,7 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 |---|---|
 | `restart_pending` | The edit changes restart-only keys; a running process keeps its startup values until it restarts |
 | `reload_rejected` | With `restart_pending`: the edit changes switch or carrier keys together with a restart-only key they depend on, such as `private.ip`. A process that started with the previous file refuses the new one as a whole, so neither this edit nor a later one takes effect, `shield` keys included, until it restarts or the edit is undone |
-| `base_invalid` | The file did not validate before the edit, so the reload class is `unknown` |
+| `base_invalid` | The file does not validate. An edit: it did not before the edit, so the reload class is `unknown`. `config get`: the default of a key the file does not have is unknown |
 | a risk code | A risk let through with `--confirm-risk` |
 
 ### Common flags
@@ -165,6 +165,9 @@ running process takes no part, and its watcher reloads the new file.
    (`file_changed`) and at once rename the new file over it. An editor does not
    take the lock, so a save in the very short time between the comparison and
    the rename is still lost. A symlink stays a symlink. No backup is left.
+   SIGINT, SIGTERM or SIGHUP before the rename removes the temporary file and
+   ends the command with `failed`, nothing written. The next write removes a
+   `.<file name>.<digits>.tmp` that a killed edit (SIGKILL) left behind.
 
 Only the mode, owner and group are kept. ACLs and other extended attributes are
 not: a service user that reads the file through `setfacl` loses access until the
@@ -292,8 +295,9 @@ JSON `result`:
 - `line`: the line of the key. Left out when an anchor, an alias, a merge key or
   a tag hides it.
 - `default`: for a key the file does not have, the value the loaded config has
-  instead, in a form `config set` accepts. Left out when the file does not
-  validate, or when the config holds no value for the key. Then the key is off,
+  instead, in a form `config set` accepts. Left out with the warning
+  `base_invalid`, which says why, when the file does not validate. Also left out
+  when the config holds no value for the key. Then the key is off,
   or what applies is worked out elsewhere: without `edge.advertise.udp` the
   listen port is advertised, and without `edge.switch_carrier_port` each node's
   own port is used.
@@ -322,9 +326,10 @@ object of each key and its value.
   `${VAR}` reference, never as a hash on the command line:
   `printf '%s' "$PW" | freesbc hash-password | freesbc config set admin.password_hash=-`.
 - `edge.switch`, `edge.carriers` and everything under it, and
-  `edge.carrier_sources` are usage errors here and in `config unset`: they
-  belong to the `switch`, `carrier` and `carrier source` commands. So is
-  `admin.allowed_hosts`, which is edited by hand.
+  `edge.carrier_sources` are usage errors here and in `config unset`. They
+  belong to the `switch`, `carrier` and `carrier source` commands, which are not
+  in this build yet: until then, edit the file by hand and run `freesbc check`.
+  `admin.allowed_hosts` is a usage error too and is edited by hand.
 
 ### `freesbc config unset`
 

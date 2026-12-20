@@ -204,6 +204,31 @@ func TestConfigPasswordHash(t *testing.T) {
 	}
 }
 
+// The hash belongs to one key, but can be piped into any other by mistake.
+func TestConfigSetMasksHashUnderAnyKey(t *testing.T) {
+	path := writeFile(t, t.TempDir(), "freesbc.yaml", edgeConfig)
+	for _, key := range []string{
+		"rtp", "public.ip", "edge.listen.udp", "shield.ban", "edge.srtp", "edge.allow_insecure_sdes",
+		"shield.rate_limit", "hep.address", "hep.node_name",
+	} {
+		for _, mode := range []string{"--json=true", "--json=false"} {
+			args := []string{"config", "set", key + "=-", "--dry-run", "-c", path, mode}
+			if key == "hep.node_name" {
+				args = append(args, "hep.address=10.0.0.1:9060")
+			}
+			_, out, errOut := runCLIWithStdin(strings.NewReader(testHash+"\n"), args...)
+			if all := out + errOut; !strings.Contains(all, "***") || strings.Contains(all, testHash[7:]) {
+				t.Errorf("%s %s: %s", key, mode, all)
+			}
+		}
+	}
+	// Masking must leave the JSON whole.
+	_, res := runJSON(t, 0, testHash+"\"x\n", "config", "set", "tls.cert=-", "tls.key=k", "--dry-run", "-c", path)
+	if set := res["set"].(map[string]any); set["tls.cert"] != `***"x` {
+		t.Errorf("set = %v", set)
+	}
+}
+
 func TestConfigSetFromStdin(t *testing.T) {
 	path := writeFile(t, t.TempDir(), "freesbc.yaml", edgeConfig)
 	runJSON(t, 0, "2h\nnever read\n", "config", "set", "shield.ban=-", "-c", path)
@@ -227,11 +252,11 @@ func TestConfigSetFromStdin(t *testing.T) {
 func TestConfigUsageErrors(t *testing.T) {
 	path, body := exampleConfig(t)
 	for _, tc := range []struct{ args, key, hint string }{
-		{"set edge.switch=10.0.0.1:5060", "edge.switch", "freesbc switch"},
-		{"set edge.carriers.fixed=10.0.0.1", "edge.carriers", "freesbc carrier"},
+		{"set edge.switch=10.0.0.1:5060", "edge.switch", "by hand and run freesbc check; freesbc switch is not in this build yet"},
+		{"set edge.carriers.fixed=10.0.0.1", "edge.carriers", "by hand and run freesbc check; freesbc carrier is not in this build yet"},
 		{"unset edge.carriers.fixed", "edge.carriers", "freesbc carrier"},
-		{"unset edge.carrier_sources", "edge.carrier_sources", "freesbc carrier source"},
-		{"unset edge", "edge", "freesbc switch"},
+		{"unset edge.carrier_sources", "edge.carrier_sources", "by hand and run freesbc check; freesbc carrier source is not in this build yet"},
+		{"unset edge", "edge", "by hand"},
 		{"unset admin.allowed_hosts", "admin.allowed_hosts", "by hand"},
 		{"set edge.listen=5060", "edge.listen", "under it"},
 		{"set nope=1", "", "docs/config.md"},
@@ -300,9 +325,19 @@ func TestConfigGet(t *testing.T) {
 			t.Errorf("get %s = %s, want %s", tc.key, e.Result, tc.want)
 		}
 	}
-	// Without the variable the file does not validate: no default, no error.
-	if _, res := runJSON(t, 0, "", "config", "get", "rtp", "-c", path); res["default"] != nil || res["set"] != false {
-		t.Errorf("get on a file that does not validate = %v", res)
+	// Without the variable the file does not validate, so a default is unknown.
+	e, res := runJSON(t, 0, "", "config", "get", "rtp", "-c", path)
+	if res["default"] != nil || res["set"] != false || len(e.Warnings) != 1 || e.Warnings[0].Code != app.WarnBaseInvalid {
+		t.Errorf("get on a file that does not validate = %v, %v", res, e.Warnings)
+	}
+	code, out, errOut := runCLI("config", "get", "rtp", "-c", path)
+	for _, want := range []string{"unknown", "public.ip", "PUB", "--env-file"} {
+		if code != 0 || out != "" || !strings.Contains(errOut, want) {
+			t.Errorf("text: %d %q %q, want %q", code, out, errOut, want)
+		}
+	}
+	if e, _ := runJSON(t, 0, "", "config", "get", "public.ip", "-c", path); len(e.Warnings) != 0 {
+		t.Errorf("a key the file has: %v", e.Warnings)
 	}
 	if code, out, _ := runCLI("config", "get", "edge.listen", "-c", path); code != 0 || out != "{\"udp\":5060}\n" {
 		t.Errorf("text: %d %q", code, out)

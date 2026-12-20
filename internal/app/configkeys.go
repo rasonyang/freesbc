@@ -18,6 +18,8 @@ type ConfigValue struct {
 	Value   any    `json:"value,omitempty"`
 	Line    int    `json:"line,omitempty"`
 	Default any    `json:"default,omitempty"`
+
+	Warnings []Warning `json:"-"` // go beside the result
 }
 
 // KeyValue is one KEY=VALUE of `config set`.
@@ -51,10 +53,15 @@ func ConfigGet(path, envFile, name string) (ConfigValue, error) {
 	}
 	out.Value, err = f.value(key)
 	if errors.Is(err, yamledit.ErrNotFound) {
-		if cfg != nil {
-			if v, ok := cfg.DefaultValue(key); ok {
-				out.Default = v
+		if cfg == nil {
+			first := AsErrors(cfgErr)[0]
+			msg := "the default is unknown, because the file does not validate: " + first.Error()
+			if first.Hint != "" {
+				msg += " (" + first.Hint + ")"
 			}
+			out.Warnings = []Warning{{Code: WarnBaseInvalid, Message: msg}}
+		} else if v, ok := cfg.DefaultValue(key); ok {
+			out.Default = v
 		}
 		return out, nil
 	}
@@ -166,7 +173,7 @@ func (f *configFile) masked(key config.SchemaKey, v any) any {
 			if name == passwordHashPath[1].Key || v != "" && v == secret && !config.IsEnvRef(v) {
 				return secretMask
 			}
-			return bcryptText.ReplaceAllLiteralString(v, secretMask)
+			return maskHashes(v)
 		default:
 			if name == passwordHashPath[1].Key && v != nil {
 				return secretMask
@@ -273,14 +280,13 @@ func usageError(key, msg, hint string) *Error {
 
 // findKey returns the schema key called name. What is not a key may hold a
 // secret typed in the wrong place (admin.password_hash=... after config get),
-// so only the part before "=" is repeated, and never a bcrypt hash.
+// so only the part before "=" is repeated.
 func findKey(name string) (config.SchemaKey, error) {
 	key, ok := config.FindSchemaKey(name)
 	if ok {
 		return key, nil
 	}
 	name, _, _ = strings.Cut(name, "=")
-	name = bcryptText.ReplaceAllLiteralString(name, secretMask)
 	hint := "docs/config.md lists every key"
 	if strings.HasPrefix(name, "edge.carriers.") {
 		hint = "freesbc config get edge.carriers shows every carrier"
@@ -289,20 +295,22 @@ func findKey(name string) (config.SchemaKey, error) {
 }
 
 // editableKey is findKey for a command that changes the key. The lists and
-// the carrier map of edge have commands that know their entries.
+// the carrier map of edge have commands that know their entries. Each of
+// these commands shortens its hint when it is added.
 func editableKey(name string) (config.SchemaKey, error) {
+	const byHand = "edit the file by hand and run freesbc check; "
 	for _, owned := range []struct{ key, command string }{
 		{"edge.switch", "freesbc switch"},
 		{"edge.carriers", "freesbc carrier"},
 		{"edge.carrier_sources", "freesbc carrier source"},
 	} {
 		if name == owned.key || strings.HasPrefix(name, owned.key+".") || strings.HasPrefix(name, owned.key+"[") {
-			return config.SchemaKey{}, usageError(owned.key, "has its own command", "use "+owned.command)
+			return config.SchemaKey{}, usageError(owned.key, "has its own command", byHand+owned.command+" is not in this build yet")
 		}
 	}
 	if name == "edge" {
 		return config.SchemaKey{}, usageError(name, "holds the switch nodes and the carriers, which have their own commands",
-			"use freesbc switch, freesbc carrier or freesbc carrier source, or name a key under edge")
+			byHand+"freesbc switch and freesbc carrier are not in this build yet; or name a key under edge")
 	}
 	return findKey(name)
 }

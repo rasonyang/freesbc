@@ -53,10 +53,13 @@ func configGetCmd(ctx *cliCtx) int {
 	if err != nil {
 		return ctx.failed(err, nil, nil)
 	}
-	return ctx.Out.ok(res, nil, func(stdout io.Writer) {
+	return ctx.Out.ok(res, res.Warnings, func(stdout io.Writer) {
 		if !res.Set {
 			note := "not in the file, and it has no fixed default"
-			if v != nil {
+			switch {
+			case len(res.Warnings) > 0:
+				note = "not in the file; " + res.Warnings[0].Message
+			case v != nil:
 				note = "not in the file; this is the default"
 			}
 			fmt.Fprintf(ctx.Stderr, "%s: %s\n", res.Key, note)

@@ -2,12 +2,15 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -83,7 +86,8 @@ var testHookBeforeCommit func()
 // file: lock, read, edit, validate, evaluate the risks, write the new file,
 // check the old one is still the one that was read, and rename over it. The
 // running process takes no part; its watcher sees one rename.
-func editConfig(opts EditOptions, edit editFunc) (EditResult, error) {
+func editConfig(opts EditOptions, edit editFunc) (res EditResult, err error) {
+	defer func() { res.maskHashes() }()
 	if err := checkRiskCodes(opts.ConfirmRisk); err != nil {
 		return EditResult{}, err
 	}
@@ -117,7 +121,7 @@ func editConfig(opts EditOptions, edit editFunc) (EditResult, error) {
 	if err != nil {
 		return EditResult{}, yamlError(err, oldErr)
 	}
-	res := EditResult{
+	res = EditResult{
 		Path:      path,
 		EntryName: plan.entryName,
 		Entry:     plan.entry,
@@ -153,6 +157,18 @@ func editConfig(opts EditOptions, edit editFunc) (EditResult, error) {
 		return EditResult{}, err
 	}
 	return res, nil
+}
+
+// maskHashes masks a password hash that was given to the wrong key. AsErrors
+// does the same for errors.
+func (res *EditResult) maskHashes() {
+	for i := range res.Warnings {
+		res.Warnings[i].Message = maskHashes(res.Warnings[i].Message)
+	}
+	// The entry can be of any type, so its JSON is masked.
+	if b, err := json.Marshal(res.Entry); err == nil && bcryptText.Match(b) {
+		res.Entry = json.RawMessage(maskHashes(string(b)))
+	}
 }
 
 // applyOps applies ops in order. A refusal names the line of src, not of the
@@ -426,11 +442,20 @@ func checkUnchanged(path string, locked *os.File, src []byte) error {
 // can. The check that path still holds src comes last, right before the
 // rename: a save by an editor between those two is lost, and nothing can be
 // done to see it. written reports whether the rename happened, which an error
-// after it does not undo.
+// after it does not undo. A signal that would end the process is held until
+// then: before the rename it cancels the edit, after it the edit is done.
 func replaceFile(path string, locked *os.File, src, data []byte) (written bool, err error) {
 	const dirHint = "writing needs write access to the config file's directory (root in the packaged layout)"
 	target := locked.Name()
 	dir := filepath.Dir(target)
+	interrupted := make(chan os.Signal, 1)
+	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		if !signal.Ignored(sig) { // nohup
+			signal.Notify(interrupted, sig)
+		}
+	}
+	defer signal.Stop(interrupted)
+	removeStaleFiles(dir, filepath.Base(target))
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".*.tmp")
 	if err != nil {
 		return false, editError(CodeWriteFailed, err).permissionHint(dirHint)
@@ -457,6 +482,11 @@ func replaceFile(path string, locked *os.File, src, data []byte) (written bool, 
 	if err := checkUnchanged(path, locked, src); err != nil {
 		return false, err
 	}
+	select {
+	case sig := <-interrupted:
+		return false, &Error{Code: CodeFailed, Message: fmt.Sprintf("interrupted by signal %q; nothing was written", sig)}
+	default:
+	}
 	if err := os.Rename(tmp.Name(), target); err != nil {
 		return false, editError(CodeWriteFailed, err).permissionHint(dirHint)
 	}
@@ -464,6 +494,18 @@ func replaceFile(path string, locked *os.File, src, data []byte) (written bool, 
 		return true, editError(CodeWriteFailed, fmt.Errorf("the new file is in place, but a crash of the host could still undo it: %w", err))
 	}
 	return true, nil
+}
+
+// removeStaleFiles removes the temporary files of edits of base that were
+// killed. The caller holds the lock, so no other edit is using one.
+func removeStaleFiles(dir, base string) {
+	stale := regexp.MustCompile(`^\.` + regexp.QuoteMeta(base) + `\.[0-9]+\.tmp$`)
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if e.Type().IsRegular() && stale.MatchString(e.Name()) {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 func copyOwnerAndMode(tmp, old *os.File) error {
