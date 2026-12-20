@@ -151,6 +151,14 @@ func TestConfigPasswordHash(t *testing.T) {
 	before := fileText(t, path)
 	t.Setenv("OLD_HASH", testHash)
 
+	for _, args := range [][]string{{"config", "admin.password_hash=hunter2"}, {"admin.password_hash=hunter2"}, {"--password=hunter2"}} {
+		for _, mode := range []string{"--json=true", "--json=false"} {
+			if code, out, errOut := runCLI(append(args, mode)...); code != 2 || strings.Contains(out+errOut, "hunter2") {
+				t.Errorf("%v %s: exit %d, output %s%s", args, mode, code, out, errOut)
+			}
+		}
+	}
+
 	// Every place the hash can be typed on the command line by mistake.
 	for _, args := range [][]string{
 		{"set", "admin.password_hash=" + testHash},
@@ -203,7 +211,11 @@ func TestConfigSetFromStdin(t *testing.T) {
 		t.Errorf("value = %v", res["value"])
 	}
 	runJSON(t, 2, "", "config", "set", "shield.ban=-", "-c", path)
-	runJSON(t, 2, strings.Repeat("x", maxValueLine+1), "config", "set", "shield.ban=-", "-c", path)
+	for _, eol := range []string{"", "\n", "\r\n"} {
+		longest := strings.Repeat("x", 4096)
+		runJSON(t, 0, longest+eol, "config", "set", "tls.cert=-", "tls.key=k", "--dry-run", "-c", path)
+		runJSON(t, 2, longest+"x"+eol, "config", "set", "tls.cert=-", "tls.key=k", "--dry-run", "-c", path)
+	}
 	runJSON(t, 2, "1h\n", "config", "set", "shield.ban=-", "rtp=-", "-c", path)
 
 	saved := stdinIsTerminal
@@ -294,6 +306,46 @@ func TestConfigGet(t *testing.T) {
 	}
 	if code, out, _ := runCLI("config", "get", "edge.listen", "-c", path); code != 0 || out != "{\"udp\":5060}\n" {
 		t.Errorf("text: %d %q", code, out)
+	}
+}
+
+// A shape only the editor refuses can still be read.
+func TestConfigGetResolvesWhatTheEditorRefuses(t *testing.T) {
+	path := writeFile(t, t.TempDir(), "freesbc.yaml", `public: &pub { ip: 203.0.113.7 }
+private: { ip: 10.77.0.2 }
+edge:
+  switch: [10.77.0.10:5060]
+  listen: { udp: 5060 }
+  srtp: &srtp "off"
+tls: foo
+admin: &adm
+  listen: 127.0.0.1:8080
+  password_hash: &pw hunter2
+hep:
+  <<: *adm
+  address: *pw
+  node_name: &n 010
+shield: *srtp
+`)
+	for _, tc := range []struct{ key, want string }{
+		{"edge.srtp", `{"key":"edge.srtp","set":true,"value":"off"}`},
+		{"edge", `{"key":"edge","set":true,"value":{"listen":{"udp":5060},"srtp":"off","switch":["10.77.0.10:5060"]},"line":3}`},
+		{"tls", `{"key":"tls","set":true,"value":"foo","line":7}`},
+		{"tls.cert", `{"key":"tls.cert","set":false}`},
+		{"public.ip", `{"key":"public.ip","set":true,"value":"203.0.113.7"}`},
+		{"admin.password_hash", `{"key":"admin.password_hash","set":true,"value":"***"}`},
+		{"hep", `{"key":"hep","set":true,"value":{"address":"***","node_name":"8"},"line":11}`},
+		{"shield", `{"key":"shield","set":true,"value":"off"}`},
+	} {
+		if e, _ := runJSON(t, 0, "", "config", "get", tc.key, "-c", path); string(e.Result) != tc.want {
+			t.Errorf("get %s = %s, want %s", tc.key, e.Result, tc.want)
+		}
+	}
+	for _, admin := range []string{"hunter2", "[hunter2]", "&a hunter2"} {
+		path := writeFile(t, t.TempDir(), "freesbc.yaml", edgeConfig+"admin: "+admin+"\n")
+		if _, res := runJSON(t, 0, "", "config", "get", "admin", "-c", path); res["value"] != "***" {
+			t.Errorf("admin: %s = %v", admin, res)
+		}
 	}
 }
 

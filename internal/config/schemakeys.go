@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -118,14 +119,10 @@ func (k SchemaKey) ParseInt(s string) (int64, error) {
 // DecodeValue decodes the text of the key's value as the file has it. A null
 // is nil. A value of the wrong type for the key is returned in the type it
 // has, so a file that does not validate can still be read.
-func (k SchemaKey) DecodeValue(text string) (v any, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			v, err = nil, fmt.Errorf("%s: %s", k, decoderPanicMsg)
-		}
-	}()
-	if err := yaml.Unmarshal([]byte(text), &v); err != nil {
-		return nil, fmt.Errorf("%s: the value cannot be decoded on its own", k)
+func (k SchemaKey) DecodeValue(text string) (any, error) {
+	v, err := DecodeAny([]byte(text))
+	if err != nil {
+		return nil, err
 	}
 	switch v.(type) {
 	case nil, string, []any, map[string]any:
@@ -139,6 +136,20 @@ func (k SchemaKey) DecodeValue(text string) (v any, err error) {
 	var n int64
 	if k.Kind == KeyInt && v != nil && yaml.Unmarshal([]byte(text), &n) == nil {
 		return n, nil
+	}
+	return v, nil
+}
+
+// DecodeAny decodes YAML without a schema, with anchors, aliases and merge
+// keys resolved. Its error does not quote src.
+func DecodeAny(src []byte) (v any, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			v, err = nil, errors.New(decoderPanicMsg)
+		}
+	}()
+	if err := yaml.Unmarshal(src, &v); err != nil {
+		return nil, errors.New("the YAML cannot be decoded")
 	}
 	return v, nil
 }
@@ -185,8 +196,9 @@ func (c *Config) DefaultValue(k SchemaKey) (any, bool) {
 		return fmt.Sprintf("%d-%d", t.Min, t.Max), true
 	case Duration:
 		return time.Duration(t).String(), true
-	case string:
-		if tmpl, ok := c.envRedact.fields[t]; ok {
+	}
+	if k.String() == "public.bind" { // the one default taken from another key
+		if tmpl, ok := c.envRedact.templates["public.ip"]; ok {
 			return tmpl, true
 		}
 	}

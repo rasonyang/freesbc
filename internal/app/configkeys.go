@@ -43,8 +43,13 @@ func ConfigGet(path, envFile, name string) (ConfigValue, error) {
 		cfgErr = ConfigErrors(cfgErr, envFile)
 	}
 
+	f := configFile{src: src}
 	out := ConfigValue{Key: name}
 	loc, err := yamledit.Locate(src, yamledit.KeyPath(key.Path...))
+	if err == nil {
+		out.Line = loc.Line
+	}
+	out.Value, err = f.value(key)
 	if errors.Is(err, yamledit.ErrNotFound) {
 		if cfg != nil {
 			if v, ok := cfg.DefaultValue(key); ok {
@@ -54,39 +59,66 @@ func ConfigGet(path, envFile, name string) (ConfigValue, error) {
 		return out, nil
 	}
 	if err != nil {
+		if cfgErr != nil && AsErrors(cfgErr)[0].Code == CodeYAMLSyntax {
+			return ConfigValue{}, cfgErr
+		}
 		return ConfigValue{}, yamlError(err, cfgErr)
 	}
-	out.Set, out.Line = true, loc.Line
-	if out.Value, err = fileValue(src, key); err != nil {
-		return ConfigValue{}, yamlError(err, cfgErr)
-	}
+	out.Set, out.Value = true, f.masked(key, out.Value)
 	return out, nil
 }
 
-// fileValue decodes the value src has for key. The schema decides the type
-// of each scalar, so a section is read key by key.
-func fileValue(src []byte, key config.SchemaKey) (any, error) {
-	path := yamledit.KeyPath(key.Path...)
-	text, err := yamledit.Get(src, path)
-	if err != nil {
-		return nil, err
+// configFile reads values as the file has them. The text of a value says how
+// it was written, so it comes first; a shape package yamledit refuses, such
+// as an alias, is read from the decoded document.
+type configFile struct {
+	src     []byte
+	doc     any
+	docErr  error
+	decoded bool
+}
+
+// document decodes the whole file, once.
+func (f *configFile) document() (any, error) {
+	if !f.decoded {
+		f.doc, f.docErr = config.DecodeAny(f.src)
+		f.decoded = true
 	}
-	if key.Kind != config.KeySection {
-		v, err := key.DecodeValue(text)
-		if err != nil {
-			return nil, &Error{Code: CodeUnsupportedYAML, Key: key.String(), Message: "the value cannot be decoded on its own"}
-		}
-		if v != nil && key.String() == passwordHashKey {
-			v = secretMask
-		}
-		return v, nil
+	return f.doc, f.docErr
+}
+
+// value returns the value of key, or yamledit.ErrNotFound. The schema decides
+// the type of each scalar, so a section is read key by key.
+func (f *configFile) value(key config.SchemaKey) (any, error) {
+	var v any
+	text, err := yamledit.Get(f.src, yamledit.KeyPath(key.Path...))
+	if err == nil {
+		v, err = key.DecodeValue(text)
 	}
-	if v, err := key.DecodeValue(text); err == nil && v == nil {
-		return nil, nil
+	if err != nil && !errors.Is(err, yamledit.ErrNotFound) && !errors.Is(err, yamledit.ErrInvalidYAML) {
+		doc, docErr := f.document()
+		if docErr != nil {
+			return nil, err
+		}
+		for _, name := range key.Path {
+			m, _ := doc.(map[string]any)
+			next, ok := m[name]
+			if !ok {
+				return nil, yamledit.ErrNotFound
+			}
+			doc = next
+		}
+		v, err = doc, nil
+		if _, isString := v.(string); key.Kind == config.KeyString && v != nil && !isString {
+			v = fmt.Sprint(v) // as Parse reads a number into a string
+		}
+	}
+	if _, isMapping := v.(map[string]any); err != nil || key.Kind != config.KeySection || !isMapping {
+		return v, err
 	}
 	section := map[string]any{}
 	for _, child := range key.Children {
-		v, err := fileValue(src, child)
+		v, err := f.value(child)
 		if errors.Is(err, yamledit.ErrNotFound) {
 			continue
 		}
@@ -96,6 +128,53 @@ func fileValue(src []byte, key config.SchemaKey) (any, error) {
 		section[child.Path[len(child.Path)-1]] = v
 	}
 	return section, nil
+}
+
+// masked returns v, the value of key, without the admin password hash: not
+// at its own key, not where an alias or a merge key repeats it, and not in an
+// admin section that is no mapping.
+func (f *configFile) masked(key config.SchemaKey, v any) any {
+	if v == nil {
+		return nil
+	}
+	if key.Path[0] == passwordHashPath[0].Key {
+		if key.String() == passwordHashKey {
+			return secretMask
+		}
+		if _, isMapping := v.(map[string]any); key.Kind == config.KeySection && !isMapping {
+			return secretMask
+		}
+	}
+	var secret any
+	if doc, err := f.document(); err == nil {
+		root, _ := doc.(map[string]any)
+		admin, _ := root[passwordHashPath[0].Key].(map[string]any)
+		secret = admin[passwordHashPath[1].Key]
+	}
+	var mask func(name string, v any) any
+	mask = func(name string, v any) any {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, e := range v {
+				v[k] = mask(k, e)
+			}
+		case []any:
+			for i, e := range v {
+				v[i] = mask("", e)
+			}
+		case string:
+			if name == passwordHashPath[1].Key || v != "" && v == secret && !config.IsEnvRef(v) {
+				return secretMask
+			}
+			return bcryptText.ReplaceAllLiteralString(v, secretMask)
+		default:
+			if name == passwordHashPath[1].Key && v != nil {
+				return secretMask
+			}
+		}
+		return v
+	}
+	return mask("", v)
 }
 
 // ConfigSet writes one or more scalar keys in one edit of the file.

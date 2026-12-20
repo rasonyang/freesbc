@@ -320,12 +320,109 @@ func TestEditReloadsRunningProcessOnce(t *testing.T) {
 		if n := strings.Count(logs.String(), "config reloaded"); n != 1 {
 			t.Errorf("%d reloads, want 1; log:\n%s", n, logs)
 		}
+
+		// The process takes new switch nodes only where its private socket is.
+		res, err = ConfigSet(EditOptions{Path: path}, []KeyValue{{"private.ip", "192.0.2.251"}, {"edge.switch_carrier_port", "5090"}})
+		if err != nil || res.Reload.Class != ReloadRestart || !slices.Equal(warningCodes(res), []string{WarnRestartPending, WarnReloadRejected}) {
+			t.Errorf("%+v, %v", res, err)
+		}
+		waitFailures := func(n int) {
+			t.Helper()
+			for deadline := time.Now().Add(5 * time.Second); strings.Count(logs.String(), "config reload failed") < n; {
+				if time.Now().After(deadline) {
+					t.Fatalf("want %d refused reloads; log:\n%s", n, logs)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		waitFailures(1)
+		// And then not even a hot edit, as the warning says.
+		if _, err := setKey(path, "shield.ban", "43m"); err != nil {
+			t.Fatal(err)
+		}
+		waitFailures(2)
+		if got := store.Current().Shield.Ban.Std(); got != 42*time.Minute {
+			t.Errorf("shield.ban = %s after a refused reload", got)
+		}
 		cancel()
 		if err := <-done; err != nil {
 			t.Errorf("Run: %v", err)
 		}
 		return
 	}
+}
+
+func warningCodes(res EditResult) []string {
+	var codes []string
+	for _, w := range res.Warnings {
+		codes = append(codes, w.Code)
+	}
+	return codes
+}
+
+func TestEditReloadRejected(t *testing.T) {
+	t.Setenv("PRIV", "10.77.0.3")
+	move := KeyValue{"private.ip", "${PRIV}"}
+	for _, tc := range []struct {
+		name  string
+		pairs []KeyValue
+		want  []string
+	}{
+		{"private socket alone", []KeyValue{move}, []string{WarnRestartPending}},
+		{"private socket and a shield key", []KeyValue{move, {"shield.ban", "2h"}}, []string{WarnRestartPending}},
+		{"private socket and the switch nodes", []KeyValue{move, {"edge.switch_carrier_port", "5090"}}, []string{WarnRestartPending, WarnReloadRejected}},
+	} {
+		path := writeConfig(t, editYAML)
+		res, err := ConfigSet(EditOptions{Path: path, DryRun: true}, tc.pairs)
+		if err != nil || !slices.Equal(warningCodes(res), tc.want) {
+			t.Errorf("%s: %+v, %v; want %v", tc.name, res.Warnings, err, tc.want)
+		}
+		for _, w := range res.Warnings {
+			if strings.Contains(w.Message, "10.77.0.3") || strings.Contains(w.Message, "\n") {
+				t.Errorf("%s: %q is not redacted or not one line", tc.name, w.Message)
+			}
+		}
+	}
+
+	// A carrier that fits only the listener the same edit adds.
+	old, err := config.Parse([]byte(strings.Replace(editYAML, "udp: 5060", "tcp: 5060", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := config.Parse([]byte(strings.Replace(editYAML, "  listen:\n", "  carriers: { a: 198.51.100.1 }\n  listen:\n", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res EditResult
+	res.classify(old, next)
+	if !slices.Equal(warningCodes(res), []string{WarnRestartPending, WarnReloadRejected}) {
+		t.Errorf("udp carrier without a running udp listener: %+v", res.Warnings)
+	}
+}
+
+func TestEditWithoutEffectIsClassNone(t *testing.T) {
+	t.Setenv("S", "off")
+	res, err := setKey(writeConfig(t, editYAML), "edge.srtp", "${S}")
+	if err != nil || !res.Written || res.Reload.Class != ReloadNone {
+		t.Errorf("%+v, %v", res, err)
+	}
+}
+
+func TestEditChownRefused(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root may give a file any owner")
+	}
+	old, err := os.Open("/etc/hosts") // owned by root
+	if err != nil {
+		t.Skip(err)
+	}
+	defer old.Close()
+	dir := t.TempDir()
+	_, err = replaceFile(filepath.Join(dir, "freesbc.yaml"), old, nil)
+	if e := wantCode(t, err, CodeWriteFailed); !strings.Contains(e.Hint, "owner") || strings.Contains(e.Hint, "directory") {
+		t.Errorf("hint = %q", e.Hint)
+	}
+	wantOnly(t, dir)
 }
 
 type lockedBuffer struct {

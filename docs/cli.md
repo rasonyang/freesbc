@@ -96,6 +96,7 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 | Code | Meaning |
 |---|---|
 | `restart_pending` | The edit changes restart-only keys; a running process keeps its startup values until it restarts |
+| `reload_rejected` | With `restart_pending`: the edit changes switch or carrier keys together with a restart-only key they depend on, such as `private.ip`. A process that started with the previous file refuses the new one as a whole, so neither this edit nor a later one takes effect, `shield` keys included, until it restarts or the edit is undone |
 | `base_invalid` | The file did not validate before the edit, so the reload class is `unknown` |
 | a risk code | A risk let through with `--confirm-risk` |
 
@@ -159,6 +160,12 @@ running process takes no part, and its watcher reloads the new file.
 5. Compare the file on disk with the one that was read (`file_changed`), write
    a temporary file beside it with the same mode, owner and group, `fsync` it
    and rename it over the file. A symlink stays a symlink. No backup is left.
+
+The reload class compares the file before and after the edit and nothing else.
+`hot` does not prove that the change is live: a process can still run with an
+older startup config that an earlier edit changed, and refuse the file because of
+it. The process log (`config reloaded` or `config reload failed`) and `reload` in
+`/api/status` say whether the process took the file.
 
 Writing needs write access to the directory of the config file. In the
 packaged layout (`/etc/freesbc`, config `root:freesbc` 0640) that is root.
@@ -271,7 +278,9 @@ JSON `result`:
   an error.
 - `value`: the value as written, so `${VAR}` stays a reference. A mapping or a
   list is JSON. Left out for a key that is there without a value (`tls:`).
-- `line`: the line of the key.
+  Anchors, aliases and merge keys are resolved.
+- `line`: the line of the key. Left out when an anchor, an alias, a merge key or
+  a tag hides it.
 - `default`: for a key the file does not have, the value FreeSBC uses instead,
   in a form `config set` accepts. Left out when there is none or when the file
   does not validate.

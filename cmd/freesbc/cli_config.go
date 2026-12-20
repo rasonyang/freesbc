@@ -70,7 +70,7 @@ func configGetCmd(ctx *cliCtx) int {
 
 const passwordHashKey = "admin.password_hash"
 
-// maxValueLine bounds the line KEY=- reads from stdin.
+// maxValueLine bounds the value KEY=- reads from stdin.
 const maxValueLine = 4096
 
 func configSetCmd(ctx *cliCtx) int {
@@ -118,17 +118,18 @@ func configSetCmd(ctx *cliCtx) int {
 
 // readValueLine reads one line and strips its ending, nothing else.
 func readValueLine(in io.Reader) (string, error) {
-	line, err := bufio.NewReader(io.LimitReader(in, maxValueLine+1)).ReadString('\n')
+	line, err := bufio.NewReader(io.LimitReader(in, maxValueLine+int64(len("\r\n")))).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", fmt.Errorf("read stdin: %w", err)
 	}
 	if line == "" {
 		return "", errors.New("stdin is empty")
 	}
-	if len(line) > maxValueLine {
-		return "", fmt.Errorf("the line on stdin is longer than %d bytes", maxValueLine)
+	value := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+	if len(value) > maxValueLine {
+		return "", fmt.Errorf("the value on stdin is longer than %d bytes", maxValueLine)
 	}
-	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), nil
+	return value, nil
 }
 
 func configUnsetCmd(ctx *cliCtx) int {

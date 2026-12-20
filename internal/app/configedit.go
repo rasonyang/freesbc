@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -23,6 +22,7 @@ import (
 const (
 	WarnRestartPending = "restart_pending"
 	WarnBaseInvalid    = "base_invalid"
+	WarnReloadRejected = "reload_rejected"
 )
 
 // Reload classes of an edit.
@@ -243,11 +243,36 @@ func (res *EditResult) classify(old, next *config.Config) {
 			Code:    WarnRestartPending,
 			Message: fmt.Sprintf("%s %s effect at the next restart; a restart drops every call", strings.Join(keys, ", "), verb),
 		})
+		if err := reloadRefusal(old, next); err != nil {
+			reason := strings.ReplaceAll(strings.ReplaceAll(err.Error(), ":\n", ": "), "\n", "; ")
+			res.Warnings = append(res.Warnings, Warning{
+				Code: WarnReloadRejected,
+				Message: "a process that started with the previous file refuses this one as a whole: until it restarts or the edit is undone, nothing in this edit or in a later one takes effect, shield keys included. Reason: " +
+					next.RedactEnv(old.RedactEnv(reason)),
+			})
+		}
 		return
 	}
-	if !reflect.DeepEqual(old, next) {
+	if !config.SameSettings(old, next) {
 		res.Reload.Class = ReloadHot
 	}
+}
+
+// reloadRefusal is why a process that started with old fails the reload of
+// next, or nil. It makes the checks of edge.Server.PrepareReload that need
+// only the two configs.
+func reloadRefusal(old, next *config.Config) error {
+	switches := !config.SameSwitches(old, next)
+	if !switches && slices.Equal(old.CarrierList(), next.CarrierList()) && slices.Equal(old.CarrierSourceNets(), next.CarrierSourceNets()) {
+		return nil
+	}
+	if err := config.ValidateReload(old, next); err != nil {
+		return err
+	}
+	if switches {
+		return config.ValidateSwitchSocket(old, next)
+	}
+	return nil
 }
 
 // candidateErrors reports why the edited text does not validate, with lines
@@ -302,9 +327,13 @@ func yamlError(err, base error) error {
 }
 
 func editError(code string, err error) *Error {
-	e := &Error{Code: code, Message: err.Error(), cause: err}
-	if code == CodeWriteFailed && errors.Is(err, fs.ErrPermission) {
-		e.Hint = "writing needs write access to the config file's directory (root in the packaged layout)"
+	return &Error{Code: code, Message: err.Error(), cause: err}
+}
+
+// permissionHint adds hint to e when the cause is a missing permission.
+func (e *Error) permissionHint(hint string) *Error {
+	if errors.Is(e.cause, fs.ErrPermission) {
+		e.Hint = hint
 	}
 	return e
 }
@@ -405,10 +434,11 @@ func unchangedTarget(path string, locked *os.File, src []byte) (string, error) {
 // can. written reports whether the rename happened, which an error after it
 // does not undo.
 func replaceFile(target string, old *os.File, data []byte) (written bool, err error) {
+	const dirHint = "writing needs write access to the config file's directory (root in the packaged layout)"
 	dir := filepath.Dir(target)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".*.tmp")
 	if err != nil {
-		return false, editError(CodeWriteFailed, err)
+		return false, editError(CodeWriteFailed, err).permissionHint(dirHint)
 	}
 	defer func() {
 		tmp.Close()
@@ -417,7 +447,8 @@ func replaceFile(target string, old *os.File, data []byte) (written bool, err er
 		}
 	}()
 	if err := copyOwnerAndMode(tmp, old); err != nil {
-		return false, editError(CodeWriteFailed, err)
+		return false, editError(CodeWriteFailed, err).permissionHint(
+			"the new file must keep the owner and group of the old one: run as root, or as a user who can give a file both")
 	}
 	if _, err := tmp.Write(data); err != nil {
 		return false, editError(CodeWriteFailed, err)
@@ -426,7 +457,7 @@ func replaceFile(target string, old *os.File, data []byte) (written bool, err er
 		return false, editError(CodeWriteFailed, err)
 	}
 	if err := os.Rename(tmp.Name(), target); err != nil {
-		return false, editError(CodeWriteFailed, err)
+		return false, editError(CodeWriteFailed, err).permissionHint(dirHint)
 	}
 	if err := syncDir(dir); err != nil {
 		return true, editError(CodeWriteFailed, fmt.Errorf("the new file is in place, but a crash of the host could still undo it: %w", err))

@@ -89,13 +89,16 @@ private: { ip: 10.77.0.2 }
 edge:
   switch: [10.77.0.10:5060]
   listen: { udp: 5060 }
+shield: { register_ban: "${RB}" }
 `
-	c, err := ParseWithEnv([]byte(src), func(string) (string, bool) { return "203.0.113.7", true })
+	env := map[string]string{"PUB": "203.0.113.7", "RB": "10/10m"}
+	c, err := ParseWithEnv([]byte(src), func(k string) (string, bool) { v, ok := env[k]; return v, ok })
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]any{
 		"public.bind":              "${PUB}", // never the expanded value
+		"shield.register_ban_aor":  "10/10m", // not ${RB}, which happens to hold the same
 		"rtp":                      "20000-29999",
 		"shield.ban":               "1h0m0s",
 		"shield.max_sessions":      5000,
