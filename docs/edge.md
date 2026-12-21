@@ -449,7 +449,7 @@ These are structural rather than scheduled, except those that link an issue.
 
 ## Verification against a real FreeSWITCH
 
-The suite includes an opt-in interop pass that runs against a live switch rather than a fake one, because the questions that decide whether this works in production are questions about sofia's behaviour:
+The suite includes an opt-in interop pass that runs against a live switch rather than a fake one, because the questions that decide whether this works in production are questions about sofia's behaviour. It is skipped unless `FREESBC_FS_INTEROP=1` is set:
 
 ```sh
 FREESBC_FS_INTEROP=1 FREESBC_FS_ADDR=<fs-ip>:5060 FREESBC_FS_LOCAL=<this-host-ip> FREESBC_FS_USER=1000 FREESBC_FS_PASS=<password> go test ./internal/edge/ -run TestFreeSWITCH -v
