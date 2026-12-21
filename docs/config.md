@@ -282,7 +282,7 @@ A UDP scanner verdict bans only the exact source socket for at most one minute, 
 
 ### `admin`
 
-Optional. The section being present enables the HTTP API, `/metrics` and the WebUI.
+Optional. The section being present enables the HTTP API, `/metrics` and the WebUI. Without this section, the local control socket still serves the read-only views (`/api/status`, `/api/health`, `/api/tls`, `/metrics`, live state tables and redacted `/api/config`) and `/api/drain` in every run (`docs/design.md` §13.8).
 
 | Key | Default | Rules |
 |---|---|---|

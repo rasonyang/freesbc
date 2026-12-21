@@ -208,7 +208,7 @@ edge:
 
 ## Run as a systemd service
 
-The linux archives hold `freesbc.service` ([`packaging/freesbc.service`](../packaging/freesbc.service)), a systemd unit that runs FreeSBC as the unprivileged `freesbc` user, with `CAP_NET_BIND_SERVICE` for listen ports below 1024 (such as `wss: 443`) and a read-only filesystem. FreeSBC writes no files: logs go to stderr, so journald needs nothing.
+The linux archives hold `freesbc.service` ([`packaging/freesbc.service`](../packaging/freesbc.service)), a systemd unit that runs FreeSBC as the unprivileged `freesbc` user, with `CAP_NET_BIND_SERVICE` for listen ports below 1024 (such as `wss: 443`), `RuntimeDirectory=freesbc` (`RuntimeDirectoryMode=0750`) and a read-only filesystem. FreeSBC writes no files except its local control socket in `/run/freesbc`: logs go to stderr, so journald needs nothing. An installation keeping an older unit file without `RuntimeDirectory=freesbc` falls back to binding beside `/etc/freesbc/freesbc.yaml`, which fails under `ProtectSystem=strict`; FreeSBC logs a warning to add `RuntimeDirectory=freesbc` and keeps running without a control socket.
 
 The [install script](#install-script) does the first four steps below (the user, the binary, the unit and `/etc/freesbc`). By hand, as root, from the unpacked archive:
 
