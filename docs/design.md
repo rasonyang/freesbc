@@ -135,11 +135,24 @@ Consequences that hold by construction:
   builds in `adminDeps` (`internal/app/app.go`); it imports `config` alone.
 - `config` is read-only after publication.
 
+### 2.1 sipgo workarounds
+
 One deliberate process-wide side effect: `edge.New` calls
 `raiseUDPSendLimit` (`internal/edge/edge.go`), a
 `sync.Once` raise of **sipgo's** `sip.UDPMTUSize` to 8192, applied only when
 it is currently lower. sipgo has no per-user-agent override; the doc comment
 of `raiseUDPSendLimit` (`edge.go`) explains why the 1300-byte default is unusable.
+
+Each item below depends on sipgo v1.6.0 behaviour; re-check all of them when
+sipgo is upgraded or downgraded:
+
+- `installHEPTracer` (`internal/edge/hepmirror.go`): the HEP mirror taps outbound messages through sipgo's global `sip.SIPDebugTracer`, so nothing else may install a second tracer (§7.1b).
+- `provTable` (`internal/edge/prov.go`): replays INVITE provisionals sipgo drops when a final overtakes them (§7.7).
+- `listener.Serve` (`internal/edge/edge.go`): listeners bypass sipgo's `ListenAndServe*` helpers and are served through its `Serve*` methods (§4.3).
+- `raiseUDPSendLimit` (`internal/edge/edge.go`): raises the process-wide `sip.UDPMTUSize` to 8192 (above).
+- `streamConn.writeWS` (`internal/edge/wsping.go`): gates WS frame writes, because sipgo writes a frame's header and payload as two unlocked writes (§7.1a).
+- `sipgoHandler` (`internal/edge/sipgolog.go`): rewrites or drops sipgo log records that a remote peer can trigger or that carry its bytes (§7.1).
+- Contract tests that fail if sipgo's behaviour changes: every `TestSipgo*Contract*` (log records §7.1, WS frames §7.1a, the malformed-read scan §14.1), `TestSipgoPeerErrorHandlerUnit` (`internal/edge/sipgoerrors_test.go`; §7.1), `TestProvTableSeesTransactionResponsePointers` (`internal/edge/prov_test.go`; §7.7), `TestServerTxDoesNotParkGoroutines` (`internal/edge/txlinger_test.go`; §7.3), `TestUpgradeRefusedMatchesSipgo` (`internal/edge/connstrike_test.go`; §7.1a).
 
 ---
 
@@ -833,7 +846,8 @@ private UDP socket):
   runtime interface change are dropped (docs/edge.md).
 - The **shared socket** (single-IP layout, `Server.shared`: the private
   socket address equals the public udp listener's, i.e. `private.ip` equals
-  `public.bind` and `edge.listen.udp` is 5060). One socket serves both
+  `public.bind` and `edge.listen.udp` is set, on any port: the socket is
+  `private.ip:<edge.listen.udp>`, `Config.PrivateAddr`). One socket serves both
   sides, so the local address cannot tell them apart and `trusted` adds the
   source: a UDP read there is `arrPrivate` only if its source IP is a
   switch node's (`fromSwitch`, `switchPool.fromUpstream`), and every other
@@ -4174,8 +4188,8 @@ The topology is two addresses, each written once (`docs/config.md`). They may be
   (`config.PrivateSIPPort`), is both the bind and the advertised address.
   Via, Contact and Record-Route toward the switch name it
   (`buildTopology`, `topology.go`). Private media binds `private.ip` and advertises it.
-  When `private.ip` equals `public.bind` (single-IP layout) this is the same
-  socket as the public udp listener. The sides are still told apart in
+  When `private.ip` equals `public.bind` (single-IP layout) it is instead the
+  public udp listener, `private.ip:<edge.listen.udp>` (`Config.PrivateAddr`). The sides are still told apart in
   every comparison that matters, because the advertised IPs differ on the
   same port: `isSelf`, `isSelfVia`, `sideMatches` (`isPrivateURI`,
   `isPublicURI`), `isSwitchHost` and the Record-Route pair name `private.ip`
@@ -4294,7 +4308,7 @@ process, so a roots change takes effect only at the next `run`.
 
 | Assumption | Status |
 |---|---|
-| `public.ip` is the address phones, browsers and carriers reach; `public.bind` and `private.ip` are local addresses | **Enforced at `run`** (`CheckLocalAddr`, `edge.go`; a loopback address passes when the kernel binds it: any 127/8 address on Linux, an `ifconfig lo0 alias` on macOS); validation requires specific IPs (no wildcard) and `private.ip` ≠ `public.bind`, except in the single-IP layout (`public.ip` ≠ `public.bind`, private shared address, udp 5060, private switch, no carrier source over a switch address) |
+| `public.ip` is the address phones, browsers and carriers reach; `public.bind` and `private.ip` are local addresses | **Enforced at `run`** (`CheckLocalAddr`, `edge.go`; a loopback address passes when the kernel binds it: any 127/8 address on Linux, an `ifconfig lo0 alias` on macOS); validation requires specific IPs (no wildcard) and `private.ip` ≠ `public.bind`, except in the single-IP layout (`public.ip` ≠ `public.bind`, private shared address, `edge.listen.udp` set on any port and not translated, private switch, no carrier source over a switch address) |
 | Only the switch speaks on the private socket | **Enforced by the read filter**; in the single-IP layout the shared socket instead treats an `edge.switch` source IP as the switch and every other source as public: the private UDP socket admits only switch node IPs (`edge.switch`, or a node a reload removed until it is dropped, §7.6) and stamps the arrival marker; a datagram from any other source is dropped before parsing (`Server.readFilter`, `edge.go`). A LAN host that is itself a node address is trusted |
 | The private LAN between FreeSBC and the switch is trusted | **Assumed.** SIP to the switch is plain UDP and carries per-call Via/Contact data |
 | Every inbound carrier's signalling IPs are an `edge.carriers` address (literal IP or resolved DNS name) or listed in `edge.carrier_sources` | **Assumed.** An INVITE from any other unregistered public source is dropped silently (§7.5); `edge.carrier_sources` has a width cap (no wider than IPv4 /8 or IPv6 /32) |
@@ -5346,7 +5360,8 @@ be used to read an environment variable.
   a proxy on another host shares one source for every per-source limit
   (docs/edge.md).
 - **In the single-IP layout the switch is identified by its source IP.** A
-  forged switch source reaching udp/5060 takes the trusted path and skips the
+  forged switch source reaching the shared udp socket
+  (`private.ip:<edge.listen.udp>`) takes the trusted path and skips the
   shield, and FreeSBC does not defend against this; ingress filtering is out
   of scope. The private-plane media ports are on the forwarded range too,
   latched strictly on the switch's signalled IP.
