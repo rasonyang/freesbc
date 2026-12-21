@@ -169,24 +169,70 @@ func TestHealthConfigRestartRequired(t *testing.T) {
 	}
 }
 
+// rtp_ports raises degraded at portsDegradedPercent (90%) and clears only
+// below portsClearPercent (80%); critical raises at 100% and steps down to
+// degraded only below portsCriticalClearPercent (95%).
 func TestHealthRTPPorts(t *testing.T) {
 	h, _ := newTestHealth()
-	for _, tc := range []struct {
-		inUse, total int
-		want         admin.HealthSeverity // "" means no condition
+	steps := []struct {
+		name      string
+		inUse     int
+		total     int
+		want      admin.HealthSeverity // "" means no condition
+		exhausted bool                 // message contains "exhausted"
 	}{
-		{0, 0, ""},
-		{89, 100, ""},
-		{90, 100, admin.HealthDegraded},
-		{99, 100, admin.HealthDegraded},
-		{100, 100, admin.HealthCritical},
-		{9, 10, admin.HealthDegraded},
-		{8, 10, ""},
-	} {
+		// Raise: on a fresh source, 89 is absent; 90 raises degraded.
+		{"fresh below raise", 89, 100, "", false},
+		{"raise degraded at 90%", 90, 100, admin.HealthDegraded, false},
+		// No flap at 90: stays degraded across 89/91 oscillations.
+		{"hover 89% stays degraded", 89, 100, admin.HealthDegraded, false},
+		{"hover 91% stays degraded", 91, 100, admin.HealthDegraded, false},
+		{"hover 89% again stays degraded", 89, 100, admin.HealthDegraded, false},
+		{"hover 91% again stays degraded", 91, 100, admin.HealthDegraded, false},
+		// Clear: 80 is not below 80; 79 clears; 89 stays absent until 90.
+		{"80% boundary stays degraded", 80, 100, admin.HealthDegraded, false},
+		{"79% clears", 79, 100, "", false},
+		{"89% after clear stays absent", 89, 100, "", false},
+		// No flap at 100: stays critical down to 95, steps down at 94.
+		{"100% raises critical", 100, 100, admin.HealthCritical, true},
+		{"99% stays critical without exhausted text", 99, 100, admin.HealthCritical, false},
+		{"100% again critical with exhausted text", 100, 100, admin.HealthCritical, true},
+		{"99% again stays critical", 99, 100, admin.HealthCritical, false},
+		{"95% boundary stays critical", 95, 100, admin.HealthCritical, false},
+		{"94% steps down to degraded", 94, 100, admin.HealthDegraded, false},
+		// Straight from critical to cleared below 80%.
+		{"back to 100% critical", 100, 100, admin.HealthCritical, true},
+		{"79% clears directly from critical", 79, 100, "", false},
+		// Zero total is absent and resets state, so 85/100 afterwards is absent.
+		{"raise degraded before zero-total reset", 90, 100, admin.HealthDegraded, false},
+		{"zero total is absent and resets state", 0, 0, "", false},
+		{"85% after reset stays absent", 85, 100, "", false},
+		// Small pool (total 10): 9 raises degraded, 8 holds, 7 clears.
+		{"small pool 9/10 raises degraded", 9, 10, admin.HealthDegraded, false},
+		{"small pool 8/10 stays degraded", 8, 10, admin.HealthDegraded, false},
+		{"small pool 7/10 clears", 7, 10, "", false},
+	}
+	for i, tc := range steps {
 		got := h.derive(healthInputs{PortsInUse: tc.inUse, PortsTotal: tc.total})
 		c, ok := find(t, got, "rtp_ports")
-		if tc.want == "" && ok || tc.want != "" && (!ok || c.Severity != tc.want) {
-			t.Errorf("%d/%d = %+v, want %q", tc.inUse, tc.total, got, tc.want)
+		if tc.want == "" {
+			if ok {
+				t.Fatalf("step %d (%s, %d/%d) = %+v, want absent", i, tc.name, tc.inUse, tc.total, c)
+			}
+			continue
+		}
+		if !ok || c.Severity != tc.want {
+			t.Fatalf("step %d (%s, %d/%d) = %+v (ok=%v), want %q", i, tc.name, tc.inUse, tc.total, c, ok, tc.want)
+		}
+		if c.Detail != "" {
+			t.Errorf("step %d (%s, %d/%d): Detail = %q, want empty", i, tc.name, tc.inUse, tc.total, c.Detail)
+		}
+		hasExhausted := strings.Contains(c.Message, "exhausted")
+		if hasExhausted != tc.exhausted {
+			t.Errorf("step %d (%s, %d/%d): Message = %q, exhausted = %v, want %v", i, tc.name, tc.inUse, tc.total, c.Message, hasExhausted, tc.exhausted)
+		}
+		if !tc.exhausted && !strings.Contains(c.Message, "% used") {
+			t.Errorf("step %d (%s, %d/%d): Message = %q, want %% used format", i, tc.name, tc.inUse, tc.total, c.Message)
 		}
 	}
 }

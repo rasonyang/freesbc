@@ -16,8 +16,12 @@ import (
 // thresholds stay in Prometheus Alertmanager (issue #122).
 const (
 	// portsDegradedPercent is the RTP pool use, in percent of pairs, from
-	// which rtp_ports is degraded; a full pool is critical.
-	portsDegradedPercent = 90
+	// which rtp_ports is degraded; a full pool is critical. Once raised,
+	// rtp_ports clears only below portsClearPercent, and critical steps
+	// down to degraded only below portsCriticalClearPercent.
+	portsDegradedPercent      = 90
+	portsClearPercent         = 80
+	portsCriticalClearPercent = 95
 	// banCapQuiet is how long the shield's BanAddsRejected counter must
 	// stand still before shield_ban_cap clears.
 	banCapQuiet = 60 * time.Second
@@ -54,16 +58,18 @@ type healthInputs struct {
 	AckMisses []edge.AckMiss
 }
 
-// healthSource derives the raw active conditions from healthInputs. Only
-// the shield ban-cap condition has memory: it needs the previous counter
-// and when the counter last rose.
+// healthSource derives the raw active conditions from healthInputs. Two
+// conditions have memory: rtp_ports keeps its previous severity for
+// hysteresis, and shield_ban_cap needs the previous counter and when it
+// last rose.
 type healthSource struct {
 	read func() healthInputs
 	now  func() time.Time // nil is time.Now
 
 	mu       sync.Mutex
-	rejected int64     // BanRejected at the previous evaluation
-	lastRise time.Time // when it last increased; zero if it never has
+	ports    admin.HealthSeverity // previous rtp_ports severity; "" when absent
+	rejected int64                // BanRejected at the previous evaluation
+	lastRise time.Time            // when it last increased; zero if it never has
 }
 
 func newHealthSource(edgeSrv *edge.Server, running *config.Config, reload func() config.ReloadStatus) *healthSource {
@@ -179,17 +185,16 @@ func (h *healthSource) derive(in healthInputs) []admin.HealthCondition {
 		})
 	}
 
-	if in.PortsTotal > 0 && in.PortsInUse*100 >= in.PortsTotal*portsDegradedPercent {
-		c := admin.HealthCondition{
-			ID:       "rtp_ports",
-			Severity: admin.HealthDegraded,
-			Message:  fmt.Sprintf("RTP port pool is %d%% used (%d of %d pairs)", in.PortsInUse*100/in.PortsTotal, in.PortsInUse, in.PortsTotal),
-		}
+	if sev, ok := h.rtpPortsSeverity(in.PortsInUse, in.PortsTotal); ok {
+		msg := fmt.Sprintf("RTP port pool is %d%% used (%d of %d pairs)", in.PortsInUse*100/in.PortsTotal, in.PortsInUse, in.PortsTotal)
 		if in.PortsInUse >= in.PortsTotal {
-			c.Severity = admin.HealthCritical
-			c.Message = fmt.Sprintf("RTP port pool is exhausted (%d of %d pairs)", in.PortsInUse, in.PortsTotal)
+			msg = fmt.Sprintf("RTP port pool is exhausted (%d of %d pairs)", in.PortsInUse, in.PortsTotal)
 		}
-		out = append(out, c)
+		out = append(out, admin.HealthCondition{
+			ID:       "rtp_ports",
+			Severity: sev,
+			Message:  msg,
+		})
 	}
 
 	if h.banCapActive(in.BanRejected) {
@@ -225,6 +230,31 @@ func (h *healthSource) derive(in healthInputs) []admin.HealthCondition {
 		})
 	}
 	return out
+}
+
+// rtpPortsSeverity updates and returns the rtp_ports severity with
+// hysteresis: degraded from portsDegradedPercent (cleared only below
+// portsClearPercent), critical at 100% (back to degraded only below
+// portsCriticalClearPercent).
+func (h *healthSource) rtpPortsSeverity(inUse, total int) (admin.HealthSeverity, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	var next admin.HealthSeverity
+	switch {
+	case total <= 0:
+		next = ""
+	case inUse >= total:
+		next = admin.HealthCritical
+	case h.ports == admin.HealthCritical && inUse*100 >= total*portsCriticalClearPercent:
+		next = admin.HealthCritical
+	case inUse*100 >= total*portsDegradedPercent:
+		next = admin.HealthDegraded
+	case h.ports != "" && inUse*100 >= total*portsClearPercent:
+		next = admin.HealthDegraded
+	}
+	h.ports = next
+	return next, next != ""
 }
 
 // banCapActive records the counter and reports whether it rose within

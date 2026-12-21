@@ -4652,7 +4652,7 @@ through `admin.Deps`:
   closure returning the
   raw conditions active right now (`id`, `severity` `degraded` or `critical`,
   `message`, optional `detail`) from live edge state. It has no memory except
-  the ban-cap watch below.
+  the RTP port hysteresis and the ban-cap watch below.
 - `admin` owns `healthTracker` (`internal/admin/health.go`). Each evaluation
   calls the closure under one mutex and compares it with the active set: a new
   id is `raised` and gets `since` = now, a vanished id is `cleared`, a severity
@@ -4674,7 +4674,7 @@ record an outcome, never across a DNS lookup, so `Server.Carriers` (and with it
 | `carrier_dns:<name>` | `degraded` serving the last good set; `critical` with no address | `edge.Server.Carriers` (the same snapshot as `/api/carriers`): a carrier with `Failing` set; `detail` is its last DNS error. Literal-IP carriers never fail |
 | `config_reload_failed` | `degraded` | `config.Store.ReloadStatus` (`Deps.Reload`): `LastError` is set, so the file on disk was rejected and the previous snapshot keeps running; the message carries the error. Cleared by the next successful reload |
 | `config_restart_required` | `degraded` | `ReloadStatus.RestartRequired` is non-empty; `detail` lists the restart-only keys whose file value the running process does not use. Cleared by a restart (or by reverting the file) |
-| `rtp_ports` | `degraded` at 90 % or more of the pairs in use; `critical` at 100 % | `edge.Server.PortStats`; `portsDegradedPercent` is a constant, not a config key |
+| `rtp_ports` | `degraded` from 90 % of the pairs in use, cleared only below 80 %; `critical` at 100 %, back to `degraded` only below 95 % | `edge.Server.PortStats`; `portsDegradedPercent`, `portsClearPercent` and `portsCriticalClearPercent` are constants, not config keys (state in `healthSource`, which sees every evaluation) |
 | `shield_ban_cap` | `degraded` | `Shield.Stats().BanAddsRejected` rose since the previous evaluation; cleared when it has not risen for `banCapQuiet` = **60 s** (state in `healthSource`, which sees every evaluation) |
 | `ack_missed:<plane>` (`public` or `private`) | `degraded` | `edge.Server.AckMisses`: at least `ackMissThreshold` = **3** 2xx ACK misses of that plane within `ackMissWindow` = **10 min** (`ackMissTracker` keeps the last 32 miss times per plane); the message names the advertised Contact/Record-Route URI to check for NAT/firewall reachability. Clears when the window holds fewer |
 | `tls_cert_expiry` | `degraded` under 30 days to not-after (`tlsExpiryWarn`); `critical` once expired | the served top-level `tls` leaf (the same record as `/api/tls`, `Server.tlsRecord`); added by admin itself (`Server.healthConditions`, `tlscert.go`) on top of `Deps.Health`. While `tls_cert_renewed` is active its message also says a renewed certificate is on disk but could not be loaded. Absent when no leaf is loaded |
