@@ -56,7 +56,7 @@ admin:
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, Options{ConfigPath: writeConfig(t, withAdmin), Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		done <- Run(ctx, Options{ConfigPath: writeConfig(t, withAdmin), ControlSocket: "off", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	}()
 	t.Cleanup(func() {
 		cancel()

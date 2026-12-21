@@ -45,6 +45,13 @@ edge:
 	if got := run([]string{"check", "-c", good}); got != 0 {
 		t.Errorf("check -c %s = %d, want 0", good, got)
 	}
+	// --control-socket is accepted on run (missing config exits 1, not usage 2).
+	if got := run([]string{"run", "-c", filepath.Join(dir, "absent.yaml"), "--control-socket", "off"}); got != 1 {
+		t.Errorf("run --control-socket off on missing config = %d, want 1", got)
+	}
+	if got := run([]string{"run", "--control-socket", "off", "other.yaml"}); got != 2 {
+		t.Errorf("run --control-socket off with positional arg = %d, want 2", got)
+	}
 }
 
 // `freesbc version` prints one line starting with the build version and

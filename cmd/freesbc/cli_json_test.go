@@ -687,6 +687,7 @@ func TestUsageTextMatchesExistingCommands(t *testing.T) {
 
 Usage:
   freesbc run   [-c freesbc.yaml]   start the SBC
+        [--control-socket PATH|off]   local control socket path, or off to disable
   freesbc check [-c freesbc.yaml]   validate a config file and exit
         [--deploy [--local-addresses]]   also open the TLS files run opens and report each
         certificate; --local-addresses checks public.bind and private.ip are on this host
