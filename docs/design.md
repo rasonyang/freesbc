@@ -4819,14 +4819,24 @@ Linux), then `os.Lstat`s the path before any dial:
 3. Any non-socket file: never dial (on Linux dialing a regular file also
    returns connection refused), log WARN, leave the file untouched, and run
    with no control socket.
-4. After bind: call `SetUnlinkOnClose(false)`, `chmod 0600`, and record the
-   bound `os.FileInfo`. At shutdown, after `http.Server.Shutdown` finishes, the
-   file is removed only if a fresh `os.Lstat` matches via `os.SameFile`.
+4. Bind: `listenUnix0600` (`peercred_unix.go`) temporarily sets the process
+   umask to `0177` around `net.Listen` and restores it immediately, so the
+   socket is created directly with mode `0600` without a post-bind path
+   `chmod` (which would follow a symlink swapped into the directory). After
+   bind, call `SetUnlinkOnClose(false)` and `os.Lstat` immediately to record
+   the bound `os.FileInfo`. At shutdown, after `http.Server.Shutdown` finishes,
+   the file is removed only if a fresh `os.Lstat` matches via `os.SameFile`.
 
 Any bind, length, permission or OS-support failure logs a WARN naming
 `--control-socket` (and `RuntimeDirectory=freesbc` on read-only or permission
 errors, such as an older systemd unit under `ProtectSystem=strict`) and never
 stops the process.
+
+The directory holding the control socket, like the directory holding the config
+file, must not be writable by other users: anyone who can place a socket at a
+candidate path can also replace the config file or impersonate the running
+instance to `ControlClient`. In the packaged layout `/run/freesbc` is owned by
+the service under root-only `/run`.
 
 **Client.** `DialControl` (`controlclient.go`) returns a `ControlClient`
 offering JSON `Get`, `Post` and `Delete` with a 5 s default timeout

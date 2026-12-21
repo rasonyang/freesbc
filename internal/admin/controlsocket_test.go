@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -633,6 +634,38 @@ func TestControlSocketBindCases(t *testing.T) {
 			}
 			time.Sleep(15 * time.Millisecond)
 		}
+		cancel()
+		if err := wait(); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	})
+
+	t.Run("created 0600 under permissive umask and restores umask", func(t *testing.T) {
+		dir := shortSockDir(t)
+		cfgPath := writeDummyConfig(t, dir, "freesbc.yaml")
+		sockPath := filepath.Join(dir, "umask.sock")
+
+		orig := syscall.Umask(0o000)
+		t.Cleanup(func() { syscall.Umask(orig) })
+
+		s := NewControl(config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgPath)
+		s.SetControlSocket(sockPath)
+		cancel, _, wait := startServerRun(t, s)
+		waitUnixStatus(t, sockPath)
+
+		fi, err := os.Lstat(sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("socket mode under umask 0000 = %04o, want 0600", fi.Mode().Perm())
+		}
+		// Process umask must have been restored to 0000.
+		got := syscall.Umask(orig)
+		if got != 0o000 {
+			t.Errorf("process umask after bind = %04o, want restored 0000", got)
+		}
+
 		cancel()
 		if err := wait(); err != nil {
 			t.Fatalf("Run: %v", err)

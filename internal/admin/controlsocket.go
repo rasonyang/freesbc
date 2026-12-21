@@ -198,9 +198,10 @@ func (s *Server) newControlHTTPServer() *http.Server {
 }
 
 // bindControlSocket binds the unix control socket at path following the safe
-// bind protocol: check mode before probing, remove only stale sockets, chmod
-// 0600, disable Go's automatic unlink on close, and return a cleanup function
-// that removes the file only if os.SameFile confirms it is still ours.
+// bind protocol: check mode before probing, remove only stale sockets, create
+// the socket directly with mode 0600 via a temporary umask (never a post-bind
+// path chmod), disable Go's automatic unlink on close, and return a cleanup
+// function that removes the file only if os.SameFile confirms it is still ours.
 //
 // Any failure logs a WARN (never fatal to the process) and returns nil, nil.
 func (s *Server) bindControlSocket(path string) (*net.UnixListener, func()) {
@@ -245,23 +246,15 @@ func (s *Server) bindControlSocket(path string) (*net.UnixListener, func()) {
 		return nil, nil
 	}
 
-	ln, err := net.Listen("unix", path)
+	uln, err := listenUnix0600(path)
 	if err != nil {
 		s.warnBindFailure(path, err)
 		return nil, nil
 	}
-	uln := ln.(*net.UnixListener)
 	// Disable Go's unconditional unlink on Close so shutdown removes only the
 	// inode this process bound.
 	uln.SetUnlinkOnClose(false)
 
-	if err := os.Chmod(path, 0o600); err != nil {
-		_ = uln.Close()
-		_ = os.Remove(path)
-		s.log.Warn("cannot set mode 0600 on control socket; running without a control socket (use --control-socket to choose another path)",
-			"path", path, "err", err)
-		return nil, nil
-	}
 	boundFI, err := os.Lstat(path)
 	if err != nil {
 		_ = uln.Close()
