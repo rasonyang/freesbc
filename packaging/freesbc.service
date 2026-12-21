@@ -36,9 +36,14 @@ LimitNOFILE=65536
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 
-# Hardening. The process writes no files: logs go to stderr (journald), and
-# it only reads the config, the env file and the TLS files. Keep the config
-# and TLS files readable by the freesbc group.
+# Local control socket directory (/run/freesbc/control.sock).
+RuntimeDirectory=freesbc
+RuntimeDirectoryMode=0750
+
+# Hardening. The process writes no files except the local control socket in
+# /run/freesbc: logs go to stderr (journald), and it only reads the config,
+# the env file and the TLS files. Keep the config and TLS files readable by
+# the freesbc group.
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
