@@ -19,11 +19,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/pprof"
 	"net/netip"
+	"path/filepath"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -252,122 +254,247 @@ type ProxyStats struct {
 	CarrierRegistrations map[string]int64 `json:"carrier_registrations"`
 }
 
-// Server is the admin HTTP server.
+// Server is the admin HTTP server. It serves two optional doors from one
+// route table: the TCP HTTP/HTTPS door (when cfg != nil) with Host/Origin
+// guards, cookie/Basic auth and the WebUI, and the local unix control socket
+// door (when controlSocket != "") authorized by OS peer credentials.
 type Server struct {
-	cfg     *config.AdminConfig // the startup snapshot: admin is restart-only
-	tls     *config.TLSConfig   // top-level tls identity; served when cfg.AllowRemote
-	store   *config.Store
-	deps    Deps
-	log     *slog.Logger
-	started time.Time
-	cfgPath string
+	cfg           *config.AdminConfig // the startup snapshot: admin is restart-only; nil when admin: is absent
+	tls           *config.TLSConfig   // top-level tls identity; served when cfg != nil && cfg.AllowRemote
+	store         *config.Store
+	deps          Deps
+	log           *slog.Logger
+	started       time.Time
+	cfgPath       string // absolute config path (symlinks not resolved), or ""
+	controlSocket string // unix socket path; empty disables the control door
 
-	hosts    *hostPolicy      // accepted Host header values
+	hosts    *hostPolicy      // accepted Host header values (nil when cfg == nil)
 	limiter  authLimiter      // per-source auth-failure rate limit
 	verified verifiedCreds    // credentials already verified by bcrypt
 	sessions sessionStore     // live cookie sessions (session.go)
-	audit    auditLog         // bounded ring of auth events (audit.go)
+	audit    auditLog         // bounded ring of auth and drain events (audit.go)
 	health   healthTracker    // active conditions and their history (health.go)
-	now      func() time.Time // test seam for the limiter clock; nil is time.Now
+	now      func() time.Time // test seam for the clock; nil is time.Now
+
+	allowUID func(uint32) bool                     // test seam for control-socket uid check; nil is defaultAllowUID
+	readCred func(*net.UnixConn) (peerCred, error) // test seam for control-socket credential read; nil is readPeerCred
 
 	metricsOnce    sync.Once
 	metricsHandler http.Handler
 }
 
-// New builds the admin server from the startup admin section and the
-// top-level tls identity (used only when cfg.AllowRemote). Admin is
-// restart-only, so cfg is never re-read from the store.
+// New builds the admin server from the optional startup admin section and the
+// top-level tls identity. Admin is restart-only, so cfg is never re-read from
+// the store. When cfg is nil, no TCP listener, host policy, limiter or session
+// table is used, and the server still runs the health tracker and (when set)
+// the control socket.
 func New(cfg *config.AdminConfig, tlsCfg *config.TLSConfig, store *config.Store, deps Deps, log *slog.Logger, cfgPath string) *Server {
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if cfgPath != "" {
+		if abs, err := filepath.Abs(cfgPath); err == nil {
+			cfgPath = abs
+		}
+	}
 	s := &Server{cfg: cfg, tls: tlsCfg, store: store, deps: deps, log: log, started: time.Now(), cfgPath: cfgPath}
 	s.audit.log = log
 	s.health.src = s.healthConditions
 	s.health.now = s.clock
-	s.hosts = newHostPolicy(cfg.Listen, cfg.AllowedHosts, s.useTLS())
+	if cfg != nil {
+		s.hosts = newHostPolicy(cfg.Listen, cfg.AllowedHosts, s.useTLS())
+	}
 	return s
 }
 
-// handler composes the mux with the recover, Host/Origin guard and (per-route) auth middleware.
+// NewControl builds an admin server with no TCP listener, suitable for serving
+// the control socket from Deps, a store and a config path alone.
+func NewControl(store *config.Store, deps Deps, log *slog.Logger, cfgPath string) *Server {
+	return New(nil, nil, store, deps, log, cfgPath)
+}
+
+// SetControlSocket configures the unix control socket path served by Run. An
+// empty path disables the control socket. Must be called before Run.
+func (s *Server) SetControlSocket(path string) {
+	s.controlSocket = path
+}
+
+// route defines one endpoint mounted on the TCP door and optionally on the
+// control-socket door.
+type route struct {
+	pattern string
+	handler http.HandlerFunc
+	auth    bool // TCP door wraps with requireAuth
+	control bool // mounted on the control-socket mux
+}
+
+// routes returns the single route table shared by the TCP and control doors.
+func (s *Server) routes() []route {
+	pprofHandler := http.NotFound
+	if s.cfg != nil && s.cfg.Pprof {
+		pprofHandler = s.handlePprof
+	}
+	return []route{
+		{pattern: "/healthz", handler: s.handleHealthz, auth: false, control: true},
+		{pattern: "/api/login", handler: s.handleLogin, auth: false, control: false},
+		{pattern: "/api/logout", handler: s.handleLogout, auth: false, control: false},
+		{pattern: "/login", handler: s.handleLoginPage, auth: false, control: false},
+		{pattern: "/assets/", handler: s.handleAssets, auth: false, control: false},
+		{pattern: "/metrics", handler: s.handleMetrics, auth: true, control: true},
+		{pattern: "/api/status", handler: s.handleStatus, auth: true, control: true},
+		{pattern: "/api/calls", handler: s.handleCalls, auth: true, control: true},
+		{pattern: "/api/registrations", handler: s.handleRegistrations, auth: true, control: true},
+		{pattern: "/api/carrier-registrations", handler: s.handleCarrierRegistrations, auth: true, control: true},
+		{pattern: "/api/shield/bans", handler: s.handleBans, auth: true, control: true},
+		{pattern: "/api/shield/offenders", handler: s.handleOffenders, auth: true, control: true},
+		{pattern: "/api/switch-nodes", handler: s.handleSwitchNodes, auth: true, control: true},
+		{pattern: "/api/carriers", handler: s.handleCarriers, auth: true, control: true},
+		{pattern: "/api/drain", handler: s.handleDrain, auth: true, control: true},
+		{pattern: "/api/tls", handler: s.handleTLS, auth: true, control: true},
+		{pattern: "/api/audit", handler: s.handleAudit, auth: true, control: true},
+		{pattern: "/api/health", handler: s.handleHealth, auth: true, control: true},
+		{pattern: "/api/health/history", handler: s.handleHealthHistory, auth: true, control: true},
+		{pattern: "/api/config", handler: s.handleConfig, auth: true, control: true},
+		{pattern: "/api/config/raw", handler: s.handleConfigRaw, auth: true, control: false},
+		{pattern: "/api/config/validate", handler: s.handleConfigValidate, auth: true, control: false},
+		{pattern: "/debug/pprof/", handler: pprofHandler, auth: true, control: false},
+		{pattern: "/", handler: s.handleUI, auth: true, control: false},
+	}
+}
+
+// handler composes the TCP mux with recoverMW, guardMW and per-route auth.
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", s.handleHealthz)   // no auth
-	mux.HandleFunc("/api/login", s.handleLogin)   // the sign-in itself: no requireAuth
-	mux.HandleFunc("/api/logout", s.handleLogout) // idempotent: no requireAuth
-	mux.HandleFunc("/login", s.handleLoginPage)   // no auth
-	mux.HandleFunc("/assets/", s.handleAssets)    // login.js, tokens.css, ui.css, theme.js: no auth
-	mux.HandleFunc("/metrics", s.requireAuth(s.handleMetrics))
-	mux.HandleFunc("/api/status", s.requireAuth(s.handleStatus))
-	mux.HandleFunc("/api/calls", s.requireAuth(s.handleCalls))
-	mux.HandleFunc("/api/registrations", s.requireAuth(s.handleRegistrations))
-	mux.HandleFunc("/api/carrier-registrations", s.requireAuth(s.handleCarrierRegistrations))
-	mux.HandleFunc("/api/shield/bans", s.requireAuth(s.handleBans))
-	mux.HandleFunc("/api/shield/offenders", s.requireAuth(s.handleOffenders))
-	mux.HandleFunc("/api/switch-nodes", s.requireAuth(s.handleSwitchNodes))
-	mux.HandleFunc("/api/carriers", s.requireAuth(s.handleCarriers))
-	mux.HandleFunc("/api/drain", s.requireAuth(s.handleDrain))
-	mux.HandleFunc("/api/tls", s.requireAuth(s.handleTLS))
-	mux.HandleFunc("/api/audit", s.requireAuth(s.handleAudit))
-	mux.HandleFunc("/api/health", s.requireAuth(s.handleHealth))
-	mux.HandleFunc("/api/health/history", s.requireAuth(s.handleHealthHistory))
-	mux.HandleFunc("/api/config", s.requireAuth(s.handleConfig))
-	mux.HandleFunc("/api/config/raw", s.requireAuth(s.handleConfigRaw))
-	mux.HandleFunc("/api/config/validate", s.requireAuth(s.handleConfigValidate))
-	if s.cfg.Pprof {
-		mux.HandleFunc("/debug/pprof/", s.requireAuth(s.handlePprof))
-	} else {
-		// Without this the SPA catch-all would answer 200 here.
-		mux.HandleFunc("/debug/pprof/", s.requireAuth(http.NotFound))
+	for _, rt := range s.routes() {
+		h := rt.handler
+		if rt.auth {
+			h = s.requireAuth(h)
+		}
+		mux.HandleFunc(rt.pattern, h)
 	}
-	mux.HandleFunc("/", s.requireAuth(s.handleUI)) // SPA catch-all (behind auth)
 	return s.recoverMW(s.guardMW(mux))
 }
 
-// useTLS reports whether the listener serves HTTPS: with allow_remote the
-// top-level tls identity is mandatory (validation enforces it).
-func (s *Server) useTLS() bool { return s.cfg.AllowRemote && s.tls != nil }
-
-// Run serves until ctx is cancelled, then shuts down gracefully. A bind
-// failure returns an error (fatal to the process). With allow_remote the
-// listener serves HTTPS (TLS >= 1.2) using the top-level tls identity;
-// otherwise it serves plain HTTP, which validation only admits on loopback.
-func (s *Server) Run(ctx context.Context) error {
-	srv := s.newHTTPServer()
-	if s.useTLS() {
-		if s.deps.UseTLS == nil {
-			return errors.New("admin tls: no certificate source wired")
+// controlHandler composes the control-socket mux with recoverMW and
+// controlAuthMW (OS peer-credential check, no guardMW and no requireAuth).
+func (s *Server) controlHandler() http.Handler {
+	mux := http.NewServeMux()
+	for _, rt := range s.routes() {
+		if rt.control {
+			mux.HandleFunc(rt.pattern, rt.handler)
 		}
-		getCert, err := s.deps.UseTLS()
-		if err != nil {
-			return fmt.Errorf("admin tls cert/key: %w", err)
-		}
-		// Leave Certificates empty so Go calls GetCertificate even when a
-		// client sends no SNI.
-		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: getCert}
 	}
-	// The tracker evaluates on a ticker too, so the history is accurate with
-	// nobody polling; Run does not return before that goroutine has.
+	return s.recoverMW(s.controlAuthMW(mux))
+}
+
+// useTLS reports whether the TCP listener serves HTTPS: with allow_remote the
+// top-level tls identity is mandatory (validation enforces it).
+func (s *Server) useTLS() bool { return s.cfg != nil && s.cfg.AllowRemote && s.tls != nil }
+
+// Run starts the health ticker and whichever doors are configured (the unix
+// control socket when set, and the TCP HTTP/HTTPS listener when admin: is
+// configured), then serves until ctx is cancelled or the TCP listener fails.
+// Control-socket bind or serve failures log a WARN and never stop the process.
+// Run never returns before every goroutine it started has stopped and its own
+// socket file (if bound) has been removed.
+func (s *Server) Run(ctx context.Context) error {
+	var tcpSrv *http.Server
+	if s.cfg != nil {
+		tcpSrv = s.newHTTPServer()
+		if s.useTLS() {
+			if s.deps.UseTLS == nil {
+				return errors.New("admin tls: no certificate source wired")
+			}
+			getCert, err := s.deps.UseTLS()
+			if err != nil {
+				return fmt.Errorf("admin tls cert/key: %w", err)
+			}
+			// Leave Certificates empty so Go calls GetCertificate even when a
+			// client sends no SNI.
+			tcpSrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: getCert}
+		}
+	}
+
+	// The tracker evaluates on a ticker once per process, with or without an
+	// admin: section; Run does not return before that goroutine has stopped.
 	hctx, hcancel := context.WithCancel(ctx)
-	var hwg sync.WaitGroup
-	hwg.Add(1)
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
-		defer hwg.Done()
+		defer wg.Done()
 		s.health.run(hctx, healthInterval)
 	}()
-	defer func() { hcancel(); hwg.Wait() }()
+	defer func() {
+		hcancel()
+		wg.Wait()
+	}()
+
+	var ctrlSrv *http.Server
+	var ctrlCleanup func()
+	if s.controlSocket != "" {
+		uln, cleanup := s.bindControlSocket(s.controlSocket)
+		if uln != nil {
+			ctrlCleanup = cleanup
+			ctrlSrv = s.newControlHTTPServer()
+			cln := &credListener{Listener: uln, readCred: s.peerCredReader()}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := ctrlSrv.Serve(cln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					s.log.Warn("control socket server stopped", "path", s.controlSocket, "err", err)
+				}
+			}()
+			s.log.Info("control socket listening", "path", s.controlSocket)
+		}
+	}
+
+	shutdownControl := func(sctx context.Context) {
+		if ctrlSrv != nil {
+			_ = ctrlSrv.Shutdown(sctx)
+		}
+		if ctrlCleanup != nil {
+			ctrlCleanup()
+		}
+	}
+
+	if tcpSrv == nil {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), adminShutdownTimeout)
+		defer cancel()
+		shutdownControl(sctx)
+		return nil
+	}
+
 	errc := make(chan error, 1)
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		if !s.useTLS() {
-			errc <- srv.ListenAndServe()
+			errc <- tcpSrv.ListenAndServe()
 			return
 		}
-		errc <- srv.ListenAndServeTLS("", "")
+		errc <- tcpSrv.ListenAndServeTLS("", "")
 	}()
 	s.log.Info("admin server listening", "addr", s.cfg.Listen, "tls", s.useTLS())
+
 	select {
 	case <-ctx.Done():
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		sctx, cancel := context.WithTimeout(context.Background(), adminShutdownTimeout)
 		defer cancel()
-		return srv.Shutdown(sctx)
+		var tcpErr error
+		var swg sync.WaitGroup
+		swg.Add(1)
+		go func() {
+			defer swg.Done()
+			tcpErr = tcpSrv.Shutdown(sctx)
+		}()
+		shutdownControl(sctx)
+		swg.Wait()
+		return tcpErr
 	case err := <-errc:
+		sctx, cancel := context.WithTimeout(context.Background(), adminShutdownTimeout)
+		defer cancel()
+		shutdownControl(sctx)
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}

@@ -167,7 +167,7 @@ Created once, alive for the process lifetime:
 | `edge.regGuard` | edge | `edge.New` | the REGISTER credential guard: challenge nonces and branches relayed per source key, attempts already struck (`regguard.go`, §7.4) |
 | `media.DTLSIdentity` | media | `edge.New` (`edge.go`) when `edge.listen.ws` or `wss` is set | one self-signed identity per process (`media.ProcessDTLSIdentity`), shared by every WebRTC leg |
 | `shield.Shield` | shield | `Server.Run` (`edge.go`) | one instance; bans and the strike (offender) table in process memory only; carrier sources are limited by `shield.carrier_rate_limit` and are never banned |
-| `admin.Server` | admin | `app.Run` (`app.go`) | only when an `admin:` section exists at startup |
+| `admin.Server` | admin | `app.Run` (`app.go`) | always created; starts the health ticker and optional control socket in every run, and the TCP HTTP/HTTPS listener when an `admin:` section exists at startup |
 
 ### 3.2 Per-unit-of-work objects
 
@@ -192,10 +192,13 @@ Created once, alive for the process lifetime:
 1. `config.Watch`: always; never fatal (`app.Run`'s wrapper logs whatever
    `Watch` returns and returns nil itself, see `Run`, `app.go`).
 2. `edge.Server.Run`: always; its error is fatal (`Run`, `app.go`).
-3. `admin.Server.Run`: if `admin:` exists at startup; fatal. It starts two
-   goroutines: the health tracker's ticker (every 5 s, `healthInterval`,
-   `admin/health.go`), which `Run` cancels and waits for before it returns, and
-   the HTTP serve goroutine (`Server.Run`, `admin/server.go`).
+3. `admin.Server.Run`: always started (`Run`, `app.go`). It always starts the
+   health tracker's ticker (every 5 s, `healthInterval`, `admin/health.go`),
+   starts the local unix control socket serve goroutine when enabled (bind or
+   serve errors log WARN and are never fatal), and starts the TCP HTTP/HTTPS
+   serve goroutine when `admin:` exists at startup (fatal on bind or serve
+   error; `Server.Run`, `admin/server.go`). `Run` cancels and waits for every
+   goroutine it started before returning.
 
 `cmd/freesbc`'s `withSignals` (`cmd/freesbc/main.go`) adds one more, which releases signal capture
 after the first SIGINT/SIGTERM.
@@ -242,7 +245,7 @@ gone once the handshake ends) and a `<-closed` DTLS closer
 | no args | usage to stderr | 2 |
 | `-h` / `--help` / `help` | usage to stdout | 0 |
 | `check [-c path] [--deploy [--local-addresses]] [--env-file FILE] [--json]` | `app.CheckConfig` (`deploy.go`) → `config.ParseWithEnv` (`loader.go`); prints `"<path>: config OK"` (or JSON `path` and `nat_forwards`). Plain `check` parses and validates only: it opens no certificate or key file, assigns no address and binds no socket, so a missing cert file, an address that is not local, or a port another process holds is found by `run` alone. `--env-file` (`config.LoadEnvFile`, `internal/config/envfile.go`) supplies `KEY=VALUE` variables to `${VAR}` expansion through a lookup function without calling `os.Setenv`. `--deploy` (`app.CheckConfig`, `deploy.go`) also opens what `run` opens through the same helpers (`edge.LoadTLSPair`: top-level `tls` and tls carriers' `client_cert`/`client_key`; `edge.LoadCAPool`: carrier `ca_file`; `hep.TLSConfig`), collects every failure (`check_failed`), prints each leaf's subject, SANs, issuer and not-after (expired is an error, under 30 days a warning) and never a key; `--local-addresses` (only with `--deploy`, else exit 2) adds `edge.CheckLocalAddr` on `public.bind` and `private.ip`. Neither binds a configured port, resolves a name or dials (an unaliased 127/8 address is probed with a bind on an ephemeral port, as `run` does). On Linux `--deploy` also appends one note line per `net.core.rmem_max` / `wmem_max` below the UDP SIP socket request (`udpBufferFindings`, `edge.UDPSIPBuffers`; never an error, exit stays 0). Bind ports in use and reachability stay unchecked. Everything validation can decide from the file (literal switch addresses, socket collisions between the admin listener and WS/WSS) `check` rejects exactly as `run` would | 0 / 1 |
-| `run [-c path]` | `app.Run` under `signal.NotifyContext(SIGINT, SIGTERM)` (`withSignals`, `cmd/freesbc/main.go`); takes no `--json` | 0 / 1 |
+| `run [-c path] [--control-socket PATH\|off]` | `app.Run` under `signal.NotifyContext(SIGINT, SIGTERM)` (`withSignals`, `cmd/freesbc/main.go`); takes no `--json` | 0 / 1 |
 | `init [-c path] [--non-interactive] [--dry-run] [--json] [--switch …]` | `app.InitConfig` (`internal/app/init.go`): detects `private.ip` (UDP connect toward the switch), `public.bind` (UDP connect toward the default route) and `public.ip` (echo service, then instance metadata; announced on stderr and skippable), prompts only when stdin is a terminal (`stdinIsTerminal`, `cmd/freesbc/main.go`) and neither `--non-interactive` nor `--json` is set, validates the bytes with `config.Parse` and creates the file `O_EXCL`, mode 0600 (`--dry-run` prints the YAML without writing); refuses an existing file (`file_exists`) and `private.ip == public.bind` | 0 / 1 |
 | `config get KEY`, `config set KEY=VALUE...`, `config unset KEY...` (`[-c path] [--env-file FILE] [--json]`; the last two also `[--dry-run] [--confirm-risk CODE,…]`) | `app.ConfigGet`, `app.ConfigSet`, `app.ConfigUnset` (`internal/app/configkeys.go`): read one schema key or edit the file in one locked, validated, atomic transaction (`editConfig`, `internal/app/configedit.go`; steps in [docs/cli.md](cli.md#editing-the-config-file)). The running process takes no part: its watcher sees one rename | 0 / 1 / 2 / 3 / 4 |
 | `version [--json]` | prints `freesbc <version> <go version> <os>/<arch>` (for example `freesbc v1.2.3 go1.27.2 linux/amd64`) to stdout, or JSON `{version, go, os, arch}` under `--json` (`versionCmd`, `cmd/freesbc/cli_info.go`) | 0 |
@@ -291,9 +294,12 @@ fsnotify-driven exclusively.
 5. `errgroup.WithContext(ctx)`, in `Run` (`app.go`).
 6. Start the errgroup members for the config watcher and the edge
    (in `Run`, `app.go`).
-7. If `admin:` is present in the loaded `cfg`, build `admin.Deps`
-   (`adminDeps`), call `admin.New(cfg.Admin, cfg.TLS, …)` and start the admin
-   member (in `Run`, `app.go`).
+7. Always build `admin.Deps` (`adminDeps`), call `admin.New(cfg.Admin, cfg.TLS, …)`
+   with the absolute config path (symlinks not resolved), set the control socket
+   path from `admin.ControlSocketPath` (`controlsocket.go`) and start the admin
+   member (in `Run`, `app.go`). Without `admin:`, no TCP listener, host policy,
+   limiter or session table is started, while the health ticker, `/api/tls`,
+   `tls_cert_*` conditions and the control socket still run.
 8. Log `"freesbc started"`, block on `<-gctx.Done()`, log `"shutting down"`,
    return `g.Wait()` (in `Run`, `app.go`).
 
@@ -448,8 +454,10 @@ Every top-level section is restart-only except `shield`, and so is every
 | | `admin` (`listen`, `password_hash`, `allow_remote`, `allowed_hosts`, `pprof`, and whether the section exists) |
 | | `hep` (every key, and whether the section exists: the sender and the process-wide sipgo tracer are set up once at startup, §7.1b) |
 
-Which plane code runs is not a setting: the edge always runs, and the admin
-server runs when an `admin:` section existed at startup.
+Which plane code runs is not a setting: the edge and the admin server always
+run (the admin server runs the health ticker and local control socket in every
+run, and its TCP HTTP/HTTPS listener when an `admin:` section existed at
+startup).
 
 A reload that changes anything in the right-hand column is still published:
 its hot settings apply at once. `config.Watch` logs
@@ -515,9 +523,13 @@ SIGINT/SIGTERM during the wait ends the process at once, as above.
 `defer sh.Close()` on the shield (and the sipgo client and user agent) fires
 after all of this.
 
-**Admin**: on `ctx.Done()`, `srv.Shutdown` under a fresh **5 s** timeout
-(`Server.Run`, `admin/server.go`). In-flight HTTP requests are drained up to that
-budget.
+**Admin**: on `ctx.Done()`, `Server.Run` (`admin/server.go`) drains in-flight
+HTTP requests on both the TCP listener (if any) and the control socket server
+(if bound) under a fresh **5 s** timeout (`adminShutdownTimeout`,
+`controlsocket.go`). After the control server shuts down, it removes its socket
+file only if `os.SameFile` confirms the path still points to the inode this
+process bound (`Server.bindControlSocket`, `controlsocket.go`). It then cancels
+the health ticker and waits for every goroutine it started before returning.
 
 **HEP sender**: when the mirror is on, `closeHEPSender` runs after `g.Wait()`
 (a `defer` in `app.Run`), so every component has stopped sending first. It
@@ -4415,8 +4427,11 @@ The default process log level is `Info` and there is no flag to change it.
 
 ### 13.3 Admin HTTP API
 
-All routes are on one `http.ServeMux` (built in `Server.handler`, `server.go`) behind `recoverMW`
-(`Server.recoverMW`, `server.go`) and `guardMW` (`Server.guardMW`, `guard.go`). `recoverMW` sets
+All routes come from one route table (`Server.routes`, `server.go`). The TCP
+door mounts every route on one `http.ServeMux` (built in `Server.handler`,
+`server.go`) behind `recoverMW` (`Server.recoverMW`, `server.go`) and `guardMW`
+(`Server.guardMW`, `guard.go`); the local control socket mounts the read-only
+and drain subset from the same table (§13.8). `recoverMW` sets
 `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
 `Referrer-Policy: no-referrer` on **every** response, error responses
 included, and `Cache-Control: no-store` on every response except `/healthz`;
@@ -4430,7 +4445,7 @@ Host and Origin checks (§14, Admin) before any auth work, on every route but
 | `/api/login` | POST (else 405 + `Allow: POST`) | **none** (it is the sign-in) | JSON `{"password"}`, at most 4 KiB; the user is always `admin`. Behind `guardMW` (Host and Origin), not `requireAuth` (`Server.handleLogin`, `admin/session.go`). Success is **204** with `Set-Cookie: freesbc_session` (§13.4); a wrong password is a generic 401 with no `WWW-Authenticate`; over the limiter's budget is 429; a malformed or oversized body is 400 and is not counted as a failure |
 | `/api/logout` | POST (else 405 + `Allow: POST`) | **none** (idempotent) | behind `guardMW`; deletes the session the cookie names, if any, and always clears the cookie (`Max-Age=0`); always **204** (`Server.handleLogout`, `admin/session.go`). A live session dropped is a `logout` event (§13.5) |
 | `/metrics` | any | Basic | Prometheus text |
-| `/api/status` | any | Basic | `{"version","uptime_seconds","active_calls","ports":{"in_use","total"},"listeners":[…],"listener_info":[{"transport","bind","advertised","private","shared"}]}`; `listener_info` pairs each bound socket with the address FreeSBC advertises for it (`public.ip` and the `edge.advertise` port, else the bound port, on a public listener, equal to `bind` outside NAT; `Deps.ListenerInfos`); `listeners` are the sockets the edge bound, from its startup snapshot (`Deps.Listeners`): `udp://`, `tcp://`, `tls://`, `ws://`, `wss://` on `public.bind`, then `udp://<private.ip>:5060 (private)`. In the single-IP layout there is no separate private entry: the udp listener reads `(public and private)` and its `listener_info` row has `shared: true`, `private: false`. It also carries `"reload":{"last_ok","restart_required","last_error","last_error_at"}` (`Deps.Reload`, §4.4): the times are RFC 3339 UTC and null until they apply (`last_ok` before the first reload; `last_error` and `last_error_at` while the last reload has not failed), `restart_required` is always an array |
+| `/api/status` | any | Basic | `{"pid","config_path","version","uptime_seconds","active_calls","ports":{"in_use","total"},"listeners":[…],"listener_info":[{"transport","bind","advertised","private","shared"}]}` (`StatusResponse`, `api.go`); `pid` is the process ID and `config_path` is the absolute config path (symlinks not resolved); `listener_info` pairs each bound socket with the address FreeSBC advertises for it (`public.ip` and the `edge.advertise` port, else the bound port, on a public listener, equal to `bind` outside NAT; `Deps.ListenerInfos`); `listeners` are the sockets the edge bound, from its startup snapshot (`Deps.Listeners`): `udp://`, `tcp://`, `tls://`, `ws://`, `wss://` on `public.bind`, then `udp://<private.ip>:5060 (private)`. In the single-IP layout there is no separate private entry: the udp listener reads `(public and private)` and its `listener_info` row has `shared: true`, `private: false`. It also carries `"reload":{"last_ok","restart_required","last_error","last_error_at"}` (`Deps.Reload`, §4.4): the times are RFC 3339 UTC and null until they apply (`last_ok` before the first reload; `last_error` and `last_error_at` while the last reload has not failed), `restart_required` is always an array |
 | `/api/calls` | any | Basic | array of `{"id","call_id","from","to","started" (RFC 3339),"duration_seconds"}`; always an array. Confirmed edge dialogs only, the set `active_calls` counts: `id` is `edge:<Call-ID>;<caller tag>`; `from`/`to` are `edge:public` / `edge:private` for a client call, and `carrier:<name>` / `switch:<ip:port>` for a carrier call, caller first (`dialogTable.calls`, `dialog.go`) |
 | `/api/tls` | GET (else 405 + `Allow: GET`) | Basic | `{"loaded": false}` when no listener loaded the top-level `tls` pair; else `{"loaded": true, "subject" (CN), "sans", "issuer", "not_before", "not_after" (RFC 3339 UTC), "key_type", "key_size", "key_curve", "fingerprint_sha256", "cert_file", "key_file", "loaded_at", "listeners" (`tls`, `wss`, `admin`), "days_to_expiry" (whole days, truncated toward zero, negative once expired, 0 within a day), "expired", "expiring_soon" (under 30 days, not expired), "disk_differs", "disk_error"}` (`handleTLS`, `tlscert.go`). All fields come from the shared `tlsHolder` (`edge.Server.TLSCert`, wired as `Deps.TLSCert`): the served leaf (`Certificate[0]`) and its load time update on reload, and `disk_differs` / `disk_error` carry the cached outcome of the edge's 10-minute disk check (`tlsHolder.check`, `tlsholder.go`), so `/api/tls`, `/api/health` and `/metrics` never read files. Never the key or PEM |
 | `/api/registrations` | GET (else 405 + `Allow: GET`) | Basic | `?user=&limit=&offset=` (`Server.handleRegistrations`, `state.go`): `{"items":[{"aor","user","transport","source" (IP:port),"expires_in" (seconds)}],"total","limit","offset"}`. `user` is a case-insensitive substring of the user part (at most 256 bytes); `limit` defaults to 100 and is clamped to 1000; a `limit` below 1 or non-numeric, a negative or non-numeric `offset` or an over-long `user` is 400. `total` counts the matches. Sorted by AoR, source, transport. Read from `Location.Registrations` (`location.go`) under its read lock. No Contact, token or Call-ID |
@@ -4618,8 +4633,10 @@ action can reuse the path):
 A request with no credentials (no session cookie and no parseable Basic header) is **not** an event: it guesses
 nothing and a browser's first request always looks like that (§13.4 step 2).
 
-`source` is `remoteIP(r)`; `X-Forwarded-For` is never consulted, so behind a
-reverse proxy it is the proxy's address. An event never carries the
+`source` is `remoteIP(r)` on the HTTP API (`X-Forwarded-For` is never
+consulted, so behind a reverse proxy it is the proxy's address) or
+`unix:uid=<n>` on the local control socket (`requestSource`,
+`controlsocket.go`). An event never carries the
 username, password, `Authorization` value or the hash. Every `login_failed` and every 429 (not only the first of a window) counts in `freesbc_admin_auth_failures_total{reason}`
 (`bad_credentials`, `rate_limited`, both always exported); counting is
 separate from recording (`auditLog.count` / `record`) and the counters are not
@@ -4742,6 +4759,97 @@ the status spelled out) linking to the **Health** tab: the active conditions
 table (polled with the Overview) and the history (fetched when the tab opens,
 on Reload, and after each poll while the tab is visible). A **Config** and an
 **Audit** tab complete the set.
+
+### 13.8 Control socket
+
+In every run, with or without an `admin:` section, `internal/admin` serves a
+local Unix stream socket carrying HTTP (`Server.controlHandler`, `server.go`;
+`controlsocket.go`). The socket runs behind `recoverMW` and `controlAuthMW`
+(`controlsocket.go`); `guardMW` (Host and Origin checks) and `requireAuth`
+(password and cookie sessions) do not apply on this door, while the TCP door
+keeps them unchanged.
+
+**Routes.** Built from the same `Server.routes` table (`server.go`), the
+control door exposes only the 16 read-only and drain routes:
+
+- `/api/status`, `/api/calls`, `/api/registrations`, `/api/carrier-registrations`
+- `/api/shield/bans`, `/api/shield/offenders`, `/api/switch-nodes`, `/api/carriers`
+- `/api/tls`, `/api/audit`, `/api/health`, `/api/health/history`, `/api/config` (redacted), `/api/drain`
+- `/metrics`, `/healthz`
+
+Every other path answers **404** on the control door, including `/`, `/login`,
+`/assets/`, `/api/login`, `/api/logout`, `/api/config/raw`,
+`/api/config/validate` and `/debug/pprof/`. `NewControl` (`server.go`) builds a
+control-only server from `Deps`, a store and a config path.
+
+**Peer credential check.** `credListener` (`controlsocket.go`) reads the
+connecting peer's effective uid once at accept via `readPeerCred`
+(`peercred_linux.go` using `SO_PEERCRED` on Linux; `peercred_darwin.go` using
+`LOCAL_PEERCRED` on macOS; disabled in `peercred_other.go` on other OSes) and
+attaches it to the request context through `http.Server.ConnContext`
+(`Server.newControlHTTPServer`, `controlsocket.go`). `controlAuthMW` runs
+before routing and permits only uid 0 and `os.Geteuid()` (`defaultAllowUID`,
+`controlsocket.go`); any other peer (or an unreadable credential) receives
+**403** with `Connection: close` and the handler never runs. Audit events and
+drain logs record the source as `unix:uid=<n>` (`requestSource`,
+`controlsocket.go`).
+
+**Path rules.** Both sides use the absolute config path without resolving
+symlinks (`besideConfigSocket`, `controlsocket.go`):
+
+- Process side (`ControlSocketPath`, `controlsocket.go`): (1) `run --control-socket PATH`
+  (`off` disables the socket); (2) `FREESBC_CONTROL_SOCKET` (`off` disables);
+  (3) `control.sock` inside `$RUNTIME_DIRECTORY` (`packaging/freesbc.service`
+  sets `RuntimeDirectory=freesbc`, yielding `/run/freesbc/control.sock`);
+  (4) `.<config base name>.sock` beside the config file.
+- Client side (`ControlSocketCandidates`, `controlsocket.go`): (1) `--socket PATH`
+  alone; (2) `FREESBC_CONTROL_SOCKET` alone; (3) `/run/freesbc/control.sock`,
+  then `.<config base name>.sock` beside `-c`, tried in that order on every
+  call.
+
+**Bind and unlink.** `Server.bindControlSocket` (`controlsocket.go`) checks the
+OS path-length limit (`maxControlSocketPath`: 103 bytes on macOS, 107 on
+Linux), then `os.Lstat`s the path before any dial:
+
+1. Missing path: bind directly.
+2. Existing socket (`os.ModeSocket`): dial with `controlProbeTimeout` (500 ms).
+   Connection refused means a stale socket, which is removed before binding; a
+   successful connect means another process owns it (log WARN, run with no
+   control socket).
+3. Any non-socket file: never dial (on Linux dialing a regular file also
+   returns connection refused), log WARN, leave the file untouched, and run
+   with no control socket.
+4. Bind: `listenUnix0600` (`peercred_unix.go`) temporarily sets the process
+   umask to `0177` around `net.Listen` and restores it immediately, so the
+   socket is created directly with mode `0600` without a post-bind path
+   `chmod` (which would follow a symlink swapped into the directory). After
+   bind, call `SetUnlinkOnClose(false)` and `os.Lstat` immediately to record
+   the bound `os.FileInfo`. At shutdown, after `http.Server.Shutdown` finishes,
+   the file is removed only if a fresh `os.Lstat` matches via `os.SameFile`.
+
+Any bind, length, permission or OS-support failure logs a WARN naming
+`--control-socket` (and `RuntimeDirectory=freesbc` on read-only or permission
+errors, such as an older systemd unit under `ProtectSystem=strict`) and never
+stops the process.
+
+The directory holding the control socket, like the directory holding the config
+file, must not be writable by other users: anyone who can place a socket at a
+candidate path can also replace the config file or impersonate the running
+instance to `ControlClient`. In the packaged layout `/run/freesbc` is owned by
+the service under root-only `/run`.
+
+**Client.** `DialControl` (`controlclient.go`) returns a `ControlClient`
+offering JSON `Get`, `Post` and `Delete` with a 5 s default timeout
+(`controlClientTimeout`, `controlclient.go`), sharing `StatusResponse`,
+`DrainResponse` (`api.go`), `HealthResponse` (`admin/health.go`) and
+`RegistrationsResponse` (`state.go`) with the handlers. Every call re-evaluates
+`ControlSocketCandidates`, probes `/api/status` on each candidate and uses a
+process only when `os.SameFile(status.config_path, -c)` holds (a missing `-c`
+matches nothing). Failures return a typed `*ControlError` with code
+`not_running`, `no_response`, `permission_denied` or `instance_mismatch`
+(naming the running process's config file); across multiple failing candidates
+the precedence is `instance_mismatch` > `permission_denied` > `no_response` >
+`not_running`.
 
 ---
 
@@ -5164,6 +5272,16 @@ on a same-origin `POST`, so the WebUI needs nothing; a script calling
 `POST /api/config/validate`, `POST /api/drain` or `DELETE /api/drain` must
 send a matching `Origin` header.
 
+*Control socket* (§13.8): a local Unix stream socket served by `internal/admin`
+in every run, with or without an `admin:` section, mode 0600. No password, no
+token, and no Host/Origin checks apply there; instead `credListener` and
+`controlAuthMW` (`controlsocket.go`) authorize the peer once at accept from its
+kernel credential (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS), allowing
+only uid 0 and `os.Geteuid()` and closing any other connection with **403**
+before routing. Only the 16 read-only views and `/api/drain` are mounted;
+`/api/config/raw`, `/api/config/validate`, login/logout, the WebUI and
+`/debug/pprof/` answer **404**.
+
 **Transport security.** TLS 1.2 minimum on every TLS surface (`tls`, `wss` and the
 admin listener). Both use the one top-level `tls` identity; there is no client
 certificate verification.
@@ -5395,8 +5513,10 @@ code constant.
 | WebRTC establishment | 30 s (`WebRTCLeg.Start`'s default (`webrtcleg.go`); the edge passes none) | ICE **and** DTLS together, including the fingerprint check inside the handshake |
 | WebRTC ICE connection state | 10 s / 25 s (`iceDisconnectedTimeout` / `iceFailedTimeout`, `webrtcleg.go`) | the ICE-Lite agent's disconnected and failed timers, set explicitly with `WithDisconnectedTimeout`/`WithFailedTimeout` (35 s from last check to Failed); `Disconnected` ends nothing, `Failed` on an established leg closes the media session with `CloseICEFailed` (`reason=ice_failed`); tests shorten both with `Server.setICETimeout` (`edge.go`) |
 | config reload debounce `reloadDebounce` (`reload.go`) | 200 ms | fsnotify coalescing |
-| admin read-header / read / write / idle | 5 / 30 / 30 / 30 s | HTTP |
-| admin shutdown drain | 5 s | in-flight HTTP requests |
+| admin read-header / read / write / idle | 5 / 30 / 30 / 30 s | HTTP (`Server.newHTTPServer`, `server.go`, and `Server.newControlHTTPServer`, `controlsocket.go`) |
+| admin shutdown drain `adminShutdownTimeout` (`controlsocket.go`) | 5 s | in-flight HTTP requests on both the TCP and control-socket doors |
+| `controlProbeTimeout` (`controlsocket.go`) | 500 ms | liveness dial when checking whether an existing control socket file is stale |
+| `controlClientTimeout` (`controlclient.go`) | 5 s | default per-request timeout in `ControlClient` (`DialControl`) |
 | admin auth-failure window | 1 min | 10 failures per source |
 | admin verified-credential memory | 1 h after last use | at most 16 entries |
 | `sessionIdleTimeout` (`admin/session.go`) | 30 min after the last request | an admin session cookie (§13.4) |
@@ -5588,7 +5708,7 @@ internal/
   media/              RTP/RTCP relay, port pools, WebRTC leg (ICE/DTLS/SRTP)
   hep/                HEPv3 sender for the optional HOMER mirror
   shield/             per-IP rate limiting, scanner fingerprinting, in-memory bans
-  admin/              operator HTTP API, Prometheus metrics, embedded WebUI
+  admin/              operator HTTP API, local control socket and client, Prometheus metrics, embedded WebUI
   yamledit/           byte-preserving YAML text splicer (Locate, LocateLabel, Get, Apply)
   doccheck/           test-only: checks the code citations in the docs
 ```
@@ -5609,5 +5729,5 @@ package carries an API promise. Dependencies run one way,
 | `internal/shield` | the in-memory ban table, per-source token buckets, scanner signatures, the carrier-source predicate hook | kernel firewall state; being a hard dependency of anything |
 | `internal/edge` | proxy dialogs keyed by Call-ID and both tags, the client binding table, the carrier directory (DNS) and carrier registration table, switch-node routing with cooldown and the switch pool a reload replaces, switch-request classification, topology hiding on every public leg, admission, RFC 3261 §16 forwarding mechanics, media anchoring and SDP construction, and the HEP mirror's capture points (`hepmirror.go`: Call-ID, addresses, Authorization masking) | carrier accounts, routing or credentials; any B2BUA call state |
 | `internal/doccheck` | test code only, no non-test code: `TestDocCitations` checks every code citation in README.md, AGENTS.md, CLAUDE.md and docs/ (except docs/notes/) against the source (symbol declared in the cited file, path resolves to one file, no line numbers) | anything the binary links; it imports nothing from this module |
-| `internal/admin` | HTTP routing, Basic auth, cookie sessions (login, logout) and their shared limiter, the Prometheus registry and collector, the redacted config view, the raw config round-trip, the embedded WebUI | reading edge state directly — everything arrives through `admin.Deps` closures built in `internal/app` |
+| `internal/admin` | HTTP routing (`Server.routes`), Basic auth, cookie sessions (login, logout) and their shared limiter, the local Unix control socket (`controlsocket.go`, `peercred_*.go`) and its client (`DialControl`, `controlclient.go`), the Prometheus registry and collector, the redacted config view, the raw config round-trip, the embedded WebUI | reading edge state directly — everything arrives through `admin.Deps` closures built in `internal/app` |
 | `internal/yamledit` | byte-preserving YAML editing (`Locate`, `LocateLabel`, `Get` in `yamledit_locate.go`; `Apply`, `Set`, `Delete`, `ListAppend`, `ListRemove` in `yamledit_apply.go`), safe scalar quoting (`yamledit_scalar.go`), continuation-comment extent rules (`yamledit_pos.go`), post-edit decoded-tree verification (`verifyPostCondition`, `yamledit_verify.go`) and typed refusal errors (`RefusalError`, `yamledit_errors.go`) | FreeSBC config keys, validation, file I/O, locking or CLI flags; it imports nothing from this module |

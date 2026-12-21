@@ -113,9 +113,10 @@ func startRun(t *testing.T, sipPort, upPort int) (<-chan error, context.CancelFu
 	done := make(chan error, 1)
 	go func() {
 		done <- Run(ctx, Options{
-			ConfigPath: path,
-			Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
-			Version:    "test",
+			ConfigPath:    path,
+			ControlSocket: "off",
+			Log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Version:       "test",
 		})
 	}()
 	return done, cancel

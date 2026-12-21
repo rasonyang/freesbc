@@ -12,7 +12,7 @@ func init() {
 	registerCommand(&command{
 		Name:      "run",
 		Order:     10,
-		Usage:     "  freesbc run   [-c freesbc.yaml]   start the SBC\n",
+		Usage:     "  freesbc run   [-c freesbc.yaml]   start the SBC\n        [--control-socket PATH|off]   local control socket path, or off to disable\n",
 		AllowJSON: false,
 		Run:       runCmd,
 	})
@@ -21,6 +21,7 @@ func init() {
 func runCmd(ctx *cliCtx) int {
 	fs := ctx.newFlagSet()
 	cfgPath := fs.String("c", "freesbc.yaml", "path to config file")
+	controlSocket := fs.String("control-socket", "", "path for the local control socket, or \"off\" to disable")
 	pos, exit, ok := ctx.parseFlags(fs)
 	if !ok {
 		return exit
@@ -30,9 +31,10 @@ func runCmd(ctx *cliCtx) int {
 		return ctx.Out.usage(msg, fmt.Sprintf("freesbc run: %s\n\n%s", msg, buildUsage()))
 	}
 	opts := app.Options{
-		ConfigPath: *cfgPath,
-		Log:        slog.New(slog.NewTextHandler(ctx.Stderr, nil)),
-		Version:    version,
+		ConfigPath:    *cfgPath,
+		ControlSocket: *controlSocket,
+		Log:           slog.New(slog.NewTextHandler(ctx.Stderr, nil)),
+		Version:       version,
 	}
 	err := withSignals(func(runCtx context.Context) error { return app.Run(runCtx, opts) })
 	if err != nil {

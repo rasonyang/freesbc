@@ -197,11 +197,21 @@ func (c *collector) Collect(ch chan<- prometheus.Metric) {
 	g := func(d *prometheus.Desc, v float64, lv ...string) {
 		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v, lv...)
 	}
-	g(c.activeCalls, float64(c.deps.ActiveCalls()))
-	inUse, total := c.deps.Ports()
+	if c.deps.ActiveCalls != nil {
+		g(c.activeCalls, float64(c.deps.ActiveCalls()))
+	} else {
+		g(c.activeCalls, 0)
+	}
+	var inUse, total int
+	if c.deps.Ports != nil {
+		inUse, total = c.deps.Ports()
+	}
 	g(c.portsInUse, float64(inUse))
 	g(c.portsTotal, float64(total))
-	st := c.deps.Shield()
+	var st ShieldStats
+	if c.deps.Shield != nil {
+		st = c.deps.Shield()
+	}
 	for reason, n := range st.DropsByReason {
 		ch <- prometheus.MustNewConstMetric(c.dropsTotal, prometheus.CounterValue, float64(n), reason)
 	}

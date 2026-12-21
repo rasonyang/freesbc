@@ -107,6 +107,7 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 | `-h`, `--help` | all commands | Print usage and exit `0` |
 | `--json` | all commands except `run`, `skill`, `hash-password` | Emit one compact JSON line on `stdout`; unknown flag (text exit `2`) on `run`, `skill`, `hash-password` |
 | `-c FILE` | `run`, `check`, `init`, `config` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
+| `--control-socket PATH\|off` | `run` | Local control socket path, or `off` to disable (also `FREESBC_CONTROL_SOCKET`) |
 | `--env-file FILE` | `check`, `config` | Load `KEY=VALUE` variables for `${VAR}` expansion without exporting them into the process environment |
 | `--dry-run` | `init`, `config set`, `config unset` | Do everything but the write; an edit shows its diff |
 | `--confirm-risk CODE[,CODE]` | `config set`, `config unset` | Let the named risks through as warnings |
@@ -211,13 +212,27 @@ The command adds what it edited, as described below.
 ### `freesbc run`
 
 ```sh
-freesbc run [-c freesbc.yaml]
+freesbc run [-c freesbc.yaml] [--control-socket PATH|off]
 ```
 
 Start the SBC using the config file at `-c` (`runCmd`,
 `cmd/freesbc/cli_run.go`). Logs go to `stderr` as `slog` text lines. Takes no
 positional arguments and no `--json` flag (passing either is a text usage
 error, exit `2`).
+
+In every run (with or without an `admin:` section), FreeSBC listens on a local
+Unix control socket authorized by OS peer credentials (uid 0 or the process's
+effective uid, mode 0600; Linux and macOS only). Its path is chosen by
+`admin.ControlSocketPath` (`internal/admin/controlsocket.go`), in order:
+
+1. `--control-socket PATH` (`off` disables the socket).
+2. `FREESBC_CONTROL_SOCKET` (`off` disables the socket).
+3. `control.sock` inside `$RUNTIME_DIRECTORY` (set by systemd `RuntimeDirectory=freesbc`, giving `/run/freesbc/control.sock`).
+4. `.<config base name>.sock` beside the absolute `-c` path (symlinks not resolved).
+
+A bind error or a path longer than the OS limit (103 bytes on macOS, 107 on
+Linux) logs a warning naming `--control-socket` and the process continues
+running without a control socket.
 
 ### `freesbc check`
 

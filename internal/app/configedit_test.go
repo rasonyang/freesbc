@@ -366,7 +366,7 @@ func TestEditReloadsRunningProcessOnce(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
-			done <- Run(ctx, Options{ConfigPath: path, Log: slog.New(slog.NewTextHandler(logs, nil))})
+			done <- Run(ctx, Options{ConfigPath: path, ControlSocket: "off", Log: slog.New(slog.NewTextHandler(logs, nil))})
 		}()
 		t.Cleanup(cancel)
 		if err := waitServing(sipPort, done); err != nil {

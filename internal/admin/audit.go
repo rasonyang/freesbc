@@ -26,12 +26,13 @@ const (
 	// AuditLogout is a POST /api/logout that dropped a live session. A
 	// logout with no cookie or an unknown one is not an event.
 	AuditLogout AuditType = "logout"
-	// AuditDrainOn is an authenticated POST /api/drain that moved the edge
-	// into drain mode. A repeated POST that changes nothing is not an event.
+	// AuditDrainOn is a POST /api/drain (over the HTTP API or the control
+	// socket) that moved the edge into drain mode. A repeated POST that
+	// changes nothing is not an event.
 	AuditDrainOn AuditType = "drain_on"
-	// AuditDrainOff is an authenticated DELETE /api/drain that took the edge
-	// out of drain mode. A repeated DELETE that changes nothing is not an
-	// event.
+	// AuditDrainOff is a DELETE /api/drain (over the HTTP API or the control
+	// socket) that took the edge out of drain mode. A repeated DELETE that
+	// changes nothing is not an event.
 	AuditDrainOff AuditType = "drain_off"
 )
 
@@ -58,7 +59,7 @@ const auditRingSize = 256
 type AuditEvent struct {
 	Time   time.Time   `json:"time"`
 	Type   AuditType   `json:"type"`
-	Source string      `json:"source"` // remoteIP of the request; the proxy's address behind a proxy
+	Source string      `json:"source"` // remoteIP of an HTTP request (the proxy's address behind a proxy), or unix:uid=<n> on the control socket
 	Result AuditResult `json:"result"`
 }
 

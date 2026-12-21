@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -21,11 +22,14 @@ import (
 	"github.com/freesbc/freesbc/internal/hep"
 )
 
-// Options are Run's inputs. Log and Version are optional; ConfigPath is not.
+// Options are Run's inputs. Log, Version and ControlSocket are optional;
+// ConfigPath is not. ControlSocket is the --control-socket flag value: ""
+// applies the default path rule and "off" disables the control socket.
 type Options struct {
-	ConfigPath string
-	Log        *slog.Logger
-	Version    string
+	ConfigPath    string
+	ControlSocket string
+	Log           *slog.Logger
+	Version       string
 }
 
 // Run loads the config, starts every configured component and blocks until
@@ -48,6 +52,10 @@ func Run(ctx context.Context, opts Options) error {
 	cfg, err := config.Load(opts.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
+	}
+	absCfgPath, err := filepath.Abs(opts.ConfigPath)
+	if err != nil {
+		return fmt.Errorf("config path: %w", err)
 	}
 	store := config.NewStore(cfg)
 
@@ -126,20 +134,22 @@ func Run(ctx context.Context, opts Options) error {
 		return nil
 	})
 
-	if adminCfg := cfg.Admin; adminCfg != nil {
-		deps := adminDeps(edgeSrv, opts.Version, cfg, store)
-		if hepSender != nil {
-			deps.HEP = hepStats(hepSender)
-		}
-		adminSrv := admin.New(adminCfg, cfg.TLS, store, deps, log, opts.ConfigPath)
-		g.Go(func() error {
-			if err := adminSrv.Run(gctx); err != nil && gctx.Err() == nil {
-				log.Error("admin server exited", "err", err)
-				return err
-			}
-			return nil
-		})
+	// Always build the admin server and pass cfg.TLS so the health ticker,
+	// /api/tls, tls_cert_* conditions and the local control socket work even
+	// when no admin: section is configured.
+	deps := adminDeps(edgeSrv, opts.Version, cfg, store)
+	if hepSender != nil {
+		deps.HEP = hepStats(hepSender)
 	}
+	adminSrv := admin.New(cfg.Admin, cfg.TLS, store, deps, log, absCfgPath)
+	adminSrv.SetControlSocket(admin.ControlSocketPath(opts.ControlSocket, absCfgPath))
+	g.Go(func() error {
+		if err := adminSrv.Run(gctx); err != nil && gctx.Err() == nil {
+			log.Error("admin server exited", "err", err)
+			return err
+		}
+		return nil
+	})
 
 	log.Info("freesbc started", "config", opts.ConfigPath, "version", opts.Version)
 

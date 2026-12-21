@@ -244,6 +244,13 @@ func (t *healthTracker) run(ctx context.Context, interval time.Duration) {
 	}
 }
 
+// HealthResponse is the /api/health response, shared by the server handler and
+// ControlClient.
+type HealthResponse struct {
+	Status     string            `json:"status"`
+	Conditions []ActiveCondition `json:"conditions"`
+}
+
 // handleHealth serves GET /api/health: the overall status and the active
 // conditions, always an array.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -253,7 +260,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conds := s.health.evaluate()
-	writeJSON(w, map[string]any{"status": healthStatus(conds), "conditions": conds})
+	writeJSON(w, HealthResponse{Status: healthStatus(conds), Conditions: conds})
 }
 
 // handleHealthHistory serves GET /api/health/history: the raise, clear and

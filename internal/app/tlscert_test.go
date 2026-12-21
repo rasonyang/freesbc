@@ -103,9 +103,10 @@ admin:
 	done := make(chan error, 1)
 	go func() {
 		done <- Run(ctx, Options{
-			ConfigPath: cfgPath,
-			Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
-			Version:    "test",
+			ConfigPath:    cfgPath,
+			ControlSocket: "off",
+			Log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Version:       "test",
 		})
 	}()
 	defer func() {
