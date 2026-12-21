@@ -148,6 +148,25 @@ func rfc3339(t time.Time) *string {
 	return &s
 }
 
+// RegistrationItem is one entry in /api/registrations.
+type RegistrationItem struct {
+	AOR       string `json:"aor"`
+	User      string `json:"user"`
+	Transport string `json:"transport"`
+	Source    string `json:"source"`
+	Client    string `json:"client,omitempty"`
+	ExpiresIn int    `json:"expires_in"`
+}
+
+// RegistrationsResponse is the /api/registrations response, shared by the
+// server handler and ControlClient.
+type RegistrationsResponse struct {
+	Items  []RegistrationItem `json:"items"`
+	Limit  int                `json:"limit"`
+	Offset int                `json:"offset"`
+	Total  int                `json:"total"`
+}
+
 // handleRegistrations serves GET /api/registrations?user=&limit=&offset=:
 // one page of the live client bindings and the total matching the filter.
 func (s *Server) handleRegistrations(w http.ResponseWriter, r *http.Request) {
@@ -165,21 +184,18 @@ func (s *Server) handleRegistrations(w http.ResponseWriter, r *http.Request) {
 	}
 	regs, total := s.deps.Registrations(user, limit, offset)
 	now := time.Now()
-	items := make([]map[string]any, 0, len(regs))
+	items := make([]RegistrationItem, 0, len(regs))
 	for _, g := range regs {
-		item := map[string]any{
-			"aor":        g.AOR,
-			"user":       g.User,
-			"transport":  g.Transport,
-			"source":     g.Source,
-			"expires_in": secondsUntil(g.ExpiresAt, now),
-		}
-		if g.Client != "" {
-			item["client"] = g.Client
-		}
-		items = append(items, item)
+		items = append(items, RegistrationItem{
+			AOR:       g.AOR,
+			User:      g.User,
+			Transport: g.Transport,
+			Source:    g.Source,
+			Client:    g.Client,
+			ExpiresIn: secondsUntil(g.ExpiresAt, now),
+		})
 	}
-	writeJSON(w, map[string]any{"items": items, "total": total, "limit": limit, "offset": offset})
+	writeJSON(w, RegistrationsResponse{Items: items, Limit: limit, Offset: offset, Total: total})
 }
 
 // handleCarrierRegistrations serves GET /api/carrier-registrations: always
