@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/freesbc/freesbc/internal/app"
 )
@@ -12,6 +13,7 @@ import (
 type reloadJSON struct {
 	Class string   `json:"class"`
 	Keys  []string `json:"keys"`
+	*app.EditApply
 }
 
 // configFileFlags are the flags of a command that reads the config file and
@@ -21,8 +23,15 @@ func configFileFlags(fs *flag.FlagSet) (path, envFile *string) {
 		fs.String("env-file", "", "load KEY=VALUE variables for ${VAR} expansion from FILE")
 }
 
-func mutationFlags(fs *flag.FlagSet) *app.EditOptions {
-	opts := &app.EditOptions{}
+type mutationOptions struct {
+	app.EditOptions
+	fs      *flag.FlagSet
+	apply   bool
+	process app.RuntimeOptions
+}
+
+func mutationFlags(fs *flag.FlagSet) *mutationOptions {
+	opts := &mutationOptions{fs: fs}
 	fs.StringVar(&opts.Path, "c", "freesbc.yaml", "path to config file")
 	fs.StringVar(&opts.EnvFile, "env-file", "", "load KEY=VALUE variables for ${VAR} expansion from FILE")
 	fs.BoolVar(&opts.DryRun, "dry-run", false, "print the change as a diff and write nothing")
@@ -34,19 +43,50 @@ func mutationFlags(fs *flag.FlagSet) *app.EditOptions {
 		}
 		return nil
 	})
+	fs.BoolVar(&opts.apply, "apply", false, "succeed only when the running process has loaded the change")
+	fs.DurationVar(&opts.process.Wait, "apply-timeout", 5*time.Second, "with --apply: time the process has to load the file")
+	controlFlags(fs, &opts.process)
 	return opts
 }
 
-func (c *cliCtx) runMutation(opts *app.EditOptions, edit func(app.EditOptions) (app.EditResult, error)) int {
-	res, err := edit(*opts)
+// applyUsage is what is wrong with the --apply flags, or "".
+func (o *mutationOptions) applyUsage() (msg string) {
+	if !o.apply {
+		o.fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "apply-timeout", "socket", "timeout":
+				msg = "--" + f.Name + " needs --apply"
+			}
+		})
+		return msg
+	}
+	switch {
+	case o.DryRun:
+		return "--apply and --dry-run exclude each other"
+	case o.process.Wait <= 0:
+		return "--apply-timeout must be positive"
+	case o.process.Timeout <= 0:
+		return "--timeout must be positive"
+	}
+	return ""
+}
+
+func (c *cliCtx) runMutation(opts *mutationOptions, edit func(app.EditOptions) (app.EditResult, error)) int {
+	if msg := opts.applyUsage(); msg != "" {
+		return c.usageError(msg, "")
+	}
+	if opts.apply {
+		opts.Apply = &opts.process
+	}
+	res, err := edit(opts.EditOptions)
 	var result map[string]any
-	if err == nil || res.Changed {
+	if err == nil || res.Path != "" {
 		result = map[string]any{
 			"changed":     res.Changed,
 			"written":     res.Written,
 			"path":        res.Path,
 			res.EntryName: res.Entry,
-			"reload":      reloadJSON(res.Reload),
+			"reload":      reloadJSON{res.Reload.Class, res.Reload.Keys, res.Reload.Apply},
 		}
 		if res.Diff != "" {
 			result["diff"] = res.Diff
@@ -70,13 +110,17 @@ func (c *cliCtx) runMutation(opts *app.EditOptions, edit func(app.EditOptions) (
 		if len(res.Reload.Keys) > 0 {
 			reload += ": " + strings.Join(res.Reload.Keys, ", ")
 		}
+		live := ""
+		if opts.apply {
+			live = ", loaded by the running process"
+		}
 		switch {
 		case !res.Changed:
-			fmt.Fprintf(stdout, "%s: nothing to change\n", res.Path)
+			fmt.Fprintf(stdout, "%s: nothing to change%s\n", res.Path, live)
 		case !res.Written:
 			fmt.Fprintf(stdout, "%s: dry run, nothing written (reload %s)\n", res.Path, reload)
 		default:
-			fmt.Fprintf(stdout, "%s: written (reload %s)\n", res.Path, reload)
+			fmt.Fprintf(stdout, "%s: written (reload %s)%s\n", res.Path, reload, live)
 		}
 	})
 }

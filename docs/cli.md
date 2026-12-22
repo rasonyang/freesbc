@@ -34,8 +34,8 @@ Rules:
   `check`, `init`, `version`); an unknown command reports `freesbc`.
 - `result` is present when `ok` is `true`, and may accompany `errors` when a
   command computed partial or diagnostic data before failing (for example
-  `check --deploy` findings when a check fails, or the diff of an edit a risk
-  blocked).
+  `check --deploy` findings when a check fails, or the diff of an edit a
+  guardrail blocked).
 - `errors` is present when `ok` is `false`. `exit` is the exit code of its
   first entry (`exitCodeFor`, `cmd/freesbc/cli_output.go`).
 - `warnings` is present only when there is at least one warning.
@@ -67,18 +67,18 @@ Rules:
 | 1 | `failed` | Config invalid, check failed, or I/O failed; nothing was written | Read `errors` and fix the input |
 | 2 | `usage` | Bad flag, verb, argument or key | Fix the command line |
 | 3 | `conflict` | A key or node is missing or already there, or the file changed or is locked | Use `set` or `--if-exists`, or retry |
-| 4 | `blocked` | A guardrail refused; nothing was written | Confirm with `--confirm-risk` |
-| 5 | `unreachable` | No process answers on the control socket, or it runs another file | Start FreeSBC or fix `-c` |
-| 6 | `not_applied` | The process has not loaded the file on disk, or a wait timed out | Inspect reload state and errors |
+| 4 | `blocked` | A guardrail refused; nothing was written | `risk`: ask a person, then `--confirm-risk`. `apply_needs_restart`: run without `--apply`, then restart with a person's agreement |
+| 5 | `unreachable` | No process answers on the control socket, or it runs another file; nothing was written | Start FreeSBC or fix `-c` |
+| 6 | `not_applied` | The process has not loaded the file, or a wait timed out. After an edit, `result.written` says whether the file was replaced | Inspect reload state and errors |
 
-Only commands that edit the config file exit `3` or `4`; only `status`, `reload`
-and `drain` exit `5` or `6`.
+Only commands that edit the config file exit `3` or `4`; only `status`, `reload`,
+`drain` and an edit with `--apply` exit `5` or `6`.
 
 ### Error codes
 
 Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 `cmd/freesbc/cli_output.go`). Any code not listed here maps to exit `1`
-(`failed`). No command emits `apply_needs_restart` yet.
+(`failed`).
 
 | Exit | Codes |
 |---|---|
@@ -93,7 +93,7 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 
 | Code | Meaning |
 |---|---|
-| `restart_pending` | The edit changes restart-only keys, or the loaded file does (`reload`); a running process keeps its startup values until it restarts |
+| `restart_pending` | The edit changes restart-only keys, or the loaded file does (`reload`, `--apply`); a running process keeps its startup values until it restarts |
 | `reload_rejected` | With `restart_pending`: the edit changes switch or carrier keys together with a restart-only key they depend on, such as `private.ip`. A process that started with the previous file refuses the new one as a whole, so neither this edit nor a later one takes effect, `shield` keys included, until it restarts or the edit is undone |
 | `base_invalid` | The file does not validate. An edit: it did not before the edit, so the reload class is `unknown`. `config get`: the default of a key the file does not have is unknown |
 | `version_mismatch` | `status`: the process runs another version than the binary asking |
@@ -107,13 +107,15 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 | `-h`, `--help` | all commands | Print usage and exit `0` |
 | `--json` | all commands except `run`, `skill`, `hash-password` | Emit one compact JSON line on `stdout`; unknown flag (text exit `2`) on `run`, `skill`, `hash-password` |
 | `-c FILE` | `run`, `check`, `init`, `config`, `switch`, `status`, `reload`, `drain` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
-| `--socket PATH` | `status`, `reload`, `drain` | The control socket of the process ([below](#commands-that-ask-the-running-process)) |
-| `--timeout DURATION` | `status`, `reload`, `drain` | Time one request may take (default `5s`) |
+| `--socket PATH` | `status`, `reload`, `drain`; an edit with `--apply` | The control socket of the process ([below](#commands-that-ask-the-running-process)) |
+| `--timeout DURATION` | `status`, `reload`, `drain`; an edit with `--apply` | Time one request may take (default `5s`) |
 | `--wait DURATION` | `status`, `reload`, `drain on` | Poll, and bound the whole command (default: ask once) |
 | `--control-socket PATH\|off` | `run` | Local control socket path, or `off` to disable (also `FREESBC_CONTROL_SOCKET`) |
 | `--env-file FILE` | `check`, `config`, `switch` | Load `KEY=VALUE` variables for `${VAR}` expansion without exporting them into the process environment |
 | `--dry-run` | `init`, and every `config` and `switch` command that edits the file | Do everything but the write; an edit shows its diff |
 | `--confirm-risk CODE[,CODE]` | every `config` and `switch` command that edits the file | Let the named risks through as warnings |
+| `--apply` | every `config` and `switch` command that edits the file | Exit `0` only when the change is live ([below](#--apply-is-the-change-live)); not with `--dry-run` |
+| `--apply-timeout DURATION` | an edit with `--apply` | Time the process has to load the file after the write (default `5s`) |
 
 Flags come after the command (and its verb, when any), and may appear before or
 after positional arguments.
@@ -142,7 +144,8 @@ after positional arguments.
 
 Every command that changes the config file runs one transaction (`editConfig`,
 `internal/app/configedit.go`). It edits the file the way an editor does: the
-running process takes no part, and its watcher reloads the new file.
+running process takes no part, and its watcher reloads the new file. With
+`--apply` the command also asks the process, but never triggers a reload.
 
 1. Follow symlinks to the regular file `-c` names and take an exclusive
    `flock` on it, waiting at most 5 s (`lock_timeout`). Edits by FreeSBC
@@ -193,7 +196,8 @@ reasons that the command does not see, for example:
 - A TLS file of a carrier, such as its `ca_file`, cannot be loaded.
   `check --deploy` finds this.
 
-[`freesbc reload`](#freesbc-reload) says whether the process took the file.
+`--apply` waits for the answer, and [`freesbc reload`](#freesbc-reload) gives it
+later.
 
 Writing needs write access to the directory of the config file. In the
 packaged layout (`/etc/freesbc`, config `root:freesbc` 0640) that is root.
@@ -203,11 +207,50 @@ JSON `result` of an edit (`EditResult`, `internal/app/configedit.go`):
 | Member | Meaning |
 |---|---|
 | `changed` | Whether the edit changes the file |
-| `written` | Whether the file was replaced. `false` with `--dry-run` or when a risk blocked the edit. `true` beside a `write_failed` error means the new file is in place but its directory could not be synced |
+| `written` | Whether the file was replaced. `false` with `--dry-run` or when a guardrail blocked the edit. `true` beside a `write_failed` error means the new file is in place but its directory could not be synced |
 | `path` | The config file, absolute, symlinks not resolved |
-| `reload` | `class`: `none`, `hot`, `restart` or `unknown`; `keys`: the restart-only keys of class `restart`, else `[]` ([Reload classes](config.md#reload-classes)) |
-| `diff` | With `--dry-run` or when a risk blocked the edit: for each changed range, `@@ line N` (the first changed line in the file on disk), then its `-` and `+` lines |
+| `reload` | `class`: `none`, `hot`, `restart` or `unknown`; `keys`: the restart-only keys of class `restart`, else `[]` ([Reload classes](config.md#reload-classes)). With `--apply` also `applied`, whether the change is live, and `restart_required`, the process's own list of keys that wait for a restart (`[]` when it was not asked) |
+| `diff` | With `--dry-run` or when a guardrail blocked the edit: for each changed range, `@@ line N` (the first changed line in the file on disk), then its `-` and `+` lines |
 
+#### `--apply`: is the change live
+
+With `--apply`, exit `0` means that the running process has loaded exactly the
+bytes this command wrote, and that no key it names waits for a restart. The
+process is found as for [`status`](#commands-that-ask-the-running-process).
+Without `--apply`, the flags `--apply-timeout`, `--socket` and `--timeout` are
+usage errors.
+
+Before the write, and with nothing written:
+
+| Refusal | Exit |
+|---|---|
+| The file on disk does not validate: its problems. Repair it without `--apply` | 1 |
+| The edit is of class `restart`: `apply_needs_restart` for each key, after any `risk`. It cannot be confirmed | 4 |
+| No process answers, or it runs another file | 5 |
+| The process does not watch its file, or a key the command names was changed earlier and still waits for a restart: `apply_needs_restart` | 4 |
+
+The class compares with the file, not with the process: an edit that takes back
+a staged restart-only change is refused too. Run it without `--apply`, then ask
+`freesbc reload`.
+
+After the write the file is unlocked, so other edits can run, and the command
+asks every 200 ms for at most `--apply-timeout`. It judges the process on the
+bytes it wrote, not on what the file holds by then. A failure leaves the file as
+written, there is no rollback, and is always exit `6`:
+
+- `reload_failed`: the process refused the file, or did not apply all of it. Its
+  problems follow.
+- `not_in_sync`: the process did not load the file in time, stopped answering or
+  was replaced by one that runs another file; or it loaded the file, and a key
+  the command names turned out to wait for a restart. When another writer
+  followed within the watcher's 200 ms, the process loads only the later file:
+  the hint says so, and `freesbc reload` answers for the current file.
+
+An edit that changes nothing (`changed:false`) is judged in the same way on the
+file as it is, so the same command run again answers whether it is live. It
+fails with `written:false`, and needs the watcher only when the file is not
+loaded yet. Changes to other keys that wait for a restart do not fail a command:
+they are the warning `restart_pending`.
 
 ## Commands
 
@@ -329,7 +372,8 @@ when the key is not in the file.
 
 ```sh
 freesbc config set KEY=VALUE... [-c freesbc.yaml] [--dry-run] \
-  [--confirm-risk CODE[,CODE]] [--env-file FILE] [--json]
+  [--confirm-risk CODE[,CODE]] [--env-file FILE] [--json] \
+  [--apply [--apply-timeout DURATION] [--socket PATH] [--timeout DURATION]]
 ```
 
 Write one or more scalar keys in one edit, so keys that need each other, such
@@ -353,7 +397,8 @@ object of each key and its value.
 
 ```sh
 freesbc config unset KEY... [--if-exists] [-c freesbc.yaml] [--dry-run] \
-  [--confirm-risk CODE[,CODE]] [--env-file FILE] [--json]
+  [--confirm-risk CODE[,CODE]] [--env-file FILE] [--json] \
+  [--apply [--apply-timeout DURATION] [--socket PATH] [--timeout DURATION]]
 ```
 
 Remove keys or whole sections in one edit. A
@@ -418,10 +463,11 @@ freesbc switch update --add-node 10.77.0.12:5060 --remove-node 10.77.0.10:5060 -
 
 ### Commands that ask the running process
 
-`status`, `reload` and `drain` ask the process over its
+`status`, `reload` and `drain`, and an edit with
+[`--apply`](#--apply-is-the-change-live), ask the process over its
 [control socket](#freesbc-run), so they need no `admin:` section and no
-password, and run as root or as the user `freesbc` runs as. They
-do not parse the config: `-c` names the instance, and `status` and `reload`
+password, and run as root or as the user `freesbc` runs as. The
+three do not parse the config: `-c` names the instance, and `status` and `reload`
 hash its bytes to compare them with what the process loaded.
 
 - **Socket:** `--socket PATH`; else `FREESBC_CONTROL_SOCKET`; else
@@ -430,7 +476,7 @@ hash its bytes to compare them with what the process loaded.
   (`admin.ControlSocketCandidates`, `internal/admin/controlsocket.go`).
 - **Instance:** a process is used only when the `config_path` it reports and
   `-c` are the same file. A `-c` file that does not exist matches nothing.
-- **Exit 5** for all three: `not_running`, `no_response`, `permission_denied`
+- **Exit 5** for all of them: `not_running`, `no_response`, `permission_denied`
   (run as root or as the service user) and `instance_mismatch` (the message
   names the file the process runs).
 - **`--wait DURATION`** asks again every 200 ms until the command's condition

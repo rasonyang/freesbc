@@ -225,7 +225,10 @@ to the design:
 - `config set`, `config unset` and the `switch` commands that change the pool
   (`editPool`, `switchpool.go`) edit the file in one locked, validated,
   atomic transaction (`editConfig`, `internal/app/configedit.go`). The running
-  process takes no part: its watcher sees one rename.
+  process takes no part: its watcher sees one rename. `--apply` only asks it,
+  over the control socket, before the write and then, with the file unlocked,
+  until it reports the hash of the written bytes (`applier`,
+  `internal/app/runtimectl.go`).
 - A positional argument on `run`, `check` or `init` is a usage error: an
   operator means a config path by it, and running the default `freesbc.yaml`
   instead could serve the wrong config.
@@ -3451,7 +3454,7 @@ Rows marked (config) are config keys; every other timer is a code constant.
 | `adminShutdownTimeout` (`controlsocket.go`) | 5 s | in-flight HTTP requests at shutdown, on both doors |
 | `controlProbeTimeout` (`controlsocket.go`) | 500 ms | liveness dial when checking whether an existing control socket file is stale |
 | `controlClientTimeout` (`controlclient.go`) | 5 s | default per-request timeout in `ControlClient` (`DialControl`) |
-| `runtimePoll` (`app/runtimectl.go`) | 200 ms | how often `--wait` of `status`, `reload` and `drain on` asks again |
+| `runtimePoll` (`app/runtimectl.go`) | 200 ms | how often `--wait` of `status`, `reload` and `drain on`, and `--apply`, ask again |
 | admin auth-failure window | 1 min | 10 failures per source |
 | admin verified-credential memory | 1 h after last use | at most 16 entries |
 | `sessionIdleTimeout` (`admin/session.go`) | 30 min after the last request | an admin session cookie (§13.4) |

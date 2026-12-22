@@ -42,16 +42,29 @@ type EditOptions struct {
 	EnvFile     string
 	DryRun      bool
 	ConfirmRisk []string // risk codes let through as warnings
+	// Apply, when set, names the running process that must load the new file.
+	// Its Wait bounds the wait for that; its ConfigPath is not used.
+	Apply *RuntimeOptions
 }
 
 // EditReload says what a running process does with the edited file.
 type EditReload struct {
 	Class string
 	Keys  []string // the restart-only keys; empty unless Class is restart
+	Apply *EditApply
 }
 
-// EditResult is the outcome of an edit. It is also set, with Changed, beside
-// the error of an edit that a risk blocked or that failed after the rename.
+// EditApply is what an edit with EditOptions.Apply learned from the process.
+type EditApply struct {
+	// Applied: the process has loaded the file this edit leaves, and no key
+	// the command names waits for a restart.
+	Applied         bool     `json:"applied"`
+	RestartRequired []string `json:"restart_required"` // empty when the process was not asked
+}
+
+// EditResult is the outcome of an edit. It is also set, with Path, beside the
+// error of an edit that a guardrail blocked, that failed after the rename, or
+// that the process it reached did not confirm.
 type EditResult struct {
 	Changed   bool
 	Written   bool
@@ -59,7 +72,7 @@ type EditResult struct {
 	EntryName string // what the command edited, under the name it has in the result
 	Entry     any
 	Reload    EditReload
-	Diff      string // with DryRun, or when a risk blocked the edit
+	Diff      string // with DryRun, or when a guardrail blocked the edit
 	Warnings  []Warning
 }
 
@@ -67,6 +80,7 @@ type editPlan struct {
 	ops       []yamledit.Op // none is a no-op
 	entryName string
 	entry     any
+	keys      []string // what the command names; a command whose keys are all hot leaves it nil
 	warnings  []Warning
 }
 
@@ -82,9 +96,27 @@ var lockWait = 5 * time.Second
 var testHookBeforeCommit func()
 
 // editConfig is the one transaction through which the CLI changes the config
-// file. The running process takes no part; its watcher sees one rename.
+// file. The running process takes no part; its watcher sees one rename. With
+// Apply the process is asked before the write, and again, once the file is
+// unlocked, until it has loaded the new bytes.
 func editConfig(opts EditOptions, edit editFunc) (res EditResult, err error) {
 	defer func() { res.maskHashes() }()
+	var a *applier
+	if opts.Apply != nil {
+		o := *opts.Apply
+		o.ConfigPath = opts.Path
+		a = &applier{opts: o, cli: o.client()}
+	}
+	res, err = editLocked(opts, edit, a)
+	if err != nil || a == nil || opts.DryRun {
+		return res, err
+	}
+	err = a.confirm(&res)
+	return res, err
+}
+
+// editLocked is the part of editConfig that holds the file's lock.
+func editLocked(opts EditOptions, edit editFunc, a *applier) (res EditResult, err error) {
 	if err := checkRiskCodes(opts.ConfirmRisk); err != nil {
 		return EditResult{}, err
 	}
@@ -109,6 +141,9 @@ func editConfig(opts EditOptions, edit editFunc) (res EditResult, err error) {
 	old, oldErr := config.ParseWithEnv(src, lookup)
 	if oldErr != nil {
 		oldErr = withLines(ConfigErrors(oldErr, opts.EnvFile), src)
+		if a != nil {
+			return EditResult{}, withHint(oldErr, "nothing was written: repair the file without --apply first")
+		}
 	}
 	plan, err := edit(src, old, lookup)
 	if err != nil {
@@ -125,7 +160,14 @@ func editConfig(opts EditOptions, edit editFunc) (res EditResult, err error) {
 		Reload:    EditReload{Class: ReloadNone, Keys: []string{}},
 		Warnings:  plan.warnings,
 	}
+	if a != nil {
+		res.Reload.Apply = &EditApply{RestartRequired: []string{}}
+		a.data, a.keys, a.old, a.next = out, plan.keys, old, old
+	}
 	if bytes.Equal(src, out) {
+		if a != nil {
+			return a.precheck(res, src)
+		}
 		return res, nil
 	}
 	res.Changed = true
@@ -137,14 +179,27 @@ func editConfig(opts EditOptions, edit editFunc) (res EditResult, err error) {
 	}
 	blocked := res.evaluateRisks(old, next, opts.ConfirmRisk, func(key string) int { return diskLine(src, out, hunks, key) })
 	res.classify(old, next)
-	if blocked != nil || opts.DryRun {
+	if a != nil && res.Reload.Class == ReloadRestart {
+		blocked = append(blocked, needsRestart(res.Reload.Keys, src, "takes effect only at a restart; nothing was written",
+			"run without --apply to write the change, then restart with a person's agreement: a restart drops every call")...)
+	}
+	if len(blocked) > 0 || opts.DryRun {
 		res.Diff = renderDiff(hunks, src, out)
 	}
-	if blocked != nil {
-		return res, blocked
+	if len(blocked) > 0 {
+		return res, &Errors{List: blocked}
 	}
 	if opts.DryRun {
 		return res, nil
+	}
+	if a != nil {
+		a.next = next
+		if checked, err := a.precheck(res, src); err != nil {
+			if checked.Changed {
+				checked.Diff = renderDiff(hunks, src, out)
+			}
+			return checked, err
+		}
 	}
 
 	if res.Written, err = replaceFile(path, locked, src, out); err != nil {
@@ -207,28 +262,24 @@ func checkRiskCodes(codes []string) error {
 }
 
 // evaluateRisks adds the warnings of the edit to res, confirmed risks
-// included, and returns the risks nobody confirmed, or nil. line gives the
+// included, and returns the risks nobody confirmed. line gives the
 // line of a key of next in the file on disk.
-func (res *EditResult) evaluateRisks(old, next *config.Config, confirmed []string, line func(key string) int) error {
+func (res *EditResult) evaluateRisks(old, next *config.Config, confirmed []string, line func(key string) int) (blocked []Error) {
 	raised, warnings := config.EditRisks(old, next)
-	var blocked Errors
 	for _, r := range raised {
 		msg := next.RedactEnv(r.Message)
 		if slices.Contains(confirmed, r.Code) {
 			res.Warnings = append(res.Warnings, Warning{Code: r.Code, Message: msg, Key: r.Key})
 			continue
 		}
-		blocked.List = append(blocked.List, Error{
+		blocked = append(blocked, Error{
 			Code: CodeRisk, Message: msg, Key: r.Key, Line: line(r.Key), Confirm: r.Code,
 		})
 	}
 	for _, w := range warnings {
 		res.Warnings = append(res.Warnings, Warning{Code: w.Code, Message: next.RedactEnv(w.Message), Key: w.Key})
 	}
-	if len(blocked.List) > 0 {
-		return &blocked
-	}
-	return nil
+	return blocked
 }
 
 func (res *EditResult) classify(old, next *config.Config) {
@@ -241,7 +292,7 @@ func (res *EditResult) classify(old, next *config.Config) {
 		return
 	}
 	if keys := config.RestartOnlyChanges(old, next); len(keys) > 0 {
-		res.Reload = EditReload{Class: ReloadRestart, Keys: keys}
+		res.Reload.Class, res.Reload.Keys = ReloadRestart, keys
 		verb := "takes"
 		if len(keys) > 1 {
 			verb = "take"
