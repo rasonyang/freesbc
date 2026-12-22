@@ -49,6 +49,7 @@ Pick a quiet time.
 2. On the active node, `freesbc drain on -c /etc/freesbc/freesbc.yaml --wait 5m`: new carrier calls get `503`, client calls stay admitted, and the command returns when no call is left, or exits 6 at the deadline ([edge.md](edge.md#admission-and-abuse-controls)).
 3. Have the failover manager switch over.
 4. On the new active node, `freesbc status -c /etc/freesbc/freesbc.yaml --wait 60s`, then a test call on each path you use.
+5. On the old node, now the standby with FreeSBC stopped, install the same version and config, and run `freesbc check --deploy`. Until then it is the way back: a second switchover returns to the old version.
 
 ## Tested
 

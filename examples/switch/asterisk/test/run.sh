@@ -605,22 +605,24 @@ rx sw 'channel originate Local/carrier0112340000@t extension tone@t' >/dev/null;
 check "after takeover: switch -> carrier call, with RTP through B" bash -c "docker logs $P-carA 2>&1 | grep -q 'CARRIER-A SIM got call to 0112340000' && [ $(ended true) -gt $r ]"
 
 # --- 8. one Contact per agent ---------------------------------------------
-# The same user from another address, as after a network change.
+# The same user from another address, as after a network change. The first client is killed,
+# so it neither unregisters nor takes the Contact back with a refresh during the checks.
 # $3 is the contact's hash: the printed URI is cut before the fsbc= token
 contacts() { rx sw 'pjsip show contacts' | grep -E 'Contact: +1001/' | awk '{print $3}'; }
+docker kill $P-cli >/dev/null
 before=$(contacts)
 ast cliB $P-pub 198.18.0.21 cliB
 wait_for reg1 cliB || { echo "FAIL  second client registration"; fail=1; }
 sleep 2
 check "max_contacts=1 + remove_existing: a registration from another address replaced the Contact (exactly one)" \
-  bash -c "[ '$(contacts | grep -c .)' = 1 ] && [ '$(contacts)' != '$before' ]"
+  bash -c "[ -n '$before' ] && [ '$(contacts | grep -c .)' = 1 ] && [ '$(contacts)' != '$before' ]"
 n=$(cnt cliB 'CLIENT SIM got call to 1001')
 rx sw 'channel originate PJSIP/1001 application Milliwatt' >/dev/null; sleep 4; rx sw 'channel request hangup all' >/dev/null; sleep 1
 check "  ... and switch -> 1001 rings the new one" bash -c "[ $(cnt cliB 'CLIENT SIM got call to 1001') -gt $n ]"
 
 # --- 9. no FreeSBC at the addresses ----------------------------------------
 # B loses the addresses and nobody takes them: what the switch sees until a takeover.
-docker stop -t 1 $P-cli $P-cliB >/dev/null
+docker stop -t 1 $P-cliB >/dev/null
 nd=$(cnt sw 'carrier-a DIALSTATUS=')
 addrs_down fsb; tstop=$(secs)
 callfile Local/carrier0198765402@t
