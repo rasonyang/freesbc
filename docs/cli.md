@@ -98,7 +98,7 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 | `reload_rejected` | With `restart_pending`: the edit changes switch or carrier keys together with a restart-only key they depend on, such as `private.ip`. A process that started with the previous file refuses the new one as a whole, so neither this edit nor a later one takes effect, `shield` keys included, until it restarts or the edit is undone |
 | `base_invalid` | The file does not validate. An edit: it did not before the edit, so the reload class is `unknown`. `config get`: the default of a key the file does not have is unknown |
 | `version_mismatch` | `status`: the process runs another version than the binary asking |
-| `switch_pool_rehash` | The edit changes the set of switch nodes, so the users of a removed node and those an added node takes over move to another node ([Multiple switches](edge.md#multiple-switches-edgeswitch)). Not raised when the file did not validate before the edit |
+| `switch_pool_rehash` | The edit changes the switch pool, so the users of a removed or drained node and those an added or undrained node takes over move to another node ([Multiple switches](edge.md#multiple-switches-edgeswitch)). Not raised when the file did not validate before the edit |
 | a risk code | A risk let through with `--confirm-risk` |
 
 ### Common flags
@@ -414,29 +414,39 @@ freesbc switch get IP:PORT
 freesbc switch add IP:PORT...
 freesbc switch set IP:PORT...
 freesbc switch delete IP:PORT... [--if-exists]
+freesbc switch drain IP:PORT...
+freesbc switch undrain IP:PORT...
 freesbc switch update [--add-node IP:PORT]... [--remove-node IP:PORT]... \
+  [--drain-node IP:PORT]... [--undrain-node IP:PORT]... \
   [--carrier-port N | --no-carrier-port]
 ```
 
 Read and change the switch pool of the config file:
-[`edge.switch`](config.md#edgeswitch) and
+[`edge.switch`](config.md#edgeswitch), [`edge.switch_drain`](config.md#edgeswitch_drain) and
 [`edge.switch_carrier_port`](config.md#edgeswitch_carrier_port). Every verb
-takes `-c`, `--env-file` and `--json`; `add`, `set`, `delete` and `update` run
+takes `-c`, `--env-file` and `--json`; `add`, `set`, `delete`, `drain`, `undrain` and `update` run
 the transaction of [Editing the config file](#editing-the-config-file) and take
 its flags.
 
 - `list` prints the nodes in file order and the carrier port. `get` prints one
-  node, or is `not_found`.
+  node, or is `not_found`. Both mark draining nodes.
 - `add` appends nodes. A node that is in the pool is `already_exists`.
 - `set` makes the pool exactly these nodes. Nodes that stay keep their place and
   spelling and new ones are appended, so the same nodes in another order are
   `changed:false`.
 - `delete` removes nodes. A node that is not in the pool is `not_found`, unless
   `--if-exists`. The last node cannot be removed (`invalid_config`).
+- `drain` and `undrain` set or clear the drain state of existing nodes. A
+  missing node is `not_found`, and draining every node is `invalid_config`.
+  Repeating an already effective change is `changed:false`. Undraining the
+  last marker removes the key. `delete`, `set` and `update --remove-node`
+  also remove markers for nodes they remove from the pool.
 - `update` makes several changes in one edit, such as a node swap. It is not
   idempotent: `--add-node` fails as `add` does and `--remove-node` as `delete`
   does. `--no-carrier-port` removes `edge.switch_carrier_port`, so each node's
-  own port is used; without the key it changes nothing.
+  own port is used; without the key it changes nothing. The repeatable
+  `--drain-node` and `--undrain-node` flags can set a drain state in the
+  same transaction, including adding a node already drained.
 
 A node is its address and port, however the file spells it:
 `[::ffff:10.0.0.1]:5060` is `10.0.0.1:5060`, and a `${VAR}` entry is the node
@@ -454,9 +464,10 @@ value.
 JSON `result` (`SwitchPool` and `SwitchNode`, `internal/app/switchpool.go`):
 
 - `list`: `nodes`, a list of strings as written, and `carrier_port`, left out
-  when the file does not set it. An edit adds the pool it leaves in the same
-  form as `switch`.
-- `get`: `node` as written, `key` (such as `edge.switch[0]`) and `line`.
+  when the file does not set it, and `draining`, a map from node as written
+  to its drain flag. An edit adds the pool it leaves in the same form as
+  `switch`, with lists `drained` and `undrained` of state changes when present.
+- `get`: `node` as written, `key` (such as `edge.switch[0]`) and `line`, and a boolean `draining`.
 
 ```sh
 freesbc switch update --add-node 10.77.0.12:5060 --remove-node 10.77.0.10:5060 --dry-run

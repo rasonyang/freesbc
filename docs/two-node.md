@@ -41,6 +41,8 @@ It costs what a restart costs ([install.md](install.md#restart-and-upgrade-on-on
 
 In the Docker test below, the first call (switch to carrier) was answered 2 s after node A was killed. The script moved the addresses at once, so this leaves out the time a failover manager takes to notice the loss, which you add. It was measured only there.
 
+Keep the same `edge.switch` and `edge.switch_drain` lists on both FreeSBC nodes, including during switch maintenance, so a takeover uses the same preferred switch pool.
+
 ## Planned switchover and upgrades
 
 Pick a quiet time.
