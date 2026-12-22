@@ -174,6 +174,20 @@ func withLines(err error, src []byte) error {
 	return err
 }
 
+// withHint gives hint to the first entry of err that has none.
+func withHint(err error, hint string) error {
+	var es *Errors
+	if errors.As(err, &es) {
+		for i := range es.List {
+			if es.List[i].Hint == "" {
+				es.List[i].Hint = hint
+				break
+			}
+		}
+	}
+	return err
+}
+
 // labelLine is the line of key in src, or 0 when src does not have the key.
 func labelLine(src []byte, key string) int {
 	if loc, err := yamledit.LocateLabel(src, key); err == nil && loc.Found {

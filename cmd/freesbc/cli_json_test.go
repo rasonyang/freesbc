@@ -701,6 +701,8 @@ Usage:
         (KEY=- reads the value from one line of stdin)
   freesbc config unset KEY... [-c freesbc.yaml] [--if-exists] [--dry-run]
         [--confirm-risk CODE[,CODE]]   remove keys or sections the same way
+        every command that edits the file also takes --apply [--apply-timeout DURATION] [--socket PATH] [--timeout DURATION]:
+        exit 0 only when the running process has loaded the change and none of it waits for a restart
   freesbc switch list [-c freesbc.yaml]   print the switch nodes of the config file
   freesbc switch get IP:PORT [-c freesbc.yaml]
   freesbc switch add|set IP:PORT... [-c freesbc.yaml] [--dry-run] [--confirm-risk CODE[,CODE]]

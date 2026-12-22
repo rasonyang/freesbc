@@ -203,6 +203,7 @@ func ConfigSet(opts EditOptions, pairs []KeyValue) (EditResult, error) {
 			return EditResult{}, err
 		}
 		written[p.Key] = shown
+		plan.keys = append(plan.keys, p.Key)
 		plan.ops = append(plan.ops, yamledit.Set(yamledit.KeyPath(key.Path...), yamledit.ScalarValue(val)))
 	}
 	plan.entryName, plan.entry = "set", written
@@ -247,7 +248,7 @@ func ConfigUnset(opts EditOptions, names []string, ifExists bool) (EditResult, e
 		keys = append(keys, key)
 	}
 	return editConfig(opts, func(src []byte, _ *config.Config, _ envLookup) (editPlan, error) {
-		plan := editPlan{entryName: "unset"}
+		plan := editPlan{entryName: "unset", keys: names}
 		removed := []string{}
 		var missing Errors
 		for _, key := range keys {

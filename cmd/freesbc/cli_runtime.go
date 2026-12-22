@@ -47,9 +47,13 @@ func init() {
 func runtimeFlags(fs *flag.FlagSet) *app.RuntimeOptions {
 	o := &app.RuntimeOptions{}
 	fs.StringVar(&o.ConfigPath, "c", "freesbc.yaml", "path to the config file the process runs")
+	controlFlags(fs, o)
+	return o
+}
+
+func controlFlags(fs *flag.FlagSet, o *app.RuntimeOptions) {
 	fs.StringVar(&o.Socket, "socket", "", "`PATH` of the process's control socket")
 	fs.DurationVar(&o.Timeout, "timeout", 5*time.Second, "time one request may take")
-	return o
 }
 
 func (c *cliCtx) parseRuntime(fs *flag.FlagSet, o *app.RuntimeOptions) (exit int, ok bool) {

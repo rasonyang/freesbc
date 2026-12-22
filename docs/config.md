@@ -405,7 +405,7 @@ There is no password key: HOMER 11 ignores the HEP auth key. The sender dials on
 
 A reload that edits a restart-only setting is still published, so its hot settings apply, and logs a warning listing the changed keys. The running process keeps its startup values for the restart-only settings until it restarts.
 
-`freesbc reload` says whether the process has loaded the file on disk ([cli.md](cli.md#freesbc-reload)). The same state is the `reload` object of `GET /api/status` ([fields](design.md#133-admin-http-api)), banners on every WebUI tab, the health conditions `config_reload_failed` and `config_restart_required`, and the metrics `freesbc_config_reload_failed` (0 or 1) and `freesbc_config_restart_required` (count of pending keys).
+To change a hot key and know that it is live, add `--apply`: `freesbc config set shield.ban=2h --apply` exits 0 only when the running process has loaded the change, and refuses a restart-only key before it writes anything ([cli.md](cli.md#--apply-is-the-change-live)). After an edit by hand, `freesbc reload` says whether the process has loaded the file on disk ([cli.md](cli.md#freesbc-reload)). The same state is the `reload` object of `GET /api/status` ([fields](design.md#133-admin-http-api)), banners on every WebUI tab, the health conditions `config_reload_failed` and `config_restart_required`, and the metrics `freesbc_config_reload_failed` (0 or 1) and `freesbc_config_restart_required` (count of pending keys).
 
 ## Constants
 

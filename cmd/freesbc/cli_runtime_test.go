@@ -573,3 +573,393 @@ func TestRuntimeShowsNoPasswordHash(t *testing.T) {
 		t.Errorf("after the repair: exit %d, %+v", code, env.Errors)
 	}
 }
+
+// startApplyStub is startStub on a valid file with extra appended.
+func startApplyStub(t *testing.T, extra string) *stubProcess {
+	t.Helper()
+	p := startStub(t)
+	writeFile(t, filepath.Dir(p.cfg), "freesbc.yaml", edgeConfig+extra)
+	sum := sumOf(t, p.cfg)
+	p.set(func() { p.reload.SHA256 = sum })
+	return p
+}
+
+// onWrite calls f once, when the bytes of the file at path have changed.
+func onWrite(t *testing.T, path string, f func(sum string)) (done <-chan struct{}) {
+	t.Helper()
+	before := sumOf(t, path)
+	stop, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		for {
+			if data, err := os.ReadFile(path); err == nil && config.Sum(data) != before {
+				f(config.Sum(data))
+				return
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+	t.Cleanup(func() { close(stop); <-finished })
+	return finished
+}
+
+// wantApply checks the exit code, the first error and, when there is a
+// result, what it says about the write and the process.
+func wantApply(t *testing.T, code int, env jsonEnvelope, exit int, errCode string, written, applied bool) map[string]any {
+	t.Helper()
+	first := ""
+	if len(env.Errors) > 0 {
+		first = env.Errors[0].Code
+	}
+	if code != exit || env.OK != (exit == ExitOK) || first != errCode {
+		t.Fatalf("exit %d, errors %+v, result %s; want exit %d %s", code, env.Errors, env.Result, exit, errCode)
+	}
+	m := resultMap(t, env)
+	if r := m["reload"].(map[string]any); m["written"] != written || r["applied"] != applied || r["restart_required"] == nil {
+		t.Errorf("result %s; want written %v, applied %v", env.Result, written, applied)
+	}
+	return m
+}
+
+func TestApply(t *testing.T) {
+	p := startApplyStub(t, "")
+	p.set(func() { p.reload.RestartRequired = []string{"rtp"} })
+	onWrite(t, p.cfg, func(sum string) { p.set(func() { p.reload.SHA256 = sum }) })
+	code, env := p.run(t, "config", "set", "shield.ban=2h", "--apply")
+	m := wantApply(t, code, env, ExitOK, "", true, true)
+	if got, _ := json.Marshal(m["reload"]); string(got) != `{"applied":true,"class":"hot","keys":[],"restart_required":["rtp"]}` {
+		t.Errorf("reload = %s", got)
+	}
+	if len(env.Warnings) != 1 || env.Warnings[0].Code != "restart_pending" || !strings.Contains(env.Warnings[0].Message, "rtp") {
+		t.Errorf("warnings = %+v", env.Warnings)
+	}
+
+	code, env = p.run(t, "config", "set", "shield.ban=2h", "--apply")
+	if m := wantApply(t, code, env, ExitOK, "", false, true); m["changed"] != false {
+		t.Errorf("second run: %s", env.Result)
+	}
+	// Loaded is loaded, whether or not a later edit would be.
+	p.set(func() { p.reload.Watching = false })
+	code, env = p.run(t, "config", "set", "shield.ban=2h", "--apply")
+	wantApply(t, code, env, ExitOK, "", false, true)
+
+	code, out, errOut := runCLI("config", "unset", "nope", "--apply", "-c", p.cfg)
+	if code != ExitUsage {
+		t.Errorf("unset: exit %d %s%s", code, out, errOut)
+	}
+	code, out, errOut = runCLI("config", "unset", "hep", "--if-exists", "--apply", "-c", p.cfg, "--socket", p.sock)
+	if code != ExitOK || !strings.Contains(out, "loaded by the running process") || !strings.Contains(errOut, "rtp") {
+		t.Errorf("text: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}
+
+// What needs a restart is refused before the write.
+func TestApplyNeedsRestart(t *testing.T) {
+	p := startApplyStub(t, "shield: { ban: 1h }\n")
+	before := fileText(t, p.cfg)
+	refused := func(keys string, args ...string) jsonEnvelope {
+		t.Helper()
+		code, env := p.run(t, append([]string{"config"}, append(args, "--apply")...)...)
+		wantApply(t, code, env, ExitBlocked, "apply_needs_restart", false, false)
+		var got []string
+		for _, e := range env.Errors {
+			got = append(got, e.Key)
+			if e.Confirm != "" {
+				t.Errorf("%v can be confirmed: %+v", args, e)
+			}
+		}
+		if strings.Join(got, " ") != keys || env.Errors[0].Hint == "" {
+			t.Errorf("%v: errors %+v, want keys %q", args, env.Errors, keys)
+		}
+		if fileText(t, p.cfg) != before {
+			t.Fatalf("%v changed the file", args)
+		}
+		return env
+	}
+	env := refused("edge.srtp", "set", "edge.srtp=optional")
+	if m := resultMap(t, env); m["changed"] != true || m["diff"] == nil {
+		t.Errorf("result = %s", env.Result)
+	}
+	refused("edge.srtp rtp", "set", "rtp=30000-30999", "edge.srtp=optional", "shield.ban=2h")
+	// The class comes first: no process is asked.
+	code, env := runRuntime(t, shortSocket(t), p.cfg, "config", "set", "edge.srtp=optional", "--apply")
+	wantApply(t, code, env, ExitBlocked, "apply_needs_restart", false, false)
+
+	p.set(func() { p.reload.Watching = false })
+	refused("", "set", "shield.ban=2h")
+	p.set(func() { p.reload.SHA256 = strings.Repeat("0", 64) })
+	refused("", "set", "shield.ban=1h")
+}
+
+// A key staged earlier is not live, although the file is loaded.
+func TestApplyNamesStagedKey(t *testing.T) {
+	p := startApplyStub(t, "")
+	if code, env := runJSONCode(t, "config", "set", "edge.srtp=optional", "-c", p.cfg); code != ExitOK {
+		t.Fatalf("%+v", env)
+	}
+	staged, stagedText := sumOf(t, p.cfg), fileText(t, p.cfg)
+	load := func() {
+		p.set(func() {
+			p.reload = config.ReloadStatus{SHA256: staged, RestartRequired: []string{"edge.srtp", "hep"}, Watching: true}
+		})
+	}
+	// The process loads the staged file only while the command waits.
+	time.AfterFunc(300*time.Millisecond, load)
+	for _, args := range [][]string{
+		{"set", "edge.srtp=optional"},
+		{"set", "edge.srtp=optional", "shield.ban=2h"},
+		{"unset", "hep", "--if-exists"},
+		{"unset", "hep.address", "--if-exists"},
+	} {
+		code, env := p.run(t, append(append([]string{"config"}, args...), "--apply")...)
+		wantApply(t, code, env, ExitBlocked, "apply_needs_restart", false, false)
+		if len(env.Errors) != 1 || !strings.Contains(args[1], env.Errors[0].Key) {
+			t.Errorf("%v: %+v", args, env.Errors)
+		}
+		if fileText(t, p.cfg) != stagedText {
+			t.Fatalf("%v changed the file", args)
+		}
+		load()
+	}
+
+	// The process learned of the staged key only with the write.
+	p.set(func() { p.reload = config.ReloadStatus{SHA256: "old", Watching: true} })
+	onWrite(t, p.cfg, func(sum string) {
+		p.set(func() { p.reload.SHA256, p.reload.RestartRequired = sum, []string{"edge.srtp"} })
+	})
+	code, env := p.run(t, "config", "set", "edge.srtp=optional", "shield.ban=2h", "--apply")
+	wantApply(t, code, env, ExitNotApplied, "not_in_sync", true, false)
+	if !strings.Contains(env.Errors[0].Message, "edge.srtp") {
+		t.Errorf("errors = %+v", env.Errors)
+	}
+}
+
+func runJSONCode(t *testing.T, args ...string) (int, jsonEnvelope) {
+	t.Helper()
+	code, out, _ := runCLI(append(args, "--json")...)
+	return code, parseJSONLine(t, out)
+}
+
+func TestApplyRiskComesFirst(t *testing.T) {
+	saved := config.RiskRules
+	t.Cleanup(func() { config.RiskRules = saved })
+	config.RiskRules = append(config.RiskRules, config.RiskRule{Code: "test_ban", Check: func(c *config.Config) []config.Risk {
+		if c.Shield.Ban.Std().Hours() < 5 {
+			return nil
+		}
+		return []config.Risk{{Subject: "ban", Key: "shield.ban", Message: "a long ban"}}
+	}})
+	p := startApplyStub(t, "")
+	args := []string{"config", "set", "shield.ban=9h", "edge.srtp=optional", "--apply"}
+	code, env := p.run(t, args...)
+	wantApply(t, code, env, ExitBlocked, "risk", false, false)
+	if len(env.Errors) != 2 || env.Errors[1].Code != "apply_needs_restart" || env.Errors[1].Key != "edge.srtp" {
+		t.Errorf("errors = %+v", env.Errors)
+	}
+	code, env = p.run(t, append(args, "--confirm-risk", "test_ban")...)
+	wantApply(t, code, env, ExitBlocked, "apply_needs_restart", false, false)
+	if len(env.Errors) != 1 || fileText(t, p.cfg) != edgeConfig {
+		t.Errorf("errors = %+v, file %s", env.Errors, fileText(t, p.cfg))
+	}
+}
+
+func TestApplyReachesNoProcess(t *testing.T) {
+	p := startStub(t)
+	cfg := writeFile(t, t.TempDir(), "freesbc.yaml", edgeConfig+"shield: { ban: 1h }\n")
+	before := fileText(t, cfg)
+	for _, tc := range []struct{ sock, code string }{
+		{shortSocket(t), "not_running"},
+		{p.sock, "instance_mismatch"},
+	} {
+		for _, value := range []string{"2h", "1h"} {
+			code, env := runRuntime(t, tc.sock, cfg, "config", "set", "shield.ban="+value, "--apply")
+			wantError(t, code, env, ExitUnreachable, tc.code)
+			if fileText(t, cfg) != before {
+				t.Fatal("the file changed")
+			}
+		}
+	}
+}
+
+func TestApplyReloadFailed(t *testing.T) {
+	const hash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+	p := startApplyStub(t, "tls: { cert: \"${CERT}\", key: k }\n")
+	t.Setenv("CERT", "/very/secret/cert.pem")
+	refuse := func(sum string) {
+		p.set(func() {
+			p.reload.FailedSHA256, p.reload.LastError, p.reload.LastErrorAt = sum, "text the CLI never shows", time.Now()
+			p.reload.Problems = []config.Problem{{Code: config.CodeInvalidConfig, Key: "tls", Message: "/very/secret/cert.pem " + hash}}
+		})
+	}
+	check := func(env jsonEnvelope) {
+		t.Helper()
+		all := fmt.Sprintf("%+v", env.Errors)
+		if len(env.Errors) != 2 || env.Errors[1].Key != "tls" || env.Errors[1].Line != 6 ||
+			strings.Contains(all, "secret") || strings.Contains(all, hash[7:20]) || strings.Contains(all, "never shows") {
+			t.Errorf("errors = %s", all)
+		}
+	}
+	onWrite(t, p.cfg, refuse)
+	code, env := p.run(t, "config", "set", "shield.ban=2h", "--apply")
+	wantApply(t, code, env, ExitNotApplied, "reload_failed", true, false)
+	check(env)
+
+	code, env = p.run(t, "config", "set", "shield.ban=2h", "--apply")
+	if m := wantApply(t, code, env, ExitNotApplied, "reload_failed", false, false); m["changed"] != false {
+		t.Errorf("no-op: %s", env.Result)
+	}
+	check(env)
+
+	// Published but not fully applied: the file is both loaded and failed.
+	onWrite(t, p.cfg, func(sum string) { refuse(sum); p.set(func() { p.reload.SHA256 = sum }) })
+	code, env = p.run(t, "config", "set", "shield.ban=3h", "--apply")
+	wantApply(t, code, env, ExitNotApplied, "reload_failed", true, false)
+	code, env = p.run(t, "config", "set", "shield.ban=3h", "--apply")
+	wantApply(t, code, env, ExitNotApplied, "reload_failed", false, false)
+}
+
+// The process refused the same bytes earlier; what it says of that is no
+// answer to this write.
+func TestApplyIgnoresEarlierFailure(t *testing.T) {
+	p := startApplyStub(t, "shield: { ban: 1h }\n")
+	next := config.Sum([]byte(strings.Replace(fileText(t, p.cfg), "1h", "2h", 1)))
+	p.set(func() { p.reload.FailedSHA256, p.reload.LastErrorAt = next, time.Unix(1, 0) })
+	onWrite(t, p.cfg, func(sum string) {
+		time.Sleep(400 * time.Millisecond)
+		p.set(func() { p.reload = config.ReloadStatus{SHA256: sum, Watching: true} })
+	})
+	code, env := p.run(t, "config", "set", "shield.ban=2h", "--apply")
+	wantApply(t, code, env, ExitOK, "", true, true)
+}
+
+func TestApplyNotInSync(t *testing.T) {
+	p := startApplyStub(t, "")
+	code, env := p.run(t, "config", "set", "shield.ban=2h", "--apply", "--apply-timeout", "300ms")
+	wantApply(t, code, env, ExitNotApplied, "not_in_sync", true, false)
+	if strings.Contains(env.Errors[0].Hint, "another writer") {
+		t.Errorf("hint = %q", env.Errors[0].Hint)
+	}
+	code, env = p.run(t, "config", "set", "shield.ban=2h", "--apply", "--apply-timeout", "300ms")
+	if m := wantApply(t, code, env, ExitNotApplied, "not_in_sync", false, false); m["changed"] != false {
+		t.Errorf("no-op: %s", env.Result)
+	}
+	sum := sumOf(t, p.cfg)
+	p.set(func() { p.reload.SHA256 = sum })
+	code, env = p.run(t, "config", "set", "shield.ban=2h", "--apply")
+	wantApply(t, code, env, ExitOK, "", false, true)
+}
+
+// A second edit runs while the first one waits, and the process loads only
+// its bytes.
+func TestApplySecondWriter(t *testing.T) {
+	p := startApplyStub(t, "")
+	var second int
+	done := onWrite(t, p.cfg, func(string) {
+		second, _, _ = runCLI("config", "set", "shield.max_sessions=9", "-c", p.cfg)
+		data, _ := os.ReadFile(p.cfg)
+		p.set(func() { p.reload.SHA256 = config.Sum(data) })
+	})
+	code, env := p.run(t, "config", "set", "shield.ban=2h", "--apply", "--apply-timeout", "2s")
+	select {
+	case <-done:
+	default:
+		t.Error("the second edit had to wait for the first")
+	}
+	wantApply(t, code, env, ExitNotApplied, "not_in_sync", true, false)
+	if h := env.Errors[0].Hint; second != ExitOK || !strings.Contains(h, "another writer") || !strings.Contains(h, "freesbc reload") {
+		t.Errorf("second edit: exit %d; hint %q", second, h)
+	}
+	if text := fileText(t, p.cfg); !strings.Contains(text, "2h") || !strings.Contains(text, "max_sessions: 9") {
+		t.Errorf("file = %s", text)
+	}
+}
+
+// After the write the process goes away, runs another file, or accepts the
+// connection and never answers.
+func TestApplyProcessLostAfterWrite(t *testing.T) {
+	for _, mode := range []string{"stopped", "replaced", "silent"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := writeFile(t, dir, "freesbc.yaml", edgeConfig)
+			other := writeFile(t, dir, "other.yaml", edgeConfig)
+			before, sock := sumOf(t, cfg), shortSocket(t)
+			l, err := net.Listen("unix", sock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := make(chan struct{})
+			srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path := cfg
+				if data, _ := os.ReadFile(cfg); config.Sum(data) != before {
+					switch mode {
+					case "stopped":
+						_ = l.Close()
+						panic(http.ErrAbortHandler)
+					case "replaced":
+						path = other
+					case "silent":
+						<-end
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"config_path": path, "reload": map[string]any{"sha256": before, "watching": true}})
+			})}
+			go func() { _ = srv.Serve(l) }()
+			t.Cleanup(func() { close(end); _ = srv.Close() })
+
+			start := time.Now()
+			code, env := runRuntime(t, sock, cfg, "config", "set", "shield.ban=2h", "--apply", "--apply-timeout", "500ms", "--timeout", "30s")
+			wantApply(t, code, env, ExitNotApplied, "not_in_sync", true, false)
+			if d := time.Since(start); d > 5*time.Second {
+				t.Errorf("took %s with --apply-timeout 500ms", d)
+			}
+			want := map[string]string{"stopped": "not running", "replaced": "other.yaml", "silent": "no response"}[mode]
+			if !strings.Contains(env.Errors[0].Message, want) {
+				t.Errorf("message = %q, want %q", env.Errors[0].Message, want)
+			}
+		})
+	}
+}
+
+func TestApplyInvalidFile(t *testing.T) {
+	p := startApplyStub(t, "shield: { ban: 1h }\nrtp: 5-1\n")
+	before := fileText(t, p.cfg)
+	for _, arg := range []string{"rtp=20000-20999", "shield.ban=1h", "shield.ban=2h"} {
+		code, env := p.run(t, "config", "set", arg, "--apply")
+		wantError(t, code, env, ExitFailed, "invalid_config")
+		if !strings.Contains(env.Errors[0].Hint, "without --apply") || fileText(t, p.cfg) != before {
+			t.Errorf("%s: %+v", arg, env.Errors)
+		}
+	}
+}
+
+func TestApplyUsage(t *testing.T) {
+	p := startApplyStub(t, "")
+	for _, args := range [][]string{
+		{"--apply", "--dry-run"},
+		{"--apply", "--apply-timeout", "0s"},
+		{"--apply", "--apply-timeout", "-1s"},
+		{"--apply", "--timeout", "0s"},
+		{"--apply-timeout", "5s"},
+		{"--timeout", "5s"},
+		{"--socket", p.sock},
+	} {
+		for _, verb := range [][]string{{"set", "shield.ban=2h"}, {"unset", "hep", "--if-exists"}} {
+			code, env := runJSONCode(t, append(append([]string{"config"}, verb...), append(args, "-c", p.cfg)...)...)
+			wantError(t, code, env, ExitUsage, "usage")
+		}
+	}
+	if fileText(t, p.cfg) != edgeConfig {
+		t.Error("a usage error changed the file")
+	}
+}
+
+func TestSwitchAddApply(t *testing.T) {
+	p := startApplyStub(t, "")
+	onWrite(t, p.cfg, func(sum string) { p.set(func() { p.reload.SHA256 = sum }) })
+	code, env := p.run(t, "switch", "add", "10.77.0.11:5060", "--apply")
+	wantApply(t, code, env, ExitOK, "", true, true)
+}
