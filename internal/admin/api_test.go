@@ -74,7 +74,7 @@ func TestAPIStatusListenerInfo(t *testing.T) {
 
 func TestAPICalls(t *testing.T) {
 	// override the Calls dep to return one call, assert it's reflected.
-	s := testServerWithCalls(t, []Call{{ID: "abc", FromPeer: "a", ToPeer: "b", StartUnixNano: time.Now().UnixNano()}})
+	s := testServerWithCalls(t, []Call{{ID: "abc", FromPeer: "a", ToPeer: "b", StartUnixNano: time.Now().UnixNano(), PublicRTPTarget: "192.0.2.1:4000", PrivateRTPTarget: "10.0.0.1:5000", PublicRTPPort: 28000, PrivateRTPPort: 28002}})
 	body := authGET(t, s, "/api/calls")
 	var calls []map[string]any
 	if err := json.Unmarshal(body, &calls); err != nil {
@@ -82,6 +82,10 @@ func TestAPICalls(t *testing.T) {
 	}
 	if len(calls) != 1 || calls[0]["id"] != "abc" || calls[0]["from"] != "a" {
 		t.Fatalf("calls not reflected: %v", calls)
+	}
+	if calls[0]["public_rtp_target"] != "192.0.2.1:4000" || calls[0]["private_rtp_target"] != "10.0.0.1:5000" ||
+		calls[0]["public_rtp_port"] != float64(28000) || calls[0]["private_rtp_port"] != float64(28002) {
+		t.Fatalf("media addresses not reflected: %v", calls)
 	}
 }
 

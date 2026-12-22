@@ -694,3 +694,110 @@ func TestRejectedMediaCountedInStatsAndMetrics(t *testing.T) {
 		t.Errorf("finished metrics: public %d private %d, want 5 and 0", s.RTPRejectedPublic, s.RTPRejectedPrivate)
 	}
 }
+
+// A public leg may send from a different port than its SDP named. Keep
+// that distinction in the live view and the final log, even for a silent call.
+func TestCallMediaAddresses(t *testing.T) {
+	h, rec := startHarnessRecorded(t, false)
+	h.fs.setInviteHook(auditTaggedAnswerHook(h.fs, nil, nil))
+	for _, latched := range []bool{false, true} {
+		phone := newUDPClient(t)
+		invite, res, rtp := auditPhoneCall(t, h, phone)
+		id := fsip.CallID(invite)
+		d := waitForDialog(t, h, id)
+		sess := d.session()
+		publicSeed := rtp.LocalAddr().String()
+		privateSeed := net.JoinHostPort(hostOf(h.fs.addr), fmt.Sprint(h.fs.rtpPort))
+		publicTarget, privateTarget := publicSeed, privateSeed
+		if latched {
+			for _, side := range []media.Side{media.SideA, media.SideB} {
+				src := auditUDP(t)
+				dst := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: sess.rtp.RTPPort(side)}
+				if _, err := src.WriteToUDP(rtpPacket(0, 1, 160), dst); err != nil {
+					t.Fatal(err)
+				}
+				target := src.LocalAddr().(*net.UDPAddr).AddrPort()
+				waitFor(t, media.LearnDelay+time.Second, "media target", func() bool {
+					return sess.rtp.SendTarget(side) == target
+				})
+				if side == media.SideA {
+					publicTarget = target.String()
+				} else {
+					privateTarget = target.String()
+				}
+			}
+		}
+		calls := h.srv.Calls()
+		if len(calls) != 1 || calls[0].PublicRTPTarget != publicTarget ||
+			calls[0].PrivateRTPTarget != privateTarget ||
+			calls[0].PublicRTPPort != sess.publicPort || calls[0].PrivateRTPPort != sess.privatePort {
+			t.Fatalf("active calls: %+v", calls)
+		}
+		if r := phone.do(t, buildBye(phone, invite, res), h.publicUDP); r.StatusCode != 200 {
+			t.Fatalf("BYE: %d", r.StatusCode)
+		}
+		line := callEndedLine(t, rec, id)
+		for key, want := range map[string]string{
+			"public_rtp_seed": publicSeed, "public_rtp_target": publicTarget,
+			"private_rtp_seed": privateSeed, "private_rtp_target": privateTarget,
+			"public_rtp_port": fmt.Sprint(sess.publicPort), "private_rtp_port": fmt.Sprint(sess.privatePort),
+		} {
+			if got := line.attrs[key]; got != want {
+				t.Errorf("latched=%v %s = %q, want %q", latched, key, got, want)
+			}
+		}
+	}
+}
+
+func TestMediaNeverLatched(t *testing.T) {
+	h, rec := startHarnessRecorded(t, false)
+	h.fs.setInviteHook(auditTaggedAnswerHook(h.fs, nil, nil))
+	var silentID, silentSeed string
+	for _, direction := range []string{"sendrecv", "sendonly", "inactive", "received"} {
+		phone := newUDPClient(t)
+		rtp := auditUDP(t)
+		body := phoneOfferSDP(rtp.LocalAddr().(*net.UDPAddr).Port)
+		if direction != "received" {
+			body = strings.Replace(body, "a=sendrecv", "a="+direction, 1)
+		}
+		invite := phone.buildInvite("1001", "2002", "example.com", body)
+		res := phone.do(t, invite, h.publicUDP)
+		if res.StatusCode != 200 {
+			t.Fatalf("INVITE (%s): %d", direction, res.StatusCode)
+		}
+		sendAck(t, phone, invite, res, h.publicUDP)
+		d := waitForDialog(t, h, fsip.CallID(invite))
+		if direction == "sendrecv" {
+			silentID, silentSeed = fsip.CallID(invite), rtp.LocalAddr().String()
+		}
+		if direction == "received" {
+			dst := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: d.session().publicPort}
+			if _, err := rtp.WriteToUDP(rtpPacket(0, 1, 160), dst); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, time.Second, "accepted public RTP", func() bool {
+				return d.session().Stats().A.RTPPacketsRx == 1
+			})
+		}
+	}
+	time.Sleep(mediaLatchWarningDelay + time.Second)
+	if got := h.srv.metrics.Snapshot().MediaNeverLatched; got != 1 {
+		t.Errorf("never-latched counter = %d, want 1", got)
+	}
+	n := 0
+	for _, r := range rec.snapshot() {
+		if r.msg == "public media never latched" {
+			n++
+			if r.level.String() != "WARN" || r.attrs["sip_call_id"] != silentID ||
+				r.attrs["seed"] != silentSeed || r.attrs["rtp_rejected"] != "0" {
+				t.Errorf("unexpected warning: %+v", r)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("never-latched warnings = %d, want 1", n)
+	}
+	if got := h.srv.ActiveCalls(); got != 4 {
+		t.Errorf("active calls = %d, want 4", got)
+	}
+}

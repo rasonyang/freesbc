@@ -92,6 +92,7 @@ func TestMetricsCallEndAndRejectCounters(t *testing.T) {
 	}
 	body := string(authGET(t, newTestServer(t, deps), "/metrics"))
 	for _, want := range []string{
+		`freesbc_edge_media_never_latched_total 0`,
 		`freesbc_edge_calls_ended_total{reason="bye_caller"} 2`,
 		`freesbc_edge_calls_ended_total{reason="rtp_silence"} 0`,
 		`freesbc_edge_register_binding_rejected_total{reason="no_contact"} 2`,
