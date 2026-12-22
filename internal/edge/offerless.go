@@ -215,7 +215,7 @@ func (s *Server) applyOwed(d *dialog, o *owedAnswer, answer *sdp.Session) error 
 	}
 	s.applyReInvite(d, o.offerer, o.offer, o.answerer, answer)
 	if o.fork != nil {
-		d.noteForkAnswered(o.fork, o.offer)
+		d.noteForkAnswered(o.fork, o.offer, answer)
 	}
 	return nil
 }
@@ -224,12 +224,12 @@ func (s *Server) applyOwed(d *dialog, o *owedAnswer, answer *sdp.Session) error 
 // was applied: the callee's media address and codecs are what its offer
 // said, and the media follows this fork from here on, so a retransmitted
 // 18x or the 2xx restates the offer already relayed.
-func (d *dialog) noteForkAnswered(f *earlyFork, offer *sdp.Session) {
+func (d *dialog) noteForkAnswered(f *earlyFork, offer, answer *sdp.Session) {
 	remote, rtcp := signalledMedia(offer)
 	d.tab.mu.Lock()
 	body := f.answer
 	d.tab.mu.Unlock()
-	d.noteForkUpdate(f, body, remote, rtcp, d.session().negotiated())
+	d.noteForkUpdate(f, body, remote, rtcp, d.session().negotiated(), bidirectional(offer, answer))
 }
 
 // answerFromACK handles the ACK that should carry the owed answer: it
@@ -279,7 +279,7 @@ func (s *Server) offerlessFork(l *inviteLeg, f *earlyFork, res *sip.Response) ([
 		return nil, err
 	}
 	callerPlane := otherPlane(l.callee.calleePlane())
-	d.setForkAnswer(f, offer.sdp, nil, netip.AddrPort{}, netip.AddrPort{})
+	d.setForkAnswer(f, offer.sdp, nil, netip.AddrPort{}, netip.AddrPort{}, false)
 	d.adoptOrigin(f, callerPlane)
 	o := &owedAnswer{offer: offer.offer, offerer: l.callee.calleePlane(), answerer: callerPlane,
 		cseq: fsip.CSeqNumber(l.req)}

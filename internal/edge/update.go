@@ -82,5 +82,5 @@ func (x *updateExchange) noteFork(answerToOfferer []byte, answer *sdp.Session) {
 		callerBody, callee = x.offerBody, x.offer
 	}
 	remote, rtcp := signalledMedia(callee)
-	x.d.noteForkUpdate(x.fork, callerBody, remote, rtcp, x.d.session().negotiated())
+	x.d.noteForkUpdate(x.fork, callerBody, remote, rtcp, x.d.session().negotiated(), bidirectional(x.offer, answer))
 }

@@ -858,13 +858,14 @@ func (d *dialog) originFor(f *earlyFork, toward plane) (id, version uint64) {
 // answer; remote and rtcp are where the callee's media now goes (left as
 // they were when invalid). The media follows this fork from here on. It does
 // nothing once the dialog is confirmed.
-func (d *dialog) noteForkUpdate(f *earlyFork, callerBody []byte, remote, rtcp netip.AddrPort, codecs []sdp.Codec) {
+func (d *dialog) noteForkUpdate(f *earlyFork, callerBody []byte, remote, rtcp netip.AddrPort, codecs []sdp.Codec, active bool) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
 	if d.state != dialogEarly || f == nil {
 		return
 	}
 	f.answer = callerBody
+	f.expectsRTP = active
 	if remote.IsValid() {
 		f.remote, f.rtcp = remote, rtcp
 	}
@@ -924,28 +925,16 @@ func (d *dialog) forkAnswer(f *earlyFork) []byte {
 	return f.answer
 }
 
-func (d *dialog) setForkAnswer(f *earlyFork, body []byte, codecs []sdp.Codec, remote, rtcp netip.AddrPort) {
+func (d *dialog) setForkAnswer(f *earlyFork, body []byte, codecs []sdp.Codec, remote, rtcp netip.AddrPort, active bool) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
-	f.answer, f.codecs, f.remote, f.rtcp = body, codecs, remote, rtcp
+	f.answer, f.codecs, f.remote, f.rtcp, f.expectsRTP = body, codecs, remote, rtcp, active
 }
 
-func (d *dialog) setForkMediaDirection(f *earlyFork, active bool) {
+func (d *dialog) forkMedia(f *earlyFork) (remote, rtcp netip.AddrPort, codecs []sdp.Codec, active bool) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
-	f.expectsRTP = active
-}
-
-func (d *dialog) forkMediaDirection(f *earlyFork) bool {
-	d.tab.mu.Lock()
-	defer d.tab.mu.Unlock()
-	return f.expectsRTP
-}
-
-func (d *dialog) forkMedia(f *earlyFork) (remote, rtcp netip.AddrPort, codecs []sdp.Codec) {
-	d.tab.mu.Lock()
-	defer d.tab.mu.Unlock()
-	return f.remote, f.rtcp, f.codecs
+	return f.remote, f.rtcp, f.codecs, f.expectsRTP
 }
 
 // nextForkOrigin is the o= identity for a body built for the caller on
@@ -1248,7 +1237,7 @@ func (d *dialog) warnNeverLatched() {
 	t := d.tab
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if d.state != dialogConfirmed || d.media.rtp == nil {
+	if d.state != dialogConfirmed || d.media.rtp == nil || d.media.Cause() != media.CloseNone {
 		return
 	}
 	sess := d.media

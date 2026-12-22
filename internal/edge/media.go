@@ -608,9 +608,8 @@ func (s *Server) negotiateFork(l *inviteLeg, f *earlyFork, answerBody []byte) ([
 			return nil, err
 		}
 	}
-	d.setForkAnswer(f, body, agreed, remote, rtcp)
+	d.setForkAnswer(f, body, agreed, remote, rtcp, bidirectional(l.offer.offer, answer))
 	d.setForkSDES(f, forkSDES)
-	d.setForkMediaDirection(f, bidirectional(l.offer.offer, answer))
 	if l.callee.calleePlane() == planePublic && sess.rtp != nil {
 		// The answering phone or gateway: rank its media by the address
 		// FreeSBC sent the INVITE to, as allocateRTP does for a caller.
@@ -629,7 +628,7 @@ func (s *Server) followFork(l *inviteLeg, f *earlyFork) {
 	if d.lastApplied() == f {
 		return
 	}
-	remote, rtcp, codecs := d.forkMedia(f)
+	remote, rtcp, codecs, active := d.forkMedia(f)
 	sess := d.session()
 	if l.callee.calleePlane() == planePublic && sess.sdes != nil {
 		if err := sess.commit(d.forkSDES(f)); err != nil {
@@ -638,7 +637,7 @@ func (s *Server) followFork(l *inviteLeg, f *earlyFork) {
 	}
 	s.pointMedia(sess, l.callee.calleePlane(), remote, rtcp)
 	sess.setNegotiated(codecs)
-	sess.setMediaDirection(d.forkMediaDirection(f))
+	sess.setMediaDirection(active)
 	d.setApplied(f)
 }
 
