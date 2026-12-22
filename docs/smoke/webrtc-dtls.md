@@ -11,23 +11,10 @@ stack and SRTP, against a real FreeSWITCH. Run it before merging a change
 to `internal/media/webrtcleg.go`, `webrtcsession.go`, `mux.go` or
 `internal/edge/media.go`, and whenever the pion modules are bumped.
 
-It was written for the change that moved the DTLS fingerprint check into
-the handshake (#29) and fixed the ICE agent leak when a leg is closed
-during establishment (#16). Those two cases are the negative test (T5) and
-the teardown test (T6).
-
 ## Versions under test
 
-| Module | Version |
-|---|---|
-| `github.com/pion/ice/v4` | v4.4.1 |
-| `github.com/pion/dtls/v3` | v3.1.14 |
-| `github.com/pion/srtp/v3` | v3.0.12 |
-| `github.com/pion/transport/v4` | v4.1.0 |
-| `github.com/pion/transport/v5` | v5.0.0 (indirect, through dtls) |
-
-Confirm them with `go list -m github.com/pion/ice/v4 github.com/pion/dtls/v3
-github.com/pion/srtp/v3` in the checkout you build. Record the FreeSBC
+Record the pion module versions (`go list -m github.com/pion/ice/v4
+github.com/pion/dtls/v3 github.com/pion/srtp/v3`), the FreeSBC
 commit (`git rev-parse HEAD`; the `freesbc_build_info` metric shows the
 `-X main.version` the binary was built with), the
 browser and its version, the sip.js or web-sip-phone version, and the
@@ -113,12 +100,6 @@ Check the file, then run it:
 | `freesbc_udp_receive_buffer_errors_total` / `freesbc_udp_in_errors_total` | Linux only: kernel UDP receive drops for the whole network namespace; rx/tx 1.0 does not exclude them |
 | `freesbc_media_ports_in_use` | RTP port pairs held across all pools: +2 per browser call |
 
-`freesbc_media_ports_in_use` / `_total` count RTP port pairs across every
-pool, the edge's public and private ones included. A browser call holds
-one pair in each, so `freesbc_media_ports_in_use` rises by 2 per call and
-must return to its baseline afterwards. `ss` (below) shows the same from
-the kernel's side.
-
 **Log lines** (slog text on stderr, default level Info):
 
 | Line | Meaning |
@@ -151,8 +132,8 @@ the edge plane, shutdown (SIGINT/SIGTERM) sends a BYE to both ends of every
 call still up and ends its media (`docs/design.md` §4.5), so a browser still
 in a call sees it end.
 
-**Goroutines.** FreeSBC does not export a goroutine count. The #16 leak
-left pion ICE goroutines behind while the port was released correctly, so
+**Goroutines.** FreeSBC does not export a goroutine count. A leg that leaks
+can leave pion ICE goroutines behind while the port is released correctly, so
 `ss` alone cannot show it. For T6, end the run with `kill -QUIT <pid>`,
 which makes the Go runtime dump every goroutine to stderr **and exits the
 process**, then count the ICE goroutines:
@@ -289,7 +270,7 @@ switch leg is; packets still arrive at a steady rate during it.
 ### T5 (negative): mismatched fingerprint fails before any media
 
 The browser's DTLS certificate must match the `a=fingerprint` in its
-offer. With this change, FreeSBC checks it **inside** the DTLS handshake,
+offer. FreeSBC checks it **inside** the DTLS handshake,
 so a mismatch fails the handshake and nothing is relayed, not even the
 first packets.
 
@@ -349,12 +330,12 @@ manually". The unit tests `TestAuditMED002MediaFlowsBeforeFingerprintVerified`,
 `TestAuditMED002MediaFlowsOnlyAfterVerify` in `internal/media` cover it
 with a pion-based browser.
 
-### T6: tab closed or call cancelled during ICE/DTLS establishment (#16)
+### T6: tab closed or call cancelled during ICE/DTLS establishment
 
 On a browser→FreeSWITCH call, FreeSBC allocates the WebRTC leg and starts
 ICE/DTLS when the INVITE arrives, but the browser learns the SBC's ICE
 credentials only from FreeSWITCH's answer. The whole ringing period is
-therefore the "establishing" window that #16 leaked in.
+therefore the "establishing" window in which a leg can leak.
 
 Make FreeSWITCH ring without answering. A test extension works:
 
@@ -406,13 +387,11 @@ ring: the stock dialplan answers it into voicemail at once.
 6. With no call up, dump the goroutines as described under **Goroutines**
    (this stops FreeSBC).
    **Expected:** `grep -c 'github.com/pion/ice' freesbc.log` is 0 and no
-   goroutine stack mentions `media.(*WebRTCLeg).establish`. Before #16, a
-   loop like this left about 6 pion ICE goroutines per cancelled leg.
+   goroutine stack mentions `media.(*WebRTCLeg).establish`.
 
 ## Recording results
 
 For each case, record pass or fail, the metric deltas, the relevant log
 lines (redact the Call-IDs if needed), and a webrtc-internals dump for T1
 and T5 (the **Create Dump** button). Attach them to the PR that changed the
-media path (for the #29/#16 change, which is already merged, comment on
-issue #29), and note the versions from the table at the top.
+media path, and note the versions listed at the top.

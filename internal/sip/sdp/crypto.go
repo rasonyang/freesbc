@@ -13,7 +13,7 @@ import (
 
 // This file is SDES (RFC 4568): SRTP master keys carried in SDP
 // "a=crypto" lines. Keys are secrets. Nothing here puts key material in an
-// error, in String() or in any fmt verb of a Crypto; only Crypto.Value
+// error, in String() or in any fmt verb of a Crypto; only appendValue
 // renders the key, and it exists for the SDP body alone.
 
 // CryptoSuite is an RFC 4568 §6.2 / RFC 7714 crypto-suite name.
@@ -56,7 +56,7 @@ func (s CryptoSuite) Lengths() (key, salt int, ok bool) {
 	return 0, 0, false
 }
 
-// Supported reports whether the suite is one of SupportedSuites.
+// Supported reports whether the package understands the suite.
 func (s CryptoSuite) Supported() bool { _, _, ok := s.Lengths(); return ok }
 
 // Crypto is one usable SDES crypto attribute: the tag, the suite and the
@@ -80,12 +80,8 @@ func (c Crypto) GoString() string { return c.String() }
 // Crypto is nested in a struct or slice that is printed.
 func (c Crypto) Format(f fmt.State, _ rune) { _, _ = fmt.Fprint(f, c.String()) }
 
-// Equal reports whether two attributes carry the same tag, suite, key and
-// salt, comparing the secrets in constant time.
-func (c Crypto) Equal(o Crypto) bool { return c.SameKey(o) && c.Tag == o.Tag }
-
-// SameKey is Equal ignoring the tag: whether two lines key the same SRTP
-// context.
+// SameKey reports whether two lines key the same SRTP context: the same
+// suite, key and salt (compared in constant time), whatever their tags.
 func (c Crypto) SameKey(o Crypto) bool {
 	if c.Suite != o.Suite {
 		return false
@@ -112,14 +108,10 @@ func (c Crypto) Validate() error {
 	return nil
 }
 
-// Value renders the attribute value ("<tag> <suite> inline:<base64>"), the
-// part after "a=crypto:". It contains the key: use it only to build the
-// SDP body, never for logging.
-func (c Crypto) Value() string { return string(c.appendValue(nil)) }
-
-// appendValue appends Value to buf. The key material is concatenated in a
-// stack buffer, so Build writes an a=crypto line with no allocation of its
-// own.
+// appendValue appends the attribute value ("<tag> <suite> inline:<base64>"),
+// the part after "a=crypto:", to buf. It contains the key: use it only to
+// build the SDP body, never for logging. The key material is concatenated in a
+// stack buffer, so it is not allocated.
 func (c Crypto) appendValue(buf []byte) []byte {
 	var stack [64]byte
 	mat := append(append(stack[:0], c.Key...), c.Salt...)
@@ -147,16 +139,12 @@ func NewCrypto(tag int, suite CryptoSuite) (Crypto, error) {
 	return Crypto{Tag: tag, Suite: suite, Key: mat[:kl:kl], Salt: mat[kl:]}, nil
 }
 
-// OfferCrypto generates one fresh line per suite (all of SupportedSuites
-// when none are given), tagged 1, 2, ... in the order given: the crypto
-// attributes of an SDES offer. The caller keeps the result, since a
-// re-offer on the same leg must repeat the keys.
-func OfferCrypto(suites ...CryptoSuite) ([]Crypto, error) {
-	if len(suites) == 0 {
-		suites = SupportedSuites
-	}
-	out := make([]Crypto, 0, len(suites))
-	for i, s := range suites {
+// OfferCrypto generates one fresh line per suite of SupportedSuites, tagged
+// 1, 2, ... in that order: the crypto attributes of an SDES offer. The caller
+// keeps the result, since a re-offer on the same leg must repeat the keys.
+func OfferCrypto() ([]Crypto, error) {
+	out := make([]Crypto, 0, len(SupportedSuites))
+	for i, s := range SupportedSuites {
 		c, err := NewCrypto(i+1, s)
 		if err != nil {
 			return nil, err
@@ -166,41 +154,16 @@ func OfferCrypto(suites ...CryptoSuite) ([]Crypto, error) {
 	return out, nil
 }
 
-// SelectCrypto picks the line to accept from an offer: the first, in offer
-// order, whose suite is in allowed (all supported suites when allowed is
-// empty). RFC 4568 §7.5 has the answerer choose exactly one offered line.
-func SelectCrypto(offered []Crypto, allowed ...CryptoSuite) (Crypto, bool) {
+// SelectCrypto picks the line to accept from an offer: the first usable one,
+// in offer order. RFC 4568 §7.5 has the answerer choose exactly one offered
+// line.
+func SelectCrypto(offered []Crypto) (Crypto, bool) {
 	for _, o := range offered {
-		if o.Validate() != nil {
-			continue
-		}
-		if len(allowed) == 0 {
+		if o.Validate() == nil {
 			return o, true
-		}
-		for _, a := range allowed {
-			if a == o.Suite {
-				return o, true
-			}
 		}
 	}
 	return Crypto{}, false
-}
-
-// AnswerCrypto selects an offered line (see SelectCrypto) and generates
-// FreeSBC's own key for it. The answer carries the selected line's tag and
-// suite, so the peer knows which one was accepted; peer is the offerer's
-// line (the key it sends with) and ours is the key FreeSBC sends with.
-// ok is false when no offered line is usable.
-func AnswerCrypto(offered []Crypto, allowed ...CryptoSuite) (peer, ours Crypto, ok bool, err error) {
-	peer, ok = SelectCrypto(offered, allowed...)
-	if !ok {
-		return Crypto{}, Crypto{}, false, nil
-	}
-	ours, err = NewCrypto(peer.Tag, peer.Suite)
-	if err != nil {
-		return Crypto{}, Crypto{}, false, err
-	}
-	return peer, ours, true, nil
 }
 
 // ParseCrypto parses the value of one "a=crypto:" attribute. Its errors

@@ -11,10 +11,8 @@ import (
 	"github.com/freesbc/freesbc/internal/yamledit"
 )
 
-// Error codes defined by the CLI contract (docs/cli.md). Every code belongs to
-// one exit class in cmd/freesbc.
+// Error codes of the CLI contract (docs/cli.md).
 const (
-	// Exit 1: failed
 	CodeReadFailed      = config.CodeReadFailed
 	CodeYAMLSyntax      = config.CodeYAMLSyntax
 	CodeUnknownKey      = config.CodeUnknownKey
@@ -27,33 +25,26 @@ const (
 	CodeCheckFailed     = "check_failed"
 	CodeFailed          = "failed"
 
-	// Exit 2: usage
 	CodeUsage = "usage"
 
-	// Exit 3: conflict
 	CodeAlreadyExists = "already_exists"
 	CodeNotFound      = "not_found"
 	CodeFileChanged   = "file_changed"
 	CodeLockTimeout   = "lock_timeout"
 
-	// Exit 4: blocked
 	CodeRisk              = "risk"
 	CodeApplyNeedsRestart = "apply_needs_restart"
 
-	// Exit 5: unreachable
 	CodeNotRunning       = "not_running"
 	CodeNoResponse       = "no_response"
 	CodePermissionDenied = "permission_denied"
 	CodeInstanceMismatch = "instance_mismatch"
 
-	// Exit 6: not_applied
 	CodeReloadFailed = "reload_failed"
 	CodeNotInSync    = "not_in_sync"
 	CodeWaitTimeout  = "wait_timeout"
 )
 
-// envFileHint is attached to env_undefined errors so callers know how to pass
-// an environment file without exporting variables into the shell.
 const envFileHint = "pass --env-file FILE to load variables from an environment file"
 
 // Error is the structured error every CLI use case in package app returns.
@@ -89,8 +80,8 @@ type Warning struct {
 	Key     string `json:"key,omitempty"`
 }
 
-// Errors groups one or more structured Error entries from one use-case call
-// while preserving the original text representation for text-mode callers.
+// Errors groups the Error entries of one use-case call. Text is what text mode
+// prints.
 type Errors struct {
 	List  []Error
 	Text  string
@@ -110,10 +101,9 @@ func (e *Errors) Error() string {
 
 func (e *Errors) Unwrap() error { return e.cause }
 
-// AsErrors extracts the structured Error list from err. It returns nil for a
-// nil error, and wraps an unstructured error under CodeFailed. A message can
-// repeat a value, and a password hash can be given to any key by mistake, so
-// hashes are masked here, where every structured error passes.
+// AsErrors extracts the structured Error list from err. A message can repeat a
+// value, and a password hash can be given to any key by mistake, so hashes are
+// masked here, where every structured error passes.
 func AsErrors(err error) []Error {
 	if err == nil {
 		return nil
@@ -136,10 +126,9 @@ func AsErrors(err error) []Error {
 	return out
 }
 
-// ConfigErrors translates an error returned by internal/config into *Errors,
-// preserving the original Error() text and unwrap chain. When envFile is
-// non-empty, env_undefined hints state that the variable is set in neither
-// that file nor the environment instead of suggesting --env-file.
+// ConfigErrors translates an error of internal/config into *Errors, keeping
+// its text and unwrap chain. envFile, when set, is named in the hint of an
+// undefined variable.
 func ConfigErrors(err error, envFile string) error {
 	if err == nil {
 		return nil
@@ -193,9 +182,8 @@ func labelLine(src []byte, key string) int {
 	return 0
 }
 
-// LoadEnvLookup returns the ${VAR} lookup function for config loading. When
-// envFile is empty, it returns os.LookupEnv. Otherwise it parses envFile and
-// layers its entries over os.LookupEnv without calling os.Setenv.
+// LoadEnvLookup returns the ${VAR} lookup function for config loading. Entries
+// of envFile win over the environment, and os.Setenv is never called.
 func LoadEnvLookup(envFile string) (func(string) (string, bool), error) {
 	if envFile == "" {
 		return os.LookupEnv, nil

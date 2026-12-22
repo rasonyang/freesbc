@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/emiago/sipgo/sip"
+
+	"github.com/freesbc/freesbc/internal/shield"
 )
 
 // auditRecordTx is a sip.ServerTransaction that records the responses sent
@@ -44,8 +46,7 @@ func auditRawRequest(t *testing.T, c *net.UDPConn, dst string, msg string) {
 	}
 }
 
-// audit: P2-EDG-022
-// A shield ban is a silent drop (invariant 61). A scanner gets itself
+// A shield ban is a silent drop. A scanner gets itself
 // banned; a malformed request from it afterwards — one sipgo would answer
 // with a stateless 400 before any handler runs — must get no response.
 func TestAuditBannedSourceGetsNoResponse(t *testing.T) {
@@ -57,10 +58,11 @@ func TestAuditBannedSourceGetsNoResponse(t *testing.T) {
 		"Max-Forwards: 70\r\nFrom: <sip:s@127.0.0.1>;tag=scan\r\nTo: <sip:x@127.0.0.1>\r\n"+
 		"Call-ID: audit-scan-1\r\nCSeq: 1 OPTIONS\r\nUser-Agent: friendly-scanner\r\nContent-Length: 0\r\n\r\n", port))
 	deadline := time.Now().Add(2 * time.Second)
-	for h.srv.shield.Stats().BannedCurrent == 0 && time.Now().Before(deadline) {
+	banned := func() bool { return h.srv.shield.Stats().BansByKind[shield.BanKindUDPSocket] > 0 }
+	for !banned() && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if h.srv.shield.Stats().BannedCurrent == 0 {
+	if !banned() {
 		t.Fatal("the scanner was never banned")
 	}
 	// No CSeq: sipgo rejects this with a stateless 400 on its own.
@@ -76,13 +78,12 @@ func TestAuditBannedSourceGetsNoResponse(t *testing.T) {
 			return // silence: the ban held
 		}
 		if bytes.HasPrefix(buf[:n], []byte("SIP/2.0")) {
-			t.Errorf("P2-EDG-022 confirmed: a banned source was answered: %q", bytes.SplitN(buf[:n], []byte("\r\n"), 2)[0])
+			t.Errorf("a banned source was answered: %q", bytes.SplitN(buf[:n], []byte("\r\n"), 2)[0])
 			return
 		}
 	}
 }
 
-// audit: P2-EDG-031
 // Media is anchored before FreeSWITCH has authenticated the caller, so one
 // source must not be able to hold media for an unbounded number of
 // unanswered INVITEs. A source sends one INVITE more than the cap to a
@@ -135,12 +136,11 @@ func TestAuditUnansweredInvitesPerSourceAreCapped(t *testing.T) {
 	inUse, _ := h.srv.pubPool.Stats()
 	t.Logf("%d INVITEs from one source: %d refused, %d public port pairs in use", n, len(refused), inUse)
 	if len(refused) != 1 || inUse > maxEarlyPerSource {
-		t.Errorf("P2-EDG-031 confirmed: %d unanswered INVITEs from one source hold %d public port pairs (%d refused); want at most %d",
+		t.Errorf("%d unanswered INVITEs from one source hold %d public port pairs (%d refused); want at most %d",
 			n, inUse, len(refused), maxEarlyPerSource)
 	}
 }
 
-// audit: P2-EDG-034
 // guard's recover must not hide a handler panic, and must not answer 500
 // on a transaction that already had its final response.
 func TestAuditGuardPanicAfterFinal(t *testing.T) {
@@ -160,9 +160,9 @@ func TestAuditGuardPanicAfterFinal(t *testing.T) {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
 	if len(tx.codes) != 1 || tx.codes[0] != 200 {
-		t.Errorf("P2-EDG-034 confirmed: responses after a panic that followed the final: %v, want only [200]", tx.codes)
+		t.Errorf("responses after a panic that followed the final: %v, want only [200]", tx.codes)
 	}
 	if got := h.srv.metrics.Snapshot().HandlerPanics - before; got != 1 {
-		t.Errorf("P2-EDG-034 confirmed: the recovered panic was counted %d times, want 1", got)
+		t.Errorf("the recovered panic was counted %d times, want 1", got)
 	}
 }

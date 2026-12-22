@@ -13,12 +13,10 @@ import (
 	"github.com/goccy/go-yaml/token"
 )
 
-// parseSource parses src with comments enabled after checking for tabs in
-// indentation and multi-document streams. goccy/go-yaml v1.19.2 counts CRLF
-// comment lines as two lines in token.Position.Line, so we normalize CRLF to
-// LF solely for the parser while keeping all edits on the original src bytes.
-// Every 1-based (Line, Column) in the LF view matches the original src
-// identically through lineIndex.
+// parseSource parses src with comments enabled. goccy/go-yaml v1.19.2 counts
+// CRLF comment lines as two lines in token.Position.Line, so CRLF is
+// normalized to LF for the parser only; edits stay on the original src bytes.
+// Every 1-based (line, column) in the LF view is the same in src.
 func parseSource(src []byte) (file *ast.File, li *lineIndex, err error) {
 	if bytes.HasPrefix(src, []byte{0xEF, 0xBB, 0xBF}) {
 		return nil, nil, refuse(ErrUnsupportedShape, nil, 1, 1, "UTF-8 BOM is not supported")
@@ -28,13 +26,12 @@ func parseSource(src []byte) (file *ast.File, li *lineIndex, err error) {
 	}
 	li = newLineIndex(src)
 	norm := src
-	if bytes.Index(src, []byte("\r\n")) >= 0 {
+	if bytes.Contains(src, []byte("\r\n")) {
 		norm = bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n"))
 	}
 	f, perr := parseBytesSafe(norm)
 	if perr != nil {
-		// Check whether a tab in indentation of a content line caused the parse
-		// failure so we return the typed ErrTabIndentation rather than an
+		// A tab in indentation gets the typed ErrTabIndentation rather than an
 		// opaque syntax error.
 		if line, col, found := li.findTabIndentation(nil); found {
 			return nil, nil, refuse(ErrTabIndentation, nil, line, col, "")
@@ -52,8 +49,6 @@ func parseSource(src []byte) (file *ast.File, li *lineIndex, err error) {
 		}
 		return nil, nil, refuse(ErrMultiDocument, nil, line, col, "")
 	}
-	// Check tab indentation on content lines outside block scalars and
-	// multi-line quoted scalars.
 	skipLines := li.collectScalarBodyLines(f)
 	if line, col, found := li.findTabIndentation(skipLines); found {
 		return nil, nil, refuse(ErrTabIndentation, nil, line, col, "")
@@ -196,7 +191,6 @@ func (li *lineIndex) byteOffset(line, col int) (int, bool) {
 	return li.starts[line-1] + off, true
 }
 
-// tokenOffset returns the start byte offset of tk in li.src.
 func (li *lineIndex) tokenOffset(tk *token.Token) (int, bool) {
 	if tk == nil || tk.Position == nil {
 		return 0, false
@@ -392,8 +386,8 @@ func (li *lineIndex) isCommentOnlyLine(line int) (hashCol int, ok bool) {
 
 // continuationEndLine returns the last 1-based line belonging to an entry whose
 // last YAML content is on lastContentLine and whose key starts at 1-based
-// keyCol. Any comment-only lines immediately following lastContentLine that
-// start at a column strictly greater than keyCol are included.
+// keyCol: comment-only lines right after it, indented deeper than keyCol, are
+// part of the entry.
 func (li *lineIndex) continuationEndLine(lastContentLine, keyCol int) int {
 	end := lastContentLine
 	for l := lastContentLine + 1; l <= len(li.starts); l++ {
@@ -406,9 +400,8 @@ func (li *lineIndex) continuationEndLine(lastContentLine, keyCol int) int {
 	return end
 }
 
-// entryExtent returns the byte range [start, end) of a block mapping entry,
-// spanning from the start of the entry's key line through the line terminator
-// of its last line (including continuation comments).
+// entryExtent returns the byte range [start, end) of the lines of a block
+// mapping entry, including its continuation comments.
 func (li *lineIndex) entryExtent(mv *ast.MappingValueNode) (start, end int, ok bool) {
 	if mv == nil || mv.Key == nil || mv.Key.GetToken() == nil || mv.Key.GetToken().Position == nil {
 		return 0, 0, false
@@ -485,10 +478,10 @@ func (li *lineIndex) nodeLastLine(node ast.Node) (int, bool) {
 	return li.scalarEndLine(tk)
 }
 
-// literalLastLine returns the last 1-based content line of a block scalar
-// (| or >). goccy/go-yaml sets Column=0 on LiteralNode.Value, so we use the
-// next token's line (or EOF) and walk backwards past blank/comment lines
-// outside the block scalar, or start from the header line if empty.
+// literalLastLine returns the last non-blank 1-based line of a block scalar
+// (| or >), or its header line when empty. goccy/go-yaml sets Column=0 on
+// LiteralNode.Value, so the end is found from the next token's line (or EOF)
+// backwards.
 func (li *lineIndex) literalLastLine(n *ast.LiteralNode) (int, bool) {
 	if n == nil || n.Start == nil || n.Start.Position == nil {
 		return 0, false
@@ -519,9 +512,6 @@ func (li *lineIndex) scalarEndLine(tk *token.Token) (int, bool) {
 	if tk == nil || tk.Position == nil {
 		return 0, false
 	}
-	// Strip leading whitespace/newlines in Origin that goccy/go-yaml includes
-	// before the token's own start column, then count newlines inside the token
-	// text itself.
 	start, ok := li.tokenOffset(tk)
 	if !ok {
 		return tk.Position.Line, true
@@ -533,7 +523,6 @@ func (li *lineIndex) scalarEndLine(tk *token.Token) (int, bool) {
 	if end <= start {
 		return tk.Position.Line, true
 	}
-	// Count newlines in src[start:end].
 	return tk.Position.Line + bytes.Count(li.src[start:end], []byte{'\n'}), true
 }
 
@@ -577,23 +566,19 @@ func (li *lineIndex) scalarEndOffset(tk *token.Token, startOff int) (int, bool) 
 		}
 	}
 
-	// For plain scalars and other single-token scalars, bound by the next token
-	// (if any) or EOF, then trim trailing whitespace and comments on the token's
-	// own span.
+	// Other scalars end at the next token (or EOF), less trailing whitespace.
 	limit := len(li.src)
 	if tk.Next != nil && tk.Next.Position != nil {
 		if nextOff, ok := li.tokenOffset(tk.Next); ok && nextOff >= startOff {
 			limit = nextOff
 		}
 	}
-	// If tk is an implicit null (e.g. `foo:\n` or `foo: # comment`), goccy/go-yaml
-	// creates a synthetic NullToken whose Origin may be empty or point at the
-	// colon/newline. Handle empty Origin cleanly.
+	// goccy/go-yaml's synthetic NullToken for an implicit null (`foo:\n` or
+	// `foo: # comment`) may have an empty Origin or point at the colon/newline.
 	if tk.Type == token.ImplicitNullType {
 		return startOff, true
 	}
 
-	// Trim trailing whitespace (spaces, tabs, CR, LF) backwards from limit.
 	end := limit
 	for end > startOff {
 		c := li.src[end-1]

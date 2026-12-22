@@ -23,6 +23,6 @@ M02 | todo | - | concurrent G.711 calls up to 80% CPU / loss limit
 M04 | todo | - | registrations held, REGISTER/s at refresh
 M05 | todo | - | WebRTC handshakes/s and concurrent SRTP calls
 M06 | todo | - | FreeSWITCH as the switch: CPS steps and concurrency
-M07 | todo | - | pprof CPU, goroutine, heap at the peak of M01 and M02; #170 RSS per CPS
+M07 | todo | - | pprof CPU, goroutine, heap at the peak of M01 and M02; RSS per CPS
 M08 | todo | - | 8 h soak at 70% of the M02 maximum
 R18 | todo | - | end of day: report posted, tarball rebuilt, pulled

@@ -12,11 +12,11 @@ import (
 
 var umaskMu sync.Mutex
 
-// listenUnix0600 binds a unix stream socket created directly with mode 0600 by
-// temporarily setting the process umask to 0177 around net.Listen. Avoiding a
-// post-bind os.Chmod(path, 0600) eliminates the symlink-following TOCTOU window
-// when the socket directory is writable by another user. FreeSBC creates no
-// other files in the running process, and umaskMu serializes concurrent calls.
+// listenUnix0600 creates the socket directly with mode 0600 through a temporary
+// process umask. A post-bind os.Chmod would follow a symlink that another user
+// with write access to the directory swapped in (TOCTOU). The umask affects
+// nothing else, because the running process creates no other files; umaskMu
+// serializes concurrent calls.
 func listenUnix0600(path string) (*net.UnixListener, error) {
 	umaskMu.Lock()
 	defer umaskMu.Unlock()

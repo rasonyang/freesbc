@@ -13,27 +13,8 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// This file is the edge plane's per-request admission policy for public
-// requests that would otherwise reach FreeSWITCH unauthenticated (issue
-// #86). It runs after parsing, per request type, and never touches
-// responses:
-//
-//   - an out-of-dialog INVITE on a public listener is admitted only from an
-//     a carrier source or from a transport address that holds a live
-//     registration binding (admitPublicInvite);
-//   - a REGISTER is always admitted, except from a source that has had
-//     enumMaxAORs distinct AoRs rejected 403/404 by the registrar within
-//     enumWindow (enumLimiter);
-//   - an out-of-dialog MESSAGE (and SUBSCRIBE) on a public listener is
-//     admitted only from a live registration (admitPublicOutOfDialog);
-//   - a public BYE or INFO that names no dialog on record is forwarded to
-//     the switch only from a live registration or a carrier source
-//     (admitDialogless); anyone else is answered 481 and counted;
-//   - a public OPTIONS (onOptions) or unhandled method (onNoRoute, e.g.
-//     PUBLISH) is answered locally only from a live registration, a carrier
-//     source, or a To tag naming a live dialog (admitPublicLocal); anyone
-//     else is dropped silently and counted as options_not_admitted or
-//     method_not_admitted.
+// This file is the admission policy for public requests that would otherwise
+// reach the switch unauthenticated.
 //
 // Drops are silent: no response is sent, so a scanner learns nothing and
 // sipgo's Timer G never retransmits a final to a spoofed source. The one
@@ -41,19 +22,12 @@ import (
 // answered 481 (as a REFER, MESSAGE or NOTIFY naming no dialog is); a
 // non-INVITE final is never retransmitted by Timer G.
 //
-// A REGISTER for an AoR whose refused-credential count passed
-// shield.register_ban_aor, from a source with no live binding of it, is
-// dropped the same way (register_aor_locked, regguard.go).
-//
-// Every drop except register_aor_locked, the dialog-less BYE/INFO and the
-// register_enumeration one included, is also a strike against its source
+// Every drop except register_aor_locked is also a strike against its source
 // for shield.admission_ban (admissionStrike); the ban scope follows the
 // transport of the request: UDP strikes ban the IP on UDP only, stream
 // transports ban every one. register_enumeration strikes because the
 // enumeration window ends and the source starts again, and register_ban
-// never sees its bare REGISTERs. register_aor_locked does not: the AoR may
-// be a real user whose phone keeps retrying, and a strike would widen the
-// lockout from that AoR to the user's whole IP.
+// never sees its bare REGISTERs.
 
 // dropReason is why a public request was dropped by admission. The set is
 // fixed, so it is a bounded metric label.
@@ -71,7 +45,6 @@ const (
 	numDropReasons
 )
 
-// dropReasonLabels are the metric labels of the drop reasons.
 var dropReasonLabels = [numDropReasons]string{
 	dropInviteNotAdmitted:    "invite_not_admitted",
 	dropRegisterEnumeration:  "register_enumeration",
@@ -99,29 +72,21 @@ const (
 	srcCarrier
 )
 
-// admitPublicInvite decides whether an out-of-dialog INVITE that arrived
-// on a public listener may be relayed to the switch, and by which path.
-// FreeSWITCH is not among the admitted sources: it speaks only on the
-// private bind, a trusted socket that never reaches this check, so a public
-// read from FreeSWITCH's own address is an ordinary public INVITE. The
-// source is, in order:
+// admitPublicInvite decides whether an out-of-dialog INVITE that arrived on
+// a public listener may be relayed to the switch, and by which path. A public
+// read from the switch's own address is an ordinary public INVITE. The source
+// is, in order:
 //
 //   - exactly the transport address (transport + IP:port) of a live
-//     registration binding: a registered phone or browser calling out over
-//     the socket it registered from (a WebSocket client's INVITE arrives on
-//     the connection that registered, which is the address its binding
-//     records). It wins over a carrier source, so a client behind a
-//     carrier's address is never sent down the unauthenticated carrier
-//     path: srcClient, delivered to the switch's client port;
-//   - inside a carrier source (carrierDirectory): srcCarrier, with the
-//     carrier's name, delivered to the switch's carrier port. A carrier's
-//     own address counts only on that carrier's transport (a tls carrier's
-//     IP over UDP is nobody); edge.carrier_sources match on any;
+//     registration binding: srcClient, delivered to the switch's client port.
+//     It wins over a carrier source, so a client behind a carrier's address
+//     is never sent down the unauthenticated carrier path;
+//   - a carrier source (carrierFor): srcCarrier, with the carrier's name,
+//     delivered to the switch's carrier port;
 //   - anything else: srcDrop.
 //
 // The check keys on the transport source only, never on From or any
-// identity header, so it cannot be talked past by a spoofed header. snap is
-// the carrier snapshot the request took.
+// identity header, so it cannot be talked past by a spoofed header.
 func (s *Server) admitPublicInvite(snap *carrierSnapshot, req *sip.Request, src netip.AddrPort) (inviteSource, string) {
 	if s.loc.HasSource(sip.NetworkToLower(req.Transport()), src) {
 		return srcClient, ""
@@ -132,12 +97,10 @@ func (s *Server) admitPublicInvite(snap *carrierSnapshot, req *sip.Request, src 
 	return srcDrop, ""
 }
 
-// outOfDialogVerdict is what admitPublicOutOfDialog decides.
 type outOfDialogVerdict int
 
 const (
-	// oodAdmitted: the source holds a live registration; the Binding
-	// returned names it.
+	// oodAdmitted: the source holds a live registration.
 	oodAdmitted outOfDialogVerdict = iota
 	// oodCarrier: a carrier source. The request is not supported from
 	// carriers; the handler answers 405.
@@ -147,14 +110,11 @@ const (
 	oodDropped
 )
 
-// admitPublicOutOfDialog is the admission check of an out-of-dialog
-// request other than INVITE that arrived on a public listener and that
-// only a registered client may send: MESSAGE, and SUBSCRIBE. Like
-// admitPublicInvite it keys on the transport source alone and a live
-// registration wins over a carrier source. A registered source is
-// admitted with its Binding (the one whose user equals the From user,
-// else the first live one at that source), a carrier source is answered
-// 405, and anything else is dropped silently and counted under reason.
+// admitPublicOutOfDialog is the admission check of an out-of-dialog MESSAGE
+// or SUBSCRIBE that arrived on a public listener: only a registered client may
+// send one. Like admitPublicInvite it keys on the transport source alone and
+// a live registration wins over a carrier source. The Binding returned is the
+// one whose user equals the From user, else the first live one at that source.
 func (s *Server) admitPublicOutOfDialog(req *sip.Request, src netip.AddrPort, reason dropReason) (Binding, outOfDialogVerdict) {
 	user := ""
 	if f := req.From(); f != nil {
@@ -175,16 +135,11 @@ func (s *Server) admitPublicOutOfDialog(req *sip.Request, src netip.AddrPort, re
 // a switch, which is right for a registered client or a carrier whose
 // dialog record is gone (restart, early expiry), but would otherwise let
 // any public sender make the edge deliver a request to the switch and
-// relay its answer. The source must be a live registration (transport +
-// IP:port) or a carrier source, as for an INVITE (admitPublicInvite).
-// Anyone else is counted under dropDialogless and the handler answers 481,
-// the same answer a REFER, MESSAGE or NOTIFY naming no dialog gets.
+// relay its answer. On false the caller answers 481.
 func (s *Server) admitDialogless(req *sip.Request, src netip.AddrPort) bool {
 	if kind, _ := s.admitPublicInvite(s.carriers.snapshot(), req, src); kind != srcDrop {
 		return true
 	}
-	// dropSilently counts, logs and strikes the source (admission_ban,
-	// as for any drop but register_aor_locked); the caller sends the 481.
 	s.dropSilently(dropDialogless, req, src)
 	return false
 }
@@ -192,9 +147,8 @@ func (s *Server) admitDialogless(req *sip.Request, src netip.AddrPort) bool {
 // admitPublicLocal reports whether a public request the edge answers locally
 // (OPTIONS in onOptions, or an unhandled method in onNoRoute) may be
 // answered. A request naming a live confirmed dialog (Call-ID plus both
-// tags) always may; any other needs a live registration or carrier source
-// (admitPublicInvite). A refusal is counted under reason and struck by
-// dropSilently, and the handler sends nothing.
+// tags) always may; any other needs a live registration or carrier source.
+// On false the handler sends nothing.
 func (s *Server) admitPublicLocal(req *sip.Request, src netip.AddrPort, reason dropReason) bool {
 	if fsip.ToTag(req) != "" {
 		if _, _, found := s.dialogs.lookup(fsip.CallID(req), fsip.FromTag(req), fsip.ToTag(req)); found {
@@ -208,20 +162,18 @@ func (s *Server) admitPublicLocal(req *sip.Request, src netip.AddrPort, reason d
 	return false
 }
 
-// dropSilently records an admission drop: it counts it by reason and logs
-// it, at WARN the first time a source IP is dropped for that reason and at
-// Debug afterwards, so a scanner cannot flood the log. Nothing is sent to
-// the requester; the handler returns without responding, and sipgo's
-// Server.handleRequest then terminates the server transaction unanswered (see
-// onInvite).
+// dropSilently counts, logs and strikes an admission drop. It logs at WARN
+// the first time a source IP is dropped for that reason and at Debug
+// afterwards, so a scanner cannot flood the log. The handler returns without
+// responding, and sipgo's Server.handleRequest then terminates the server
+// transaction unanswered (see onInvite).
 func (s *Server) dropSilently(reason dropReason, req *sip.Request, src netip.AddrPort, attrs ...any) {
 	s.metrics.AdmissionDropped(reason)
 	tr := sip.NetworkToLower(req.Transport())
 	client := s.clientIP(tr, src)
 	s.dropSummary.addAdmission(client)
-	// register_aor_locked is the one exempt drop: the lock is the accepted
-	// trade-off against a distributed brute force, and striking the source
-	// of a locked real AoR would ban the user's whole IP.
+	// A locked AoR may be a real user whose phone keeps retrying; a strike
+	// would widen the lockout from that AoR to the user's whole IP.
 	if reason != dropRegisterAORLocked {
 		s.admissionStrike(src, tr)
 	}
@@ -243,13 +195,9 @@ func (s *Server) dropSilently(reason dropReason, req *sip.Request, src netip.Add
 }
 
 // admissionStrike counts one admission drop against src in the shield
-// (shield.admission_ban, issue #180): a source that keeps sending requests
-// admission drops, below every rate limit, is eventually banned by IP for
-// shield.ban. It never counts a carrier source or an IP that holds a
-// registration binding on any port (a phone that re-registers from a new
-// port must recover), and the shield counts only after a sustained number
-// of drops in a window, never one datagram. The drop itself is already
-// silent, so the ban only stops the parsing cost.
+// (shield.admission_ban). It never counts a carrier source or an IP that
+// holds a registration binding on any port (a phone that re-registers from a
+// new port must recover).
 func (s *Server) admissionStrike(src netip.AddrPort, transport string) {
 	sh := s.currentShield()
 	if sh == nil {
@@ -267,14 +215,10 @@ func (s *Server) admissionStrike(src netip.AddrPort, transport string) {
 // malformedStrike counts one malformed public read (a UDP datagram or a
 // WS/WSS frame fsip.Malformed flagged) against its source in the shield. It
 // shares shield.admission_ban with admissionStrike, so a source alternating
-// both kinds hits one budget, and it has the same exemptions (a carrier
-// source, an IP holding a registration) and the same ban scope (UDP: that IP
-// on UDP only; WS/WSS: every transport). A tcp or tls read never reaches it:
-// a chunk of a byte stream is not a message. Each read it strikes is also
-// counted, by kind, in the once-a-minute drop summary (dropSummary). The
-// read is already past the ban check and the rate token, so the cost is one
-// shield call. A parsed public message over a structural cap, on any
-// transport, takes the same strike (structDropped, structcap.go).
+// both kinds hits one budget, and it has the same exemptions and ban scope. A
+// tcp or tls read never reaches it: a chunk of a byte stream is not a
+// message. A parsed public message over a structural cap, on any transport,
+// takes the same strike (structDropped, structcap.go).
 func (s *Server) malformedStrike(info sip.TransportReadProps) {
 	sh := s.currentShield()
 	if sh == nil {
@@ -292,11 +236,8 @@ func (s *Server) malformedStrike(info sip.TransportReadProps) {
 	sh.StrikeOn(ip, shield.StrikeMalformed, info.Transport)
 }
 
-// admissionSummaryEvery is the period of the admission-drop summary WARN,
-// which covers admission drops, the malformed public reads that strike
-// (malformedStrike) and the failed connection setups that strike
-// (connectionStrike, connstrike.go), kept apart by kind. An interval with
-// none of them logs nothing.
+// admissionSummaryEvery is the period of the drop summary WARN. An interval
+// with no drop logs nothing.
 const admissionSummaryEvery = time.Minute
 
 // maxSummarySources bounds the per-source counts kept for one summary
@@ -304,7 +245,6 @@ const admissionSummaryEvery = time.Minute
 // count is lost, so memory is bounded however many sources are dropped.
 const maxSummarySources = 1024
 
-// summaryCount is one source's tally for an interval, by kind.
 type summaryCount struct{ admission, malformed, connection int }
 
 func (c *summaryCount) addTo(n summaryCount) {
@@ -315,9 +255,9 @@ func (c *summaryCount) addTo(n summaryCount) {
 
 func (c summaryCount) sum() int { return c.admission + c.malformed + c.connection }
 
-// dropSummary counts the admission drops, struck malformed reads and struck
-// connections of one interval: a total per kind and a bounded per-source
-// tally, from which the WARN names the top source by its combined count.
+// dropSummary counts the admission drops, struck malformed reads
+// (malformedStrike) and struck connections (connectionStrike) of one
+// interval: a total per kind and a bounded per-source tally.
 type dropSummary struct {
 	mu       sync.Mutex
 	total    summaryCount
@@ -431,12 +371,10 @@ const (
 	enumMaxSources = 4096
 )
 
-// enumLimiter tracks, per source key (IPv4 address; IPv6 /64), the distinct
-// AoRs rejected within a fixed window that opens at the first rejection.
-// The table is an LRU capped at enumMaxSources: a new source past the cap
-// evicts the least recently rejected one, so a flood of sources can never
-// stop tracking (it only forgets the oldest). Memory is bounded by
-// enumMaxSources × enumMaxAORs AoR strings.
+// enumLimiter tracks, per source key, the distinct AoRs rejected within a
+// fixed window that opens at the first rejection. The table is an LRU capped
+// at enumMaxSources: a new source past the cap evicts the least recently
+// rejected one, so a flood of sources can never stop tracking.
 type enumLimiter struct {
 	mu      sync.Mutex
 	entries map[netip.Addr]*list.Element // of *enumEntry
@@ -471,7 +409,6 @@ func enumKey(ip netip.Addr) netip.Addr {
 	return ip
 }
 
-// blocked reports whether REGISTERs from ip are currently dropped.
 func (l *enumLimiter) blocked(ip netip.Addr) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -484,8 +421,8 @@ func (l *enumLimiter) blocked(ip netip.Addr) bool {
 }
 
 // rejected records that the registrar rejected aor (403/404) for a
-// REGISTER from ip. It reports whether this rejection took the source to
-// the limit.
+// REGISTER from ip. reached is true only for the rejection that took the
+// source to the limit.
 func (l *enumLimiter) rejected(ip netip.Addr, aor string) (reached bool) {
 	key := enumKey(ip)
 	now := l.now()
@@ -519,7 +456,4 @@ func (l *enumLimiter) rejected(ip netip.Addr, aor string) (reached bool) {
 	return len(e.aors) == enumMaxAORs
 }
 
-// countsAsEnumeration reports whether a registrar's final response to a
-// REGISTER counts toward the enumeration limit: only 403 and 404, the
-// answers a registrar gives an unknown or forbidden account.
 func countsAsEnumeration(code int) bool { return code == 403 || code == 404 }

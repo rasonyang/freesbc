@@ -24,7 +24,6 @@ edge:
   listen: { udp: 10050 }
 `
 
-// audit: P2-APP-005
 // In an edge-only process the admin view reports the edge plane: its media
 // pools and the listeners it bound, which a reload does not move.
 func TestAdminDepsReportRunningPlanes(t *testing.T) {

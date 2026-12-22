@@ -108,7 +108,6 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-// audit: P2-CFG-007
 // Watch publishes a reload that edits a restart-only setting (its hot
 // settings apply) but warns, naming the setting, instead of accepting it
 // silently.
@@ -117,7 +116,7 @@ func TestWatchWarnsOnRestartOnlyChange(t *testing.T) {
 	if err := os.WriteFile(path, []byte(minimalYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	initial, err := Load(path)
+	initial, _, err := LoadSnapshot(path)
 	if err != nil {
 		t.Fatal(err)
 	}

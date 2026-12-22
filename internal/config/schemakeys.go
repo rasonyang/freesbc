@@ -24,7 +24,7 @@ const (
 	KeyMap // a mapping whose keys the operator chooses (edge.carriers)
 )
 
-// Scalar reports whether the key takes a single value.
+// Scalar is true for a key that takes a single value.
 func (k KeyKind) Scalar() bool { return k == KeyString || k == KeyInt || k == KeyBool }
 
 // SchemaKey is one dotted key of freesbc.yaml. The set is read from the yaml
@@ -89,7 +89,7 @@ func schemaFields(t reflect.Type, path []string, field []int) []SchemaKey {
 	return out
 }
 
-// FindSchemaKey returns the schema key written as a dotted path.
+// FindSchemaKey finds a key by its dotted path.
 func FindSchemaKey(dotted string) (SchemaKey, bool) {
 	var found SchemaKey
 	keys := schema

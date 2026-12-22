@@ -15,18 +15,16 @@ import (
 // Client calls in both directions (client to switch, switch to client) are
 // admitted.
 //
-// It is runtime state only. It is not in config, is not persisted, and a
-// restart starts not draining. Everything that belongs to a call or
-// registration already in place is unchanged: re-INVITE and every other
-// in-dialog request, REGISTER, client OPTIONS, SUBSCRIBE/NOTIFY/MESSAGE/REFER
-// and RTP.
+// It is runtime state only: not in config, not persisted, and a restart
+// starts not draining. Everything that belongs to a call or registration
+// already in place is unchanged: re-INVITE and every other in-dialog request,
+// REGISTER, client OPTIONS, SUBSCRIBE/NOTIFY/MESSAGE/REFER and RTP.
 type drainState struct {
 	flag  atomic.Bool // read lock-free on every new INVITE
 	mu    sync.Mutex  // serialises set and get; guards since
 	since time.Time
 }
 
-// on reports whether the edge is draining.
 func (d *drainState) on() bool { return d.flag.Load() }
 
 // set enters or leaves drain and reports whether the state changed. Entering

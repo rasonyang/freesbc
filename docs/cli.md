@@ -1,7 +1,6 @@
 # FreeSBC CLI Reference
 
-FreeSBC ships as one static binary (`cmd/freesbc`). This document defines the
-CLI output contract, exit codes, error codes, common flags and each subcommand.
+This page is the CLI contract.
 
 ## Conventions
 
@@ -10,8 +9,7 @@ CLI output contract, exit codes, error codes, common flags and each subcommand.
 Every subcommand except `run`, `skill` and `hash-password` accepts `--json`.
 Passing `--json` as a flag anywhere in `argv` (before `--`, and not as the
 value of another flag such as `-c --json`) selects JSON mode for the entire
-invocation, including flag errors and misplaced flags (`hasJSONFlag`,
-`cmd/freesbc/cli_dispatch.go`).
+invocation, including flag errors and misplaced flags.
 
 With `--json`, `stdout` carries **exactly one line of compact JSON** for every
 outcome (`cliWriter`, `cmd/freesbc/cli_output.go`). `stderr` is not part of the
@@ -68,19 +66,19 @@ Rules:
 | 0 | `ok` | Done, or nothing to do (`changed:false`) | Continue |
 | 1 | `failed` | Config invalid, check failed, or I/O failed; nothing was written | Read `errors` and fix the input |
 | 2 | `usage` | Bad flag, verb, argument or key | Fix the command line |
-| 3 | `conflict` | Entry exists or is missing, or the file changed underneath | Use `set` or `--if-exists`, or retry |
-| 4 | `blocked` | A guardrail refused; nothing was written | `risk`: confirm with `--confirm-risk`; `apply_needs_restart`: run without `--apply` |
+| 3 | `conflict` | A key is missing, or the file changed or is locked | Use `--if-exists`, or retry |
+| 4 | `blocked` | A guardrail refused; nothing was written | Confirm with `--confirm-risk` |
 | 5 | `unreachable` | No process answers on the control socket, or it runs another file | Start FreeSBC or fix `-c` |
 | 6 | `not_applied` | The process has not loaded the file on disk, or a wait timed out | Inspect reload state and errors |
 
-Codes `3` and `4` are used by commands that edit the config file. `5` and `6`
-are reserved for runtime commands.
+Only commands that edit the config file exit `3` or `4`; only `status`, `reload`
+and `drain` exit `5` or `6`.
 
 ### Error codes
 
 Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 `cmd/freesbc/cli_output.go`). Any code not listed here maps to exit `1`
-(`failed`).
+(`failed`). No command emits `already_exists` or `apply_needs_restart` yet.
 
 | Exit | Codes |
 |---|---|
@@ -117,7 +115,7 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 | `--confirm-risk CODE[,CODE]` | `config set`, `config unset` | Let the named risks through as warnings |
 
 Flags come after the command (and its verb, when any), and may appear before or
-after positional arguments (`splitFlagsAndPos`, `cmd/freesbc/cli_dispatch.go`).
+after positional arguments.
 `--` stops flag parsing.
 
 ### Environment file (`--env-file`)
@@ -137,9 +135,7 @@ after positional arguments (`splitFlagsAndPos`, `cmd/freesbc/cli_dispatch.go`).
   continuations, backslash escapes inside quotes, and multi-line quoted values.
 - Any unreadable line returns an `env_malformed` error without echoing any
   value; an unreadable file returns `read_failed`.
-- Values are layered over the process environment through a lookup function
-  passed to `config.ParseWithEnv` (`internal/config/loader.go`) and never go
-  through `os.Setenv`.
+- A value in the file wins over the same variable in the process environment.
 
 ### Editing the config file
 
@@ -191,8 +187,7 @@ reasons that the command does not see, for example:
 - A TLS file of a carrier, such as its `ca_file`, cannot be loaded.
   `check --deploy` finds this.
 
-The process log (`config reloaded` or `config reload failed`) and `reload` in
-`/api/status` say whether the process took the file.
+[`freesbc reload`](#freesbc-reload) says whether the process took the file.
 
 Writing needs write access to the directory of the config file. In the
 packaged layout (`/etc/freesbc`, config `root:freesbc` 0640) that is root.
@@ -207,9 +202,6 @@ JSON `result` of an edit (`EditResult`, `internal/app/configedit.go`):
 | `reload` | `class`: `none`, `hot`, `restart` or `unknown`; `keys`: the restart-only keys of class `restart`, else `[]` ([Reload classes](config.md#reload-classes)) |
 | `diff` | With `--dry-run` or when a risk blocked the edit: for each changed range, `@@ line N` (the first changed line in the file on disk), then its `-` and `+` lines |
 
-The command adds what it edited, as described below.
-
----
 
 ## Commands
 
@@ -219,10 +211,8 @@ The command adds what it edited, as described below.
 freesbc run [-c freesbc.yaml] [--control-socket PATH|off]
 ```
 
-Start the SBC using the config file at `-c` (`runCmd`,
-`cmd/freesbc/cli_run.go`). Logs go to `stderr` as `slog` text lines. Takes no
-positional arguments and no `--json` flag (passing either is a text usage
-error, exit `2`).
+Start the SBC with the config file at `-c`. Logs go to `stderr` as `slog` text
+lines. A positional argument or `--json` is a usage error (text, exit `2`).
 
 In every run (with or without an `admin:` section), FreeSBC listens on a local
 Unix control socket authorized by OS peer credentials (uid 0 or the process's
@@ -244,8 +234,7 @@ running without a control socket.
 freesbc check [-c freesbc.yaml] [--deploy [--local-addresses]] [--env-file FILE] [--json]
 ```
 
-Parse and validate the config file without starting FreeSBC (`checkCmd`,
-`cmd/freesbc/cli_check.go`; `app.CheckConfig`, `internal/app/deploy.go`).
+Parse and validate the config file without starting FreeSBC.
 
 - Plain `check` parses YAML strictly, expands `${VAR}`, applies defaults and
   runs all schema and cross-reference validations. It opens no TLS file and
@@ -281,10 +270,8 @@ freesbc init [-c freesbc.yaml] [--non-interactive] [--dry-run] [--json] \
   [--udp-port N] [--rtp FIRST-LAST] [--no-public-lookup]
 ```
 
-Write a minimal validated config file (`initCmd`, `cmd/freesbc/cli_init.go`;
-`app.InitConfig`, `internal/app/init.go`). Environment defaults:
-`FREESBC_SWITCH`, `FREESBC_PRIVATE_IP`, `FREESBC_PUBLIC_IP`,
-`FREESBC_PUBLIC_BIND`, `FREESBC_UDP_PORT`, `FREESBC_RTP`.
+Write a minimal validated config file. The prompts, the environment variables
+and the detected defaults are in [install.md](install.md#freesbc-init).
 
 - Refuses to overwrite an existing file (exit `1`, code `file_exists`), except
   under `--dry-run`.
@@ -304,13 +291,11 @@ outside NAT mode), and `yaml` (present under `--dry-run`).
 freesbc config get KEY [-c freesbc.yaml] [--env-file FILE] [--json]
 ```
 
-Print one key of the config file (`configGetCmd`, `cmd/freesbc/cli_config.go`;
-`app.ConfigGet`, `internal/app/configkeys.go`). It takes no lock and works on a
+Print one key of the config file. It takes no lock and works on a
 file that does not validate.
 
 `KEY` is a dotted path of the schema ([config.md](config.md)), such as
-`edge.listen.udp`, or a section such as `shield`. The set of keys is read from
-the config types (`Schema`, `internal/config/schemakeys.go`). One carrier is not
+`edge.listen.udp`, or a section such as `shield`. One carrier is not
 a key: read `edge.carriers`. Any other name is a usage error.
 
 JSON `result`:
@@ -342,8 +327,7 @@ freesbc config set KEY=VALUE... [-c freesbc.yaml] [--dry-run] \
 ```
 
 Write one or more scalar keys in one edit, so keys that need each other, such
-as `tls.cert` and `tls.key`, can be set together (`configSetCmd`,
-`cmd/freesbc/cli_config.go`; `app.ConfigSet`, `internal/app/configkeys.go`). See
+as `tls.cert` and `tls.key`, can be set together. See
 [Editing the config file](#editing-the-config-file). `result` adds `set`, an
 object of each key and its value.
 
@@ -354,11 +338,9 @@ object of each key and its value.
 - `admin.password_hash` is accepted only as `admin.password_hash=-` or as one
   `${VAR}` reference, never as a hash on the command line:
   `printf '%s' "$PW" | freesbc hash-password | freesbc config set admin.password_hash=-`.
-- `edge.switch`, `edge.carriers` and everything under it, and
-  `edge.carrier_sources` are usage errors here and in `config unset`. They
-  belong to the `switch`, `carrier` and `carrier source` commands, which are not
-  in this build yet: until then, edit the file by hand and run `freesbc check`.
-  `admin.allowed_hosts` is a usage error too and is edited by hand.
+- `edge`, `edge.switch`, `edge.carriers` and everything under it,
+  `edge.carrier_sources` and `admin.allowed_hosts` are usage errors here and in
+  `config unset`: edit them by hand and run `freesbc check`.
 
 ### `freesbc config unset`
 
@@ -367,8 +349,7 @@ freesbc config unset KEY... [--if-exists] [-c freesbc.yaml] [--dry-run] \
   [--confirm-risk CODE[,CODE]] [--env-file FILE] [--json]
 ```
 
-Remove keys or whole sections in one edit (`configUnsetCmd`,
-`cmd/freesbc/cli_config.go`; `app.ConfigUnset`, `internal/app/configkeys.go`). A
+Remove keys or whole sections in one edit. A
 key the file does not have is `not_found` (exit `3`) and nothing is written;
 `--if-exists` accepts it. `result` adds `unset`, the list of keys removed.
 
@@ -376,8 +357,7 @@ key the file does not have is `not_found` (exit `3`) and nothing is written;
 
 `status`, `reload` and `drain` ask the process over its
 [control socket](#freesbc-run), so they need no `admin:` section and no
-password, and run as root or as the user `freesbc` runs as (`runtimeFlags`,
-`cmd/freesbc/cli_runtime.go`; use cases in `internal/app/runtimectl.go`). They
+password, and run as root or as the user `freesbc` runs as. They
 do not parse the config: `-c` names the instance, and `status` and `reload`
 hash its bytes to compare them with what the process loaded.
 
@@ -404,8 +384,8 @@ hash its bytes to compare them with what the process loaded.
 freesbc status [-c freesbc.yaml] [--wait DURATION] [--socket PATH] [--timeout DURATION] [--json]
 ```
 
-Report the running process (`app.Status`, `internal/app/runtimectl.go`). JSON
-`result` (`StatusResult`):
+Report the running process. JSON `result` (`StatusResult`,
+`internal/app/runtimectl.go`):
 
 | Member | Meaning |
 |---|---|
@@ -430,8 +410,7 @@ When the time runs out it is the exit 5 error if nothing answered, and
 freesbc reload [-c freesbc.yaml] [--wait DURATION] [--socket PATH] [--timeout DURATION] [--json]
 ```
 
-Say whether the running process has loaded the file that is on disk now
-(`app.Reload`, `internal/app/runtimectl.go`). It triggers nothing: the watcher
+Say whether the running process has loaded the file that is on disk now. It triggers nothing: the watcher
 loads the file when it changes, about 200 ms after the write.
 
 | Outcome | Exit |
@@ -452,8 +431,7 @@ freesbc drain on [--wait DURATION]
 ```
 
 Read or change [drain mode](edge.md#admission-and-abuse-controls), in which the
-edge refuses new carrier calls (`app.Drain`, `app.DrainOn`, `app.DrainOff`,
-`internal/app/runtimectl.go`). `drain` alone is `drain status`. The JSON
+edge refuses new carrier calls. `drain` alone is `drain status`. The JSON
 `result` is `draining`, `since` (left out when not draining) and `active_calls`.
 
 `drain on --wait` then polls until `active_calls` is 0. When the time runs out
@@ -468,8 +446,7 @@ draining. Nothing stops or restarts the process.
 freesbc version [--json]
 ```
 
-Print the build version, Go toolchain and target platform (`versionCmd`,
-`cmd/freesbc/cli_info.go`). Takes no `-c` and no positional arguments (exit
+Print the build version, Go toolchain and target platform. Takes no `-c` and no positional arguments (exit
 `2`).
 
 - Text: `freesbc <version> <go> <os>/<arch>` (single line; release and install
@@ -482,8 +459,8 @@ Print the build version, Go toolchain and target platform (`versionCmd`,
 freesbc hash-password
 ```
 
-Print a bcrypt hash (cost `config.MinBcryptCost`) suitable for
-`admin.password_hash` (`hashPasswordCLI`, `cmd/freesbc/hashpassword.go`). On a
+Print a bcrypt hash (cost `config.MinBcryptCost`) for
+`admin.password_hash`. On a
 terminal it prompts twice on `stderr` without echo; otherwise it reads one line
 from `stdin`. Takes no `-c`, no `--json` and no password argument (exit `2`).
 
@@ -493,6 +470,5 @@ from `stdin`. Takes no `-c`, no `--json` and no password argument (exit `2`).
 freesbc skill
 ```
 
-Write the embedded `SKILL.md` to `stdout` byte for byte (`skillCmd`,
-`cmd/freesbc/main.go`). Takes no `-c`, no `--json` and no positional arguments
+Write the embedded `SKILL.md` to `stdout` byte for byte. Takes no `-c`, no `--json` and no positional arguments
 (exit `2`).

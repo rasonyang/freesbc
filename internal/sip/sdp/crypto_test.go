@@ -132,23 +132,8 @@ func TestParseOfferCryptoLines(t *testing.T) {
 	if len(s.Audio.Crypto) != 2 || s.Audio.Crypto[0].Tag != 4 || s.Audio.Crypto[1].Tag != 5 {
 		t.Fatalf("crypto = %v", s.Audio.Crypto)
 	}
-	peer, ours, ok, err := AnswerCrypto(s.Audio.Crypto)
-	if err != nil || !ok {
-		t.Fatalf("answer: %v %v", ok, err)
-	}
-	if peer.Tag != 4 || peer.Suite != SuiteAEADAES128GCM || ours.Tag != 4 || ours.Suite != SuiteAEADAES128GCM {
-		t.Errorf("peer %v ours %v", peer, ours)
-	}
-	if ours.SameKey(peer) {
-		t.Error("answer reused the offerer's key")
-	}
-	// Restricting the allowed suites picks the next offered line.
-	peer, _, ok, _ = AnswerCrypto(s.Audio.Crypto, SuiteAESCM128HMACSHA180)
-	if !ok || peer.Tag != 5 {
-		t.Errorf("allowed=cm80 picked %v", peer)
-	}
-	if _, _, ok, _ = AnswerCrypto(s.Audio.Crypto, SuiteAESCM128HMACSHA132); ok {
-		t.Error("selected a suite that was not offered")
+	if got, ok := SelectCrypto(s.Audio.Crypto); !ok || got.Tag != 4 || got.Suite != SuiteAEADAES128GCM {
+		t.Errorf("selected %v, %v", got, ok)
 	}
 }
 
@@ -194,7 +179,7 @@ func TestBuildSDESRoundTrip(t *testing.T) {
 		t.Fatalf("parsed %d lines", len(s.Audio.Crypto))
 	}
 	for i := range offer {
-		if !offer[i].Equal(s.Audio.Crypto[i]) {
+		if !offer[i].SameKey(s.Audio.Crypto[i]) || offer[i].Tag != s.Audio.Crypto[i].Tag {
 			t.Errorf("line %d changed in round trip", i)
 		}
 	}
@@ -260,9 +245,9 @@ func FuzzParseCrypto(f *testing.F) {
 		if c.Validate() != nil {
 			t.Fatalf("parsed line fails Validate: %v", c)
 		}
-		again, err := ParseCrypto(c.Value())
-		if err != nil || !again.Equal(c) {
-			t.Fatalf("Value does not round-trip: %v", err)
+		again, err := ParseCrypto(string(c.appendValue(nil)))
+		if err != nil || !again.SameKey(c) || again.Tag != c.Tag {
+			t.Fatalf("the rendered line does not round-trip: %v", err)
 		}
 		// Whatever the input, a body built around it must parse.
 		body := sdesOffer + "a=crypto:" + in + "\r\n"

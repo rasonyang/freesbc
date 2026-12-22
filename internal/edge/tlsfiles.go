@@ -8,11 +8,9 @@ import (
 )
 
 // LoadTLSPair loads a PEM certificate and key and returns the pair with its
-// leaf parsed. It is the one loader behind the top-level tls holder (edge tls
-// and wss listeners, remote admin HTTPS), a tls carrier's client certificate
-// and `freesbc check --deploy`, so the check opens exactly what run opens.
-// Errors name the failing file when the file is the cause; a mismatched pair
-// names neither.
+// leaf parsed. It is also what `freesbc check --deploy` uses, so the check
+// opens exactly what run opens. Errors name the failing file when the file is
+// the cause; a mismatched pair names neither.
 func LoadTLSPair(certFile, keyFile string) (tls.Certificate, error) {
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {

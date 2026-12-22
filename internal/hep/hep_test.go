@@ -49,7 +49,7 @@ func TestAppendPacketGoldenIPv6(t *testing.T) {
 		Dst:     netip.MustParseAddrPort("[2001:db8::2]:2000"),
 		Proto:   6,
 		Time:    time.Unix(1, 2000),
-		Type:    PayloadLog,
+		Type:    PayloadType(100),
 		Payload: []byte{0xff},
 	}
 	got, err := AppendPacket(nil, p, 7, "")

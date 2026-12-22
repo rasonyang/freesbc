@@ -22,8 +22,7 @@ func splitLines(src []byte) []string {
 }
 
 // diffLines returns the changed ranges from a to b (Myers, "An O(ND)
-// Difference Algorithm"). An edit changes a few lines, so it stays cheap for
-// a file of any length.
+// Difference Algorithm"), which is cheap for the few lines an edit changes.
 func diffLines(a, b []string) []hunk {
 	n, m := len(a), len(b)
 	// furthest[k+off] is the furthest old line reached on diagonal k = x-y;

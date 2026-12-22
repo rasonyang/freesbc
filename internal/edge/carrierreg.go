@@ -16,21 +16,17 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// This file is the switch's registration at a carrier (issue #96, "Carrier
-// path"): the switch REGISTERs a gateway through FreeSBC, and FreeSBC
-// proxies it with the Contact rewritten to a public address that carries an
-// opaque token. The carrier then sends inbound calls to that Contact, and
-// the token tells FreeSBC which switch node registered it and what the
-// switch's own Contact was, so the call is delivered to that node with its
-// own Contact as the Request-URI (what FreeSWITCH gw+<name> and Asterisk
-// line= identify an inbound call by).
+// This file is the switch's registration at a carrier: the switch REGISTERs a
+// gateway through FreeSBC, and FreeSBC proxies it with the Contact rewritten
+// to a public address that carries an opaque token. The carrier then sends
+// inbound calls to that Contact, and the token tells FreeSBC which switch
+// node registered it and what the switch's own Contact was, so the call is
+// delivered to that node with its own Contact as the Request-URI (what
+// FreeSWITCH gw+<name> and Asterisk line= identify an inbound call by).
 //
 // The table is separate from the client Location on purpose: a client token
 // is random and names a public client, a carrier token is derived and names
 // a switch registration. Neither lookup ever resolves the other's token.
-//
-// FreeSBC holds no credential here either: the 401/407 challenge and the
-// retried REGISTER pass through untouched.
 
 // carrierBinding is one live carrier registration.
 type carrierBinding struct {
@@ -41,7 +37,6 @@ type carrierBinding struct {
 	expires time.Time
 }
 
-// carrierRegTable is the set of live carrier registrations by token.
 type carrierRegTable struct {
 	mu      sync.Mutex
 	byToken map[string]carrierBinding
@@ -51,14 +46,12 @@ func newCarrierRegTable() *carrierRegTable {
 	return &carrierRegTable{byToken: map[string]carrierBinding{}}
 }
 
-// put installs or refreshes a binding.
 func (t *carrierRegTable) put(b carrierBinding) {
 	t.mu.Lock()
 	t.byToken[b.token] = b
 	t.mu.Unlock()
 }
 
-// remove deletes the binding with this token.
 func (t *carrierRegTable) remove(token string) {
 	t.mu.Lock()
 	delete(t.byToken, token)
@@ -89,7 +82,6 @@ func (t *carrierRegTable) lookup(token string) (carrierBinding, bool) {
 	return b, true
 }
 
-// prune drops expired bindings and reports how many.
 func (t *carrierRegTable) prune() int {
 	now := time.Now()
 	n := 0
@@ -123,7 +115,6 @@ func (t *carrierRegTable) counts(names []string) map[string]int {
 	return out
 }
 
-// publishCarrierRegistrations refreshes the per-carrier gauge.
 func (s *Server) publishCarrierRegistrations() {
 	carriers := s.carriers.snapshot().carriers
 	names := make([]string, 0, len(carriers))
@@ -199,7 +190,6 @@ func (s *Server) carrierContactURI(pub side, user, token string) sip.Uri {
 	return sip.Uri{User: user, Host: pub.host(), Port: pub.advPort, UriParams: params}
 }
 
-// registerToCarrier proxies a REGISTER the switch sent for a carrier.
 func (s *Server) registerToCarrier(req *sip.Request, tx sip.ServerTransaction, in inbound, snap *carrierSnapshot, carrier string) {
 	dest, ok := snap.carrierDest(carrier)
 	if !ok {
@@ -290,11 +280,9 @@ func (s *Server) registerToCarrier(req *sip.Request, tx sip.ServerTransaction, i
 }
 
 // carrierRURI resolves the outbound-registration token in a carrier's
-// Request-URI against the switch pool p. found is false for no token, or an
-// unknown or expired one (logged: the request then falls back to the hash
-// pool, Request-URI unchanged). A binding whose node is not a live node of
-// p is treated the same (and logged with them): a registration made through
-// a node a reload removed pins nothing from the reload on, since that node
+// Request-URI against the switch pool p. For an unknown or expired token the
+// request falls back to the hash pool, Request-URI unchanged. A binding whose
+// node is not a live node of p is treated the same: a node a reload removed
 // can bridge no call (fromRetiringNode).
 func (s *Server) carrierRURI(p *switchPool, req *sip.Request, carrier string) (carrierBinding, bool) {
 	tok, ok := tokenOf(req.Recipient)
@@ -322,8 +310,8 @@ type CarrierRegistrationInfo struct {
 	Expires time.Time
 }
 
-// snapshot copies the live bindings under the lock, ordered by carrier,
-// user, node and token. The result is never nil.
+// snapshot copies the live bindings in a stable order. The result is never
+// nil.
 func (t *carrierRegTable) snapshot() []CarrierRegistrationInfo {
 	now := time.Now()
 	t.mu.Lock()

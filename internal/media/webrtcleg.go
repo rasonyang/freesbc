@@ -27,10 +27,9 @@ import (
 // one UDP socket, then DTLS on that socket, then SRTP/SRTCP keyed from the
 // DTLS handshake.
 //
-// It deliberately does NOT use pion/webrtc.PeerConnection. The proxy owns
-// the media session, the SDP and the leg lifecycle; Pion supplies protocol
-// primitives only — ice.Agent for connectivity checks, dtls.Conn for the
-// handshake and key export, srtp.Context for the transforms.
+// It deliberately does NOT use pion/webrtc.PeerConnection: the proxy owns
+// the media session, the SDP and the leg lifecycle, and Pion supplies
+// protocol primitives only.
 //
 // Lifecycle: NewWebRTCLeg (allocates the socket and ICE credentials, so
 // the answer SDP can be built) → Start (background: ICE accept, DTLS
@@ -68,10 +67,7 @@ type WebRTCLeg struct {
 	dtlsClient  bool
 	// remoteFingerprint is the browser's signalled a=fingerprint, checked
 	// inside the DTLS handshake when set. Zero means none was given.
-	remoteFingerprint fingerprint
-	// iceDisconnectedTimeout and iceFailedTimeout are the ICE agent's
-	// connection-state timers; zero in the config means the production
-	// constants below.
+	remoteFingerprint      fingerprint
 	iceDisconnectedTimeout time.Duration
 	iceFailedTimeout       time.Duration
 	// offerer marks a leg built for FreeSBC's own offer; remoteSet says
@@ -89,12 +85,9 @@ type WebRTCLeg struct {
 	ready     chan struct{}
 	readyOnce sync.Once
 
-	// mu guards every field below. They are created by the establish
-	// goroutine and read (and closed) by Close, which any goroutine may
-	// call at any time — including before establish has finished. Without
-	// the lock those are plain unsynchronized cross-goroutine accesses,
-	// which the race detector correctly flags on any teardown that races
-	// establishment.
+	// mu guards every field below: the establish goroutine creates them,
+	// and Close reads and closes them from any goroutine at any time,
+	// including before establish has finished.
 	mu    sync.Mutex
 	agent *ice.Agent
 	mux   *ice.UDPMuxDefault
@@ -122,9 +115,8 @@ type WebRTCLeg struct {
 	closed chan struct{}
 }
 
-// legState is the leg's lifecycle, explicit rather than spread over an
-// "established" flag, a nil check per field and a sync.Once. It only moves
-// forward, and legClosed is terminal.
+// legState is the leg's lifecycle. It only moves forward, and legClosed is
+// terminal.
 type legState int
 
 const (
@@ -171,10 +163,9 @@ func (l *WebRTCLeg) loadErr() error {
 
 // WebRTCLegConfig is what the signaling plane knows before the leg exists.
 type WebRTCLegConfig struct {
-	// AdvertisedIP is the public media address written into the SDP
-	// candidate and c= line. ICE candidates are rewritten to it, so a
-	// NAT'ed deployment advertises the reachable address while the socket
-	// binds the private one.
+	// AdvertisedIP is the public media address the signaling plane writes
+	// into the SDP candidate and c= line. The leg itself only requires it
+	// to be set.
 	AdvertisedIP netip.Addr
 	// Offerer builds the leg for an SDP offer FreeSBC sends before the
 	// browser has answered: a call placed to a browser. The Remote*
@@ -199,18 +190,14 @@ type WebRTCLegConfig struct {
 	RemoteFingerprintHash  string
 	RemoteFingerprintValue string
 	// ICEDisconnectedTimeout and ICEFailedTimeout override the ICE agent's
-	// connection-state timers. Zero uses the production constants
-	// iceDisconnectedTimeout and iceFailedTimeout. Tests shorten them with
-	// Server.setICETimeout; production never sets them.
+	// connection-state timers; zero uses the production constants
+	// iceDisconnectedTimeout and iceFailedTimeout. Only tests set them.
 	ICEDisconnectedTimeout time.Duration
 	ICEFailedTimeout       time.Duration
 }
 
 // Sentinels classifying how a browser leg failed. Every failure path below
-// wraps one of them, so a caller (the proxy's metrics, for one) can tell
-// "the browser never reached us" from "it reached us and the handshake
-// failed" from "it handshook as someone else" with errors.Is, instead of
-// matching on message text.
+// wraps one of them, so a caller can tell the cases apart with errors.Is.
 var (
 	// ErrWebRTCNotReady is returned by accessors called before the
 	// handshake completes.
@@ -236,7 +223,6 @@ func NewWebRTCLeg(pool *PlanePool, cfg WebRTCLegConfig) (*WebRTCLeg, error) {
 		return nil, errors.New("media: webrtc leg needs a DTLS identity")
 	}
 	if cfg.Offerer {
-		// Nothing about the browser is known yet; SetRemote fills it in.
 		cfg.RemoteUfrag, cfg.RemotePwd, cfg.RemoteSetup = "", "", ""
 		cfg.RemoteFingerprintHash, cfg.RemoteFingerprintValue = "", ""
 	} else if cfg.RemoteUfrag == "" || cfg.RemotePwd == "" {
@@ -477,11 +463,9 @@ func (l *WebRTCLeg) establish(ctx context.Context) error {
 	//
 	// A lite agent never sends connectivity checks; it answers them and
 	// lets the full-ICE peer nominate. Host candidates are the only kind
-	// it may offer (RFC 5245 §4.2), which is exactly right for a gateway
-	// with one stable public media address. The candidate the SDP answer
-	// advertises is written by the signaling plane at the configured
-	// public address (AdvertisedIP), so a NAT'ed deployment binds
-	// privately and advertises publicly without a STUN round trip.
+	// it may offer (RFC 5245 §4.2). The signaling plane advertises the
+	// configured public address, so a NAT'ed deployment binds privately and
+	// advertises publicly without a STUN round trip.
 	loggerFactory := logging.NewDefaultLoggerFactory()
 	loggerFactory.DefaultLogLevel = logging.LogLevelError
 	mux := ice.NewUDPMuxDefault(ice.UDPMuxParams{UDPConn: l.conn, Logger: loggerFactory.NewLogger("ice")})
@@ -505,11 +489,9 @@ func (l *WebRTCLeg) establish(ctx context.Context) error {
 		ice.WithDisconnectedTimeout(disconnectedTimeout),
 		ice.WithFailedTimeout(failedTimeout),
 		ice.WithLoggerFactory(loggerFactory),
-		// A single-host deployment may legitimately serve media on
-		// loopback (an all-on-one-box lab, and every test in this
-		// package); excluding it would make those setups fail ICE for no
-		// security gain, since the socket is bound to exactly the address
-		// the operator configured either way.
+		// Media on loopback is legitimate (an all-on-one-box lab, the tests);
+		// excluding it gains no security, since the socket is bound to
+		// exactly the address the operator configured.
 		ice.WithIncludeLoopback(),
 	)
 	if err != nil {
@@ -522,11 +504,10 @@ func (l *WebRTCLeg) establish(ctx context.Context) error {
 	if err := agent.OnConnectionStateChange(l.onICEStateChange); err != nil {
 		return fmt.Errorf("%w: ice connection state handler: %w", ErrICEFailed, err)
 	}
-	// pion requires a candidate handler before gathering. FreeSBC does not
-	// use the gathered candidates in SDP — it advertises exactly one host
-	// candidate at the configured public address (see sdp.Build) — so the
-	// handler is intentionally empty; gathering exists only to give the
-	// agent a local candidate to answer connectivity checks from.
+	// pion requires a candidate handler before gathering. It is empty
+	// because FreeSBC advertises exactly one host candidate at the
+	// configured public address (see sdp.Build); gathering exists only to
+	// give the agent a local candidate to answer connectivity checks from.
 	if err := agent.OnCandidate(func(ice.Candidate) {}); err != nil {
 		return fmt.Errorf("%w: ice candidate handler: %w", ErrICEFailed, err)
 	}
@@ -547,13 +528,12 @@ func (l *WebRTCLeg) establish(ctx context.Context) error {
 		return errLegClosed
 	}
 
-	// The peer certificate is self-signed by design, so there is no PKI
-	// to verify a chain against and chain verification is skipped. What
-	// binds the certificate to the call is the a=fingerprint line from
-	// signaling, and it is checked INSIDE the handshake: a peer whose
-	// certificate does not match fails the handshake, so the leg never
-	// reaches legEstablished, no SRTP keys are derived and no media is
-	// relayed (RFC 5763 §5, RFC 8122 §5).
+	// The peer certificate is self-signed by design, so chain verification
+	// is skipped. What binds the certificate to the call is the
+	// a=fingerprint line from signaling, and it is checked INSIDE the
+	// handshake: on a mismatch the leg never reaches legEstablished, no
+	// SRTP keys are derived and no media is relayed (RFC 5763 §5,
+	// RFC 8122 §5).
 	var fingerprintMismatch atomic.Bool
 	opts := []dtls.Option{
 		dtls.WithCertificates(l.identity.Certificate),
@@ -605,12 +585,11 @@ func (l *WebRTCLeg) establish(ctx context.Context) error {
 		}
 		return fmt.Errorf("%w: %w", ErrDTLSHandshake, err)
 	}
-	// The DTLS connection has done its job once keyed (it exists only to
-	// key SRTP); its records are already drained by the demultiplexer, and
-	// closing it here would tear the shared socket down. It is retained
-	// only so a late renegotiation attempt is absorbed rather than
-	// reaching SRTP, and is closed with the leg — on every path from here
-	// on, including a keying failure below, which ends in Close.
+	// The DTLS connection exists only to key SRTP, but closing it here
+	// would tear the shared socket down. It is retained so a late
+	// renegotiation attempt is absorbed rather than reaching SRTP, and is
+	// closed with the leg — on every path from here on, including a keying
+	// failure below, which ends in Close.
 	go func() {
 		<-l.closed
 		_ = dtlsConn.Close()
@@ -727,8 +706,7 @@ func (l *WebRTCLeg) deriveSRTP(conn *dtls.Conn) error {
 	off += saltLen
 	serverSalt := material[off : off+saltLen]
 
-	// The writer of a direction keys it: whichever role WE played picks
-	// our outbound key, and the peer's role picks the key we decrypt with.
+	// The writer of a direction keys it.
 	ourKey, ourSalt := serverKey, serverSalt
 	theirKey, theirSalt := clientKey, clientSalt
 	if l.dtlsClient {
@@ -807,8 +785,6 @@ func (l *WebRTCLeg) VerifyFingerprint(hash, value string) error {
 	return nil
 }
 
-// mediaVerified reports whether the relay may carry media for this leg:
-// the DTLS peer has been matched against the signalled fingerprint.
 func (l *WebRTCLeg) mediaVerified() bool { return l.verified.Load() }
 
 // fingerprint is a signalled a=fingerprint, normalised for comparison.
@@ -935,9 +911,8 @@ func (l *WebRTCLeg) Close() error {
 	return nil
 }
 
-// newICECredentials generates an RFC 5245-conformant ufrag/pwd pair. The
-// lengths are the WebRTC norm (4-byte ufrag, 24-byte password) and the
-// alphabet is base64url without padding, which is inside the ice-char set.
+// newICECredentials generates a ufrag/pwd pair of the lengths WebRTC normally
+// uses (4 and 24 characters).
 //
 // These are secrets: an attacker who learns the pwd can answer
 // connectivity checks and hijack the media path. They must never be logged

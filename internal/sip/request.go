@@ -13,9 +13,8 @@ import (
 // may be passed back to the requester at all.
 //
 // A 100 Trying is hop-by-hop: RFC 3261 §16.7 step 2 says a proxy MUST NOT
-// forward it. The server transaction generates its own 100 for the
-// requester, so forwarding the far end's would be both redundant and — for
-// a switch that sends it with a single Via — unroutable.
+// forward it, and the server transaction generates its own 100 for the
+// requester.
 func Forwardable(res *sip.Response) bool { return res.StatusCode != 100 }
 
 // BuildCancel constructs a CANCEL for a request this element sent, per
@@ -74,10 +73,6 @@ func CSeqNumber(msg sip.Message) uint32 {
 // goes to the transport source of res, the nearest hop's own address.
 // With no route set it goes to the remote target, addressed to the
 // transport source of res, where the far end demonstrably is.
-//
-// opts adjust it for the element sending it: OwnRecordRoute to leave out
-// the Record-Route entries that element added itself, FromListener to pin
-// the socket it leaves by.
 //
 // It is for a dialog the element tracks itself. Where a dialog is owned by
 // sipgo's DialogClientSession, its Ack and Bye methods must be used
@@ -183,8 +178,7 @@ func routeSet(res *sip.Response, isSelf func(sip.Uri) bool) []sip.Uri {
 // transport: the first route's host and port, the port defaulting by
 // transport. It reports false with no route set and when the first route
 // names a host rather than an IP literal: this package never causes a DNS
-// lookup (the edge plane does none at all), and the 2xx's transport source
-// is that nearest hop's address anyway.
+// lookup.
 func uriHostPort(routes []sip.Uri, transport string) (string, bool) {
 	if len(routes) == 0 {
 		return "", false

@@ -10,9 +10,8 @@ import (
 	"strings"
 )
 
-// command describes one CLI command or nested verb registered in the command
-// table. Command files (cli_<group>.go) register their own entries via
-// registerCommand in init().
+// command is one CLI command or nested verb. Each cli_<group>.go registers its
+// own in init().
 type command struct {
 	Name        string
 	Order       int
@@ -42,8 +41,6 @@ func findCommand(list []*command, name string) *command {
 	return nil
 }
 
-// buildUsage constructs the top-level usage text from the registered command
-// table, ordered by (Order, Name).
 func buildUsage() string {
 	sorted := make([]*command, len(registeredCommands))
 	copy(sorted, registeredCommands)
@@ -67,8 +64,6 @@ func buildUsage() string {
 	return b.String()
 }
 
-// cliCtx carries the resolved command, streams, parsed mode and writer into a
-// command handler.
 type cliCtx struct {
 	Command   string
 	AllowJSON bool
@@ -80,9 +75,8 @@ type cliCtx struct {
 	Out       *cliWriter
 }
 
-// newFlagSet builds a FlagSet for this command, automatically registering
-// --json when AllowJSON is true. Output suppression for JSON mode is applied
-// in parseFlags once all command flags are registered.
+// newFlagSet registers --json when AllowJSON is true. parseFlags sets the
+// output for JSON mode, once the command's own flags are registered.
 func (c *cliCtx) newFlagSet() *flag.FlagSet {
 	fs := flag.NewFlagSet(c.Command, flag.ContinueOnError)
 	fs.SetOutput(c.Stderr)
@@ -93,11 +87,10 @@ func (c *cliCtx) newFlagSet() *flag.FlagSet {
 	return fs
 }
 
-// parseFlags parses flags that may appear before or after positional arguments
-// using stdlib flag. It determines JSON mode using the registered FlagSet so a
-// value-taking flag like `-c --json` is never misread as the --json flag. On
-// flag error it writes the error (JSON envelope or already-printed FlagSet
-// output) and returns ok=false with the exit code.
+// parseFlags accepts flags before and after positional arguments. JSON mode is
+// read through the registered FlagSet, so the value in `-c --json` is not taken
+// for the --json flag. On a flag error the message is already written, and
+// ok=false comes with the exit code.
 func (c *cliCtx) parseFlags(fs *flag.FlagSet) (pos []string, exit int, ok bool) {
 	c.JSON = c.AllowJSON && hasJSONFlag(fs, c.Args)
 	if c.Out != nil {
@@ -127,9 +120,8 @@ func (c *cliCtx) parseFlags(fs *flag.FlagSet) (pos []string, exit int, ok bool) 
 	return posArgs, ExitOK, true
 }
 
-// hasJSONFlag scans args (before "--") for --json or -json as an actual flag,
-// skipping values that belong to value-taking flags registered in fs (such as
-// `-c --json`). Like stdlib flag, the last occurrence wins.
+// hasJSONFlag looks for --json or -json before "--", skipping the values of
+// value-taking flags registered in fs. Like stdlib flag, the last one wins.
 func hasJSONFlag(fs *flag.FlagSet, args []string) bool {
 	found := false
 	for i := 0; i < len(args); i++ {
@@ -165,8 +157,8 @@ func hasJSONFlag(fs *flag.FlagSet, args []string) bool {
 	return found
 }
 
-// wantsJSON scans argv (before any "--" terminator) for --json or -json when
-// no command FlagSet is available yet (unknown command or top-level help).
+// wantsJSON is hasJSONFlag for when no command FlagSet exists yet (unknown
+// command, top-level help).
 func wantsJSON(args []string) bool {
 	found := false
 	for _, a := range args {
@@ -203,8 +195,7 @@ type boolFlagger interface {
 }
 
 // splitFlagsAndPos separates flags (and their values) from positional
-// arguments so flags can appear before or after positional arguments while
-// still delegating all parsing and error formatting to stdlib flag.FlagSet.
+// arguments, because stdlib flag stops at the first positional argument.
 func splitFlagsAndPos(fs *flag.FlagSet, args []string) (flagArgs, posArgs []string) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -237,7 +228,6 @@ func splitFlagsAndPos(fs *flag.FlagSet, args []string) (flagArgs, posArgs []stri
 	return flagArgs, posArgs
 }
 
-// dispatch resolves the command (and any verbs) from args and executes it.
 func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) < 1 {
 		fmt.Fprint(stderr, buildUsage())

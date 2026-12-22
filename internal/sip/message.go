@@ -2,9 +2,8 @@ package sip
 
 import "github.com/emiago/sipgo/sip"
 
-// CallID returns a message's Call-ID value, or "" when the message is
-// malformed enough to lack one. Every log line that correlates a dialog
-// goes through it, so it must never panic on hostile input.
+// CallID returns a message's Call-ID value, or "" when it has none. It must
+// never panic on hostile input.
 func CallID(msg sip.Message) string {
 	if h := msg.CallID(); h != nil {
 		return h.Value()
@@ -13,10 +12,8 @@ func CallID(msg sip.Message) string {
 }
 
 // FromTag and ToTag read a message's From/To tag, returning "" when the
-// header is absent or tagless. They work on both *sip.Request and
-// *sip.Response; callers only ever compare the result against a stored
-// dialog tag, which is never empty on an established leg, so a missing
-// header fails the match rather than nil-dereferencing on malformed input.
+// header is absent or tagless. A stored dialog tag is never empty on an
+// established leg, so a missing header fails the comparison.
 func FromTag(msg sip.Message) string {
 	if f := msg.From(); f != nil {
 		tag, _ := f.Params.Get("tag")

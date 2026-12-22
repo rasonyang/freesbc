@@ -276,7 +276,7 @@ func TestAuthLimiterWindowRollover(t *testing.T) {
 		if l.over("ip", now) {
 			t.Fatalf("failure %d: over too early", i+1)
 		}
-		l.recordFail("ip", now)
+		l.reserve("ip", now)
 	}
 	if !l.over("ip", now) {
 		t.Fatal("must be over after authFailLimit failures")
@@ -285,7 +285,7 @@ func TestAuthLimiterWindowRollover(t *testing.T) {
 	if l.over("ip", now) {
 		t.Fatal("window rollover must clear the limit")
 	}
-	l.recordFail("ip", now)
+	l.reserve("ip", now)
 	if l.over("ip", now) {
 		t.Fatal("one failure in a fresh window must not be over")
 	}
@@ -297,13 +297,13 @@ func TestAuthLimiterPrunesExpired(t *testing.T) {
 	var l authLimiter
 	now := time.Unix(1000, 0)
 	for i := 0; i < 100; i++ {
-		l.recordFail(fmt.Sprintf("ip-%d", i), now)
+		l.reserve(fmt.Sprintf("ip-%d", i), now)
 	}
 	if len(l.perIP) != 100 {
 		t.Fatalf("setup: got %d entries want 100", len(l.perIP))
 	}
 	now = now.Add(authFailWindow + time.Second)
-	l.recordFail("new-ip", now)
+	l.reserve("new-ip", now)
 	if len(l.perIP) != 1 {
 		t.Fatalf("expired entries not pruned: %d left", len(l.perIP))
 	}

@@ -6,11 +6,8 @@ import (
 	"time"
 )
 
-// This file serves the read-only live-state tables: client registrations,
-// carrier registrations, shield bans, switch nodes and carriers. Each is a
-// snapshot closure in Deps over the plain types below; app converts the
-// planes' own records into them, so admin never imports edge or shield. No
-// type here carries a client token, Call-ID, Contact or credential.
+// The read-only live-state tables. No type here carries a client token, Call-ID,
+// Contact or credential.
 
 // Registration is one live client binding.
 type Registration struct {
@@ -42,7 +39,7 @@ type Ban struct {
 
 // Offender is one source with shield strikes in an open window.
 type Offender struct {
-	Source string // IPv4 address, or IPv6 /64 prefix
+	Source string // IPv4 address, IPv6 /64 prefix, or the AoR for "register_aor"
 	// Reason is "register", "register_aor", "admission", "admission_udp",
 	// "malformed", "malformed_udp" or "connection".
 	Reason  string
@@ -87,16 +84,12 @@ type Carrier struct {
 }
 
 const (
-	// defaultPageLimit and maxPageLimit bound one page of /api/registrations
-	// and /api/shield/bans. A larger limit is clamped, not refused.
+	// A limit larger than maxPageLimit is clamped, not refused.
 	defaultPageLimit = 100
 	maxPageLimit     = 1000
-	// maxUserFilter bounds the registrations user filter.
-	maxUserFilter = 256
+	maxUserFilter    = 256
 )
 
-// pageParams parses limit and offset. A value that is not a non-negative
-// integer (limit: positive) is a 400.
 func pageParams(w http.ResponseWriter, r *http.Request) (limit, offset int, ok bool) {
 	q := r.URL.Query()
 	limit = defaultPageLimit
@@ -119,8 +112,7 @@ func pageParams(w http.ResponseWriter, r *http.Request) (limit, offset int, ok b
 	return limit, offset, true
 }
 
-// stateGET admits only GET (405 + Allow otherwise) and a configured
-// closure (404 when nil, like /api/drain).
+// stateGET admits only GET and a configured closure.
 func stateGET(w http.ResponseWriter, r *http.Request, configured bool) bool {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
@@ -134,12 +126,11 @@ func stateGET(w http.ResponseWriter, r *http.Request, configured bool) bool {
 	return true
 }
 
-// secondsUntil is the whole seconds from now to t, never negative.
 func secondsUntil(t, now time.Time) int {
 	return max(int(t.Sub(now).Seconds()), 0)
 }
 
-// rfc3339 renders t in UTC, or nil for the zero time (JSON null).
+// rfc3339 returns nil for the zero time (JSON null).
 func rfc3339(t time.Time) *string {
 	if t.IsZero() {
 		return nil
@@ -158,8 +149,8 @@ type RegistrationItem struct {
 	ExpiresIn int    `json:"expires_in"`
 }
 
-// RegistrationsResponse is the /api/registrations response, shared by the
-// server handler and ControlClient.
+// RegistrationsResponse is the /api/registrations response, also decoded by
+// ControlClient.
 type RegistrationsResponse struct {
 	Items  []RegistrationItem `json:"items"`
 	Limit  int                `json:"limit"`
@@ -167,8 +158,6 @@ type RegistrationsResponse struct {
 	Total  int                `json:"total"`
 }
 
-// handleRegistrations serves GET /api/registrations?user=&limit=&offset=:
-// one page of the live client bindings and the total matching the filter.
 func (s *Server) handleRegistrations(w http.ResponseWriter, r *http.Request) {
 	if !stateGET(w, r, s.deps.Registrations != nil) {
 		return
@@ -198,8 +187,6 @@ func (s *Server) handleRegistrations(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, RegistrationsResponse{Items: items, Limit: limit, Offset: offset, Total: total})
 }
 
-// handleCarrierRegistrations serves GET /api/carrier-registrations: always
-// an array.
 func (s *Server) handleCarrierRegistrations(w http.ResponseWriter, r *http.Request) {
 	if !stateGET(w, r, s.deps.CarrierRegistrations != nil) {
 		return
@@ -218,9 +205,6 @@ func (s *Server) handleCarrierRegistrations(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, out)
 }
 
-// handleBans serves GET /api/shield/bans?limit=&offset=: one page of the
-// live bans, the total, and the cumulative ban additions refused at the ban
-// table's cap.
 func (s *Server) handleBans(w http.ResponseWriter, r *http.Request) {
 	if !stateGET(w, r, s.deps.Bans != nil) {
 		return
@@ -247,9 +231,6 @@ func (s *Server) handleBans(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleOffenders serves GET /api/shield/offenders?limit=: the sources with
-// strikes in an open window, most strikes first (at most limit, default
-// 100, at most 1000), and the total.
 func (s *Server) handleOffenders(w http.ResponseWriter, r *http.Request) {
 	if !stateGET(w, r, s.deps.Offenders != nil) {
 		return
@@ -282,7 +263,6 @@ func (s *Server) handleOffenders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"items": items, "total": total, "limit": limit})
 }
 
-// handleSwitchNodes serves GET /api/switch-nodes: always an array.
 func (s *Server) handleSwitchNodes(w http.ResponseWriter, r *http.Request) {
 	if !stateGET(w, r, s.deps.SwitchNodes != nil) {
 		return
@@ -300,7 +280,6 @@ func (s *Server) handleSwitchNodes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-// handleCarriers serves GET /api/carriers: always an array.
 func (s *Server) handleCarriers(w http.ResponseWriter, r *http.Request) {
 	if !stateGET(w, r, s.deps.Carriers != nil) {
 		return

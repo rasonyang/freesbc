@@ -10,9 +10,7 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// registerTimeout bounds one REGISTER round trip upstream. A registrar
-// that has not answered in this long is not going to, and the phone will
-// retry on its own schedule.
+// registerTimeout bounds one REGISTER exchange upstream, all nodes together.
 const registerTimeout = 32 * time.Second
 
 // registerRetryAfter is the Retry-After (seconds) of the 503 sent while
@@ -20,8 +18,7 @@ const registerTimeout = 32 * time.Second
 const registerRetryAfter = 30
 
 // registerUnanswered counts one REGISTER attempt that drew no response from
-// a node, feeds its breaker, and logs a WARN at most once per node per
-// registerWarnWindow (and whenever the breaker opens).
+// a node, feeds its breaker, and logs a rate-limited WARN.
 func (s *Server) registerUnanswered(name, aor, why string, probe bool) {
 	s.metrics.RegisterUnanswered()
 	opened, window, warn := s.upstreamCooldown.RegisterUnanswered(name, probe)
@@ -42,18 +39,15 @@ func (s *Server) registerUnanswered(name, aor, why string, probe bool) {
 //
 // FreeSWITCH stays the authoritative registrar: the digest challenge and
 // the client's Authorization header are forwarded verbatim in both
-// directions, and FreeSBC never computes, stores or inspects a credential.
-// The ONLY thing it changes is the Contact — because the contact
-// FreeSWITCH stores has to be an address that routes back through the
-// SBC, and for a browser the client's own Contact is a deliberately
-// unreachable ".invalid" host.
+// directions, and FreeSBC never computes or stores a credential. It changes
+// the Contact, because the contact FreeSWITCH stores has to be an address
+// that routes back through the SBC (a browser's own is a deliberately
+// unreachable ".invalid" host), and with it states the lifetime in an Expires
+// header.
 func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived inbound) {
 	src := arrived.src
 	if arrived.private() {
-		// FreeSWITCH does not register through its own edge proxy. A
-		// REGISTER from the switch is only ever a carrier registration, and
-		// it is classified by its Request-URI like everything else the
-		// switch originates.
+		// A REGISTER from the switch is only ever a carrier registration.
 		snap := s.carriers.snapshot()
 		if kind, name := s.classifySwitchRequest(snap, req); kind == targetCarrier {
 			s.registerToCarrier(req, tx, arrived, snap, name)
@@ -64,10 +58,9 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 	}
 	tr := sip.NetworkToLower(req.Transport())
 	if s.enumLimit.blocked(s.clientIP(tr, src)) {
-		// REGISTER enumeration limit (issue #86; admission.go): this
-		// source has had enumMaxAORs distinct AoRs rejected 403/404 within
-		// enumWindow. Silent, like the INVITE admission drop: returning
-		// unanswered lets sipgo terminate the transaction with nothing sent.
+		// REGISTER enumeration limit (admission.go): this source has had
+		// enumMaxAORs distinct AoRs rejected 403/404 within enumWindow.
+		// Silent, like the INVITE admission drop.
 		s.dropSilently(dropRegisterEnumeration, req, src)
 		return
 	}
@@ -83,10 +76,9 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 		return
 	}
 	if s.aorLockedFor(tr, src, aor) {
-		// shield.register_ban_aor (issue #187): refused credentials for
-		// this AoR passed the threshold across all sources. A source with
-		// no live binding of it gets silence, not a challenge, and nothing
-		// is sent to the switch.
+		// shield.register_ban_aor: refused credentials for this AoR passed
+		// the threshold across all sources. A source with no live binding of
+		// it gets silence, not a challenge.
 		s.dropSilently(dropRegisterAORLocked, req, src, "aor", aor)
 		return
 	}
@@ -103,10 +95,7 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 	// The token must be stable across a registration's whole lifetime:
 	// FreeSWITCH stores the Contact we send now and uses it as the
 	// Request-URI of every future inbound call, so a refresh that changed
-	// the token would strand the earlier one. Location.Put reuses the
-	// token of an existing (AoR, Call-ID) binding for exactly this reason;
-	// here we look it up first so the REGISTER we forward already carries
-	// it.
+	// the token would strand the earlier one.
 	token := s.existingToken(aor, fsip.CallID(req))
 	if token == "" {
 		token = fsip.NewToken()
@@ -120,19 +109,17 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 		head:     registerHead(req, aor),
 	}
 
-	// ONE budget for the whole attempt series, not one per node (D2): on
-	// UDP a silent node is indistinguishable from a slow one, so N per-node
-	// budgets would multiply the worst-case REGISTER latency by N. A node
-	// that answered nothing is penalized instead, and the phone's own next
-	// REGISTER (it retries on its own schedule) skips it.
+	// ONE budget for the whole attempt series, not one per node: on UDP a
+	// silent node is indistinguishable from a slow one, so per-node budgets
+	// would multiply the worst-case REGISTER latency. A node that answered
+	// nothing is penalized instead, and the phone's own next REGISTER skips it.
 	ctx, cancel := context.WithTimeout(context.Background(), registerTimeout)
 	defer cancel()
 
 	cooldown := switchCooldown
 
-	// The user's hash order, cooled nodes at the tail: the registrar a
-	// refresh lands on is the one that holds the binding, and a node that
-	// just failed is only dialed once its alternatives have been tried.
+	// The user's hash order: the registrar a refresh lands on is the one that
+	// holds the binding.
 	dialed := false
 	// One pool for the whole series: every name its dial order yields is a
 	// node of it, whatever a reload does meanwhile.
@@ -143,19 +130,16 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 		}
 		allow, probe := s.upstreamCooldown.RegisterAllow(name, registerTimeout)
 		if !allow {
-			// The node's REGISTER breaker is open: it has answered nothing
-			// for registerBreakerThreshold attempts in a row. Do not dial
-			// it; alternatives, if any, are tried next.
+			// The node's REGISTER breaker is open.
 			continue
 		}
 		dialed = true
 		entry := pool.nodes[name]
 
-		// A FRESH forward per attempt (prepareForward clones, so the
-		// client's request is never mutated): new Via branch per node, the
-		// same Call-ID/CSeq/From/To/Authorization, which is what makes the
-		// digest the phone computed valid at any node that shares the
-		// registration database.
+		// A FRESH forward per attempt (prepareForward clones the request): new
+		// Via branch per node, the same Call-ID/CSeq/From/To/Authorization,
+		// which keeps the digest the phone computed valid at any node that
+		// shares the registration database.
 		out, err := s.prepareForward(req, from, s.topo.private, entry.host, false)
 		if err != nil {
 			if probe {
@@ -178,13 +162,12 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 		// other devices registered through FreeSBC under their own tokens,
 		// so it goes upstream as "*" and is not narrowed to one token.
 		//
-		// The rewritten Contact carries none of the client's parameters, so
-		// a lifetime the client asked for with an expires parameter on its
-		// own Contact would be lost, and an un-REGISTER that says expires=0
-		// only there would refresh the binding upstream while FreeSBC drops
-		// its own (issue #341). The lifetime requestedExpires settled on goes
-		// up as the one Expires header instead. A REGISTER that asked for
-		// none is left without one, so the registrar's default applies.
+		// The rewritten Contact carries none of the client's parameters, so an
+		// expires parameter would be lost, and an un-REGISTER that says
+		// expires=0 only there would refresh the binding upstream while FreeSBC
+		// drops its own. The lifetime requestedExpires settled on goes up as
+		// the one Expires header instead. A REGISTER that asked for none is
+		// left without one, so the registrar's default applies.
 		if hasContact && !wildcard {
 			fsip.SetContact(out, s.registeredContact(user, token))
 			if in.requested > 0 || in.unregister {
@@ -207,9 +190,7 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 				}
 				break
 			}
-			// The REGISTER never got out — a transport error, not a
-			// timeout: a zero-response failure while the phone is still
-			// waiting. Cooldown the node and let the next one try.
+			// The REGISTER never got out: let the next node try.
 			s.upstreamCooldown.Penalize(name, cooldown)
 			s.registerUnanswered(name, aor, "transport error", probe)
 			continue
@@ -218,12 +199,10 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 		clTx.Terminate()
 
 		if final != nil {
-			// ANY final response is a real judgement — accept, challenge or
-			// rejection — and ends the series (D3/D7). The 401/407 case is
-			// the notable one: after a failover the new node re-challenges,
-			// and because the switches share a registration database the
-			// phone's digest answer is valid there too. One extra round
-			// trip, not a broken registration.
+			// ANY final response is a real judgement and ends the series. After
+			// a failover the new node re-challenges (401/407), and because the
+			// switches share a registration database the phone's digest answer
+			// is valid there too: one extra round trip.
 			s.upstreamCooldown.Recover(name)
 			s.upstreamCooldown.RegisterAnswered(name)
 			return
@@ -232,9 +211,8 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 			// Provisional only, then silence: the node is alive.
 			s.upstreamCooldown.RegisterAnswered(name)
 		} else {
-			// Zero responses across a whole attempt with the phone still
-			// waiting: the node is suspect. Cooldown it so the NEXT
-			// registration prefers its alternatives.
+			// Zero responses across a whole attempt: penalize the node so the
+			// NEXT registration prefers its alternatives.
 			s.upstreamCooldown.Penalize(name, cooldown)
 			s.registerUnanswered(name, aor, "no response", probe)
 		}
@@ -250,10 +228,8 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 		return
 	}
 
-	// Every node failed and nothing was relayed: one status, synthesised
-	// from what the series revealed. The shared budget expiring is a
-	// timeout (504); anything else — transport errors, transactions that
-	// died unanswered — is the nodes being unavailable (503).
+	// Every node failed and nothing was relayed: 504 when the shared budget
+	// expired, else 503.
 	s.metrics.RegistrationFailed()
 	if ctx.Err() != nil {
 		s.reject(req, tx, 504, "Server Time-out")
@@ -264,13 +240,8 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 
 // pumpRegister relays ONE attempt's REGISTER exchange with one upstream
 // node. It returns the final response it relayed (nil when none arrived)
-// and whether the node responded at all — any fsip.Forwardable response, even a
-// non-final one, counts: the node is alive, and what it said must be
-// relayed, not failed over.
-//
-// It is the response loop onRegister has always had, lifted out so the
-// retry loop above can run it once per node; the response handling itself
-// is unchanged.
+// and whether the node responded at all: any fsip.Forwardable response, even a
+// provisional one, counts.
 func (s *Server) pumpRegister(ctx context.Context, req, out *sip.Request, tx sip.ServerTransaction, clTx sip.ClientTransaction, in bindingInput) (*sip.Response, bool) {
 	responded := false
 	responses := clTx.Responses()
@@ -278,11 +249,7 @@ func (s *Server) pumpRegister(ctx context.Context, req, out *sip.Request, tx sip
 		select {
 		case res, ok := <-responses:
 			if !ok {
-				// sipgo never closes this channel — it ends a transaction
-				// through Done() — so this arm is unreachable. A closed
-				// channel is permanently ready, so stop selecting on it and
-				// let the loop end the way it ends for any transaction
-				// that produced no further response.
+				// Unreachable, as in pumpInvite.
 				responses = nil
 				continue
 			}
@@ -296,8 +263,6 @@ func (s *Server) pumpRegister(ctx context.Context, req, out *sip.Request, tx sip
 			// must find the limit already applied.
 			limitHit := final && countsAsEnumeration(res.StatusCode) &&
 				s.enumLimit.rejected(s.clientIP(in.transport, in.source), in.aor)
-			// The credential guard (regguard.go) likewise judges the
-			// outcome before the client sees it.
 			if final {
 				s.registerOutcome(in, res)
 			}
@@ -322,8 +287,7 @@ func (s *Server) pumpRegister(ctx context.Context, req, out *sip.Request, tx sip
 			})
 			if err != nil {
 				// The only failure this adapt can produce is the
-				// unroutable-response drop: the binding was not recorded
-				// and nothing was sent, so keep pumping.
+				// unroutable-response drop: keep pumping.
 				s.log.Debug("dropping unroutable REGISTER response", "code", res.StatusCode, "aor", in.aor)
 				continue
 			}
@@ -345,8 +309,7 @@ func (s *Server) pumpRegister(ctx context.Context, req, out *sip.Request, tx sip
 }
 
 // logRegister records the outcome. It deliberately never logs the
-// Authorization header, the challenge nonce, or any credential:
-// the AoR, transport, source and status are the whole operational story.
+// Authorization header, the challenge nonce, or any credential.
 func (s *Server) logRegister(res *sip.Response, aor, transport string, src netip.AddrPort, unregister bool) {
 	switch {
 	case res.StatusCode/100 == 2 && unregister:
@@ -367,8 +330,7 @@ type bindingInput struct {
 	source                              netip.AddrPort
 	requested                           time.Duration
 	unregister                          bool
-	// clientContact/hasContact are the client's own Contact as received,
-	// carried so pumpRegister can put it back in the 200 OK.
+	// clientContact/hasContact are the client's own Contact as received.
 	clientContact sip.Uri
 	hasContact    bool
 	// wildcard is a "Contact: *" un-REGISTER: every binding of the AoR.
@@ -400,8 +362,8 @@ func (s *Server) recordBinding(res *sip.Response, in bindingInput) int {
 	}
 	if !in.hasContact {
 		// A Contact-less REGISTER is a query (RFC 3261 §10.2.1): it never
-		// adds or removes a binding, whatever Expires it carries or the
-		// registrar grants. Judged before the removal path below.
+		// adds or removes a binding, whatever Expires it carries. Judged
+		// before the removal path below.
 		s.rejectBinding(in, rejectBindingNoContact)
 		return int(fsip.GrantedExpires(res, in.requested, func(sip.Uri) bool { return false }) / time.Second)
 	}
@@ -414,10 +376,8 @@ func (s *Server) recordBinding(res *sip.Response, in bindingInput) int {
 		s.metrics.SetRegistrations(s.loc.Count())
 		return 0
 	}
-	// The 2xx alone is not proof (registerproof.go): the request must have
-	// had a Contact and a credential for this AoR, or refresh a live binding.
-	// The client still gets the registrar's answer; only the binding is
-	// withheld.
+	// The 2xx alone is not proof (registerproof.go). The client still gets
+	// the registrar's answer; only the binding is withheld.
 	if why, ok := s.bindingProof(in); !ok {
 		s.rejectBinding(in, why)
 		return int(granted / time.Second)
@@ -430,15 +390,14 @@ func (s *Server) recordBinding(res *sip.Response, in bindingInput) int {
 		Client:    s.reportedClient(in.transport, in.source),
 		ExpiresAt: time.Now().Add(granted),
 	}
-	// Only a credential that passed credentialMatches proves a digest
-	// username; a refresh without one leaves the stored value (Put).
+	// Only a matching credential proves a digest username; a refresh without
+	// one leaves the stored value (Put).
 	if s.credentialMatches(in) {
 		b.DigestUser = in.head.User
 	}
 	if _, err := s.loc.Put(b); err != nil {
-		// The table is full. The registration itself succeeded upstream,
-		// so the client is registered — FreeSBC just cannot deliver
-		// inbound calls to it. Say so loudly rather than failing silently.
+		// The table is full. The client is registered upstream, but FreeSBC
+		// cannot deliver inbound calls to it. Say so loudly.
 		s.log.Error("registration binding rejected", "err", err, "aor", in.aor)
 		s.metrics.RegistrationFailed()
 		return int(granted / time.Second)
@@ -460,8 +419,7 @@ func (s *Server) existingToken(aor, callID string) string {
 }
 
 // registeredContact is the Contact FreeSBC registers upstream on a
-// client's behalf: FreeSBC's own private signaling address, carrying the
-// opaque token that identifies which device the binding is for.
+// client's behalf: its own private signaling address with the binding token.
 func (s *Server) registeredContact(user, token string) sip.Uri {
 	params := sip.NewParams()
 	params.Add("transport", "udp")
@@ -474,8 +432,7 @@ func (s *Server) registeredContact(user, token string) sip.Uri {
 	}
 }
 
-// contactTokenParam is the URI parameter carrying the binding token. It is
-// deliberately not a standard parameter name: it is FreeSBC's own, and
+// contactTokenParam is the URI parameter carrying the binding token.
 // FreeSWITCH treats it as opaque and echoes it back in the Request-URI of
 // an inbound request.
 const contactTokenParam = "fsbc"
@@ -535,8 +492,6 @@ func requestedExpires(req *sip.Request) (time.Duration, bool) {
 			return d, d == 0
 		}
 	}
-	// No Expires at all: the registrar decides. Treat it as a
-	// registration (not an un-REGISTER) and let fsip.GrantedExpires read the
-	// answer off the response.
+	// No Expires at all: a registration, and the registrar decides.
 	return 0, false
 }

@@ -24,20 +24,18 @@ const (
 	// from UDP, counted apart from stream ones (see StrikeOn).
 	StrikeAdmissionUDP = StrikeAdmission + "_udp"
 	// StrikeMalformed is a public datagram the read filter's scan found
-	// malformed (issue #190). It shares shield.admission_ban with
-	// StrikeAdmission: one budget per source and scope, so a source that
-	// alternates both kinds is counted once. The offender view keeps the
-	// two reasons apart (StrikeMalformed, StrikeMalformedUDP).
+	// malformed. It shares shield.admission_ban with StrikeAdmission: one
+	// budget per source and scope, so a source that alternates both kinds is
+	// counted once. The offender view keeps the two reasons apart.
 	StrikeMalformed = BanReasonMalformed
 	// StrikeMalformedUDP is the offender-table reason of malformed strikes
 	// from UDP.
 	StrikeMalformedUDP = StrikeMalformed + "_udp"
 	// StrikeConnection is a public tls, ws or wss connection that failed
 	// before it could carry SIP: a failed TLS handshake, or a WebSocket
-	// upgrade request that was incomplete or that sipgo refuses (issue
-	// #404). It shares shield.admission_ban with StrikeAdmission like
-	// StrikeMalformed, and has no UDP scope: it is only ever reported from a
-	// stream transport.
+	// upgrade request that was incomplete or that sipgo refuses. It shares
+	// shield.admission_ban with StrikeAdmission like StrikeMalformed, and has
+	// no UDP scope: it is only ever reported from a stream transport.
 	StrikeConnection = BanReasonConnection
 )
 
@@ -64,12 +62,10 @@ type strikeStage struct {
 	over   bool // count crossed the stage's N in this window (WARN once)
 	// parts breaks count down by the reason each strike was reported
 	// under. It is nil until a strike names a part, so a single-reason
-	// budget (register) allocates nothing. At most one entry per reason
-	// sharing the budget, so it stays tiny.
+	// budget (register) allocates nothing.
 	parts map[string]int
 }
 
-// open reports whether the stage's window is still running at now.
 func (g *strikeStage) open(now time.Time) bool {
 	return g.window > 0 && now.Sub(g.start) < g.window
 }
@@ -107,7 +103,6 @@ func (g *strikeStage) add(now time.Time, part string, lim config.StrikeLimit, ke
 	return true, crossed
 }
 
-// usableLimit reports whether lim counts anything.
 func usableLimit(lim config.StrikeLimit) bool {
 	return !lim.Off && lim.N > 0 && lim.Window > 0
 }
@@ -128,7 +123,6 @@ const (
 	stageLong  = "long"
 )
 
-// verdict combines the two stages' results of one strike.
 func verdict(short, long *strikeStage, sOver, sCross, lOver, lCross bool) strikeVerdict {
 	v := strikeVerdict{over: sOver || lOver, crossed: sCross || lCross}
 	switch {
@@ -142,13 +136,11 @@ func verdict(short, long *strikeStage, sOver, sCross, lOver, lCross bool) strike
 	return v
 }
 
-// offender is one source's strikes of one budget: a short and a long stage.
 type offender struct {
 	key         offenderKey
 	short, long strikeStage
 }
 
-// offenderTable is an LRU-capped table of per-source strike counters.
 type offenderTable struct {
 	mu      sync.Mutex
 	entries map[offenderKey]*list.Element // of *offender
@@ -192,7 +184,6 @@ func (t *offenderTable) strike(key offenderKey, part string, short, long config.
 	return verdict(&o.short, &o.long, sOver, sCross, lOver, lCross)
 }
 
-// clear forgets key's strikes (both stages).
 func (t *offenderTable) clear(key offenderKey) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -202,7 +193,6 @@ func (t *offenderTable) clear(key offenderKey) {
 	}
 }
 
-// prune drops the entries whose stages have both ended.
 func (t *offenderTable) prune() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -213,12 +203,6 @@ func (t *offenderTable) prune() {
 			t.lru.Remove(el)
 		}
 	}
-}
-
-func (t *offenderTable) size() int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return len(t.entries)
 }
 
 // live copies the entries with an open stage, one row per reason a budget
@@ -267,10 +251,10 @@ func (t *offenderTable) live() []offender {
 // Strike records one strike of reason (StrikeRegister) against src and
 // reports whether src is banned as a result. Over the reason's threshold
 // (a hot key, e.g. shield.register_ban) every further strike within the
-// window bans src for shield.ban with reason as the ban reason; the first
-// is logged at WARN. Strikes and bans are both keyed by bucketKey: an IPv4
-// address, an IPv6 source by its /64, so an attacker rotating addresses
-// inside its /64 shares one count and one ban entry.
+// window bans src for shield.ban with reason as the ban reason. Strikes and
+// bans are both keyed by bucketKey: an IPv4 address, an IPv6 source by its
+// /64, so an attacker rotating addresses inside its /64 shares one count and
+// one ban entry.
 //
 // A carrier source is never struck, and an unknown reason or a threshold
 // of "off" counts nothing. The caller is responsible for the strike being
@@ -283,12 +267,10 @@ func (s *Shield) Strike(src netip.Addr, reason string) bool {
 // StrikeOn is Strike for a request that arrived on transport. A UDP source
 // address can be forged, so strikes from UDP are counted apart from stream
 // strikes (offender reason StrikeAdmissionUDP) and ban the IP on UDP only
-// (BanKindUDPIP): a forged datagram flood can silence the victim's UDP,
-// never its TCP, TLS, WS or WSS. A ban covers the source's bucketKey, so
-// for IPv6 the whole /64 (a forged flood naming one address silences its
-// /64 on UDP). A stream source survived a handshake, so its strikes ban
-// the source on every transport. An unknown transport is
-// treated as UDP.
+// (BanKindUDPIP): a forged datagram flood can silence the victim's UDP (for
+// IPv6, its whole /64), never its TCP, TLS, WS or WSS. A stream source
+// survived a handshake, so its strikes ban the source on every transport. An
+// unknown transport is treated as UDP.
 func (s *Shield) StrikeOn(src netip.Addr, reason, transport string) bool {
 	return s.strike(src, reason, !bannableTransport(transport))
 }
@@ -303,9 +285,8 @@ func (s *Shield) strike(src netip.Addr, reason string, udp bool) bool {
 	if !usableLimit(lim) {
 		return false
 	}
-	// A reason that shares another's threshold shares its budget too: the
-	// entry is keyed by the budget's reason and the strike is also tallied
-	// under its own reason, which is what the offender view lists.
+	// Reasons that share a threshold share a budget. The strike is also
+	// tallied under its own reason, which is what the offender view lists.
 	budget := reason
 	if reason == StrikeMalformed || reason == StrikeConnection {
 		budget = StrikeAdmission
@@ -348,8 +329,6 @@ func (s *Shield) ClearStrikes(src netip.Addr, reason string) {
 	}
 }
 
-// strikeLimit parses reason's short-stage threshold from cfg, cached until
-// the string changes.
 func (s *Shield) strikeLimit(cfg *config.Config, reason string) config.StrikeLimit {
 	short, _ := s.strikeLimits(cfg, reason)
 	return short
@@ -377,8 +356,7 @@ func (s *Shield) strikeLimits(cfg *config.Config, reason string) (short, long co
 	return s.cachedStrikeLimit(reason, shortStr), s.cachedStrikeLimit(reason+"_long", longStr)
 }
 
-// cachedStrikeLimit parses str, cached under key until str changes. The
-// caller holds rlMu.
+// cachedStrikeLimit is called with rlMu held.
 func (s *Shield) cachedStrikeLimit(key, str string) config.StrikeLimit {
 	if s.strikeStr == nil {
 		s.strikeStr = map[string]string{}
@@ -400,9 +378,7 @@ type OffenderInfo struct {
 	// Source is the struck IPv4 address, or an IPv6 /64 prefix; for reason
 	// StrikeRegisterAOR it is the AoR.
 	Source string
-	// Reason is the strike reason (StrikeRegister, StrikeAdmission,
-	// StrikeAdmissionUDP, StrikeMalformed, StrikeMalformedUDP,
-	// StrikeConnection, StrikeRegisterAOR). Strikes is that reason's own
+	// Reason is one of the Strike constants. Strikes is that reason's own
 	// count, though reasons sharing a budget (admission, malformed and
 	// connection) are banned on their sum.
 	Reason string
@@ -417,12 +393,11 @@ type OffenderInfo struct {
 	LongSince, LongUntil time.Time
 }
 
-// maxOffenders bounds one Offenders list.
 const maxOffenders = 1000
 
-// Offenders returns up to limit (clamped to 1..1000) sources with strikes
-// in an open window, most strikes first, and the total number of such
-// sources. The table is copied under its lock and sorted outside it.
+// Offenders returns up to limit (clamped to 1..maxOffenders) sources with
+// strikes in an open window, most strikes first, and the total number of such
+// sources.
 func (s *Shield) Offenders(limit int) (top []OffenderInfo, total int) {
 	limit = min(max(limit, 1), maxOffenders)
 	live := s.offenders.live()

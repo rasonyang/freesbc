@@ -65,9 +65,9 @@ type Location struct {
 	Matched  Path // segments that matched
 }
 
-// Locate returns the 1-based line and column of the key or sequence item named
-// by path. It returns ErrNotFound if a key or index does not exist, and a
-// *RefusalError for unsupported constructs (invariant 6).
+// Locate returns the position of the key or sequence item named by path. It
+// returns ErrNotFound if a key or index does not exist, and a *RefusalError
+// for unsupported constructs.
 func Locate(src []byte, path Path) (Location, error) {
 	if len(path) == 0 {
 		return Location{}, ErrEmptyPath
@@ -237,7 +237,7 @@ func Get(src []byte, path Path) (string, error) {
 	return li.nodeText(res.node), nil
 }
 
-// nodeText extracts the exact written text of node from li.src.
+// nodeText returns node as written in li.src.
 func (li *lineIndex) nodeText(node ast.Node) string {
 	if node == nil {
 		return ""
@@ -427,7 +427,6 @@ func resolvePath(root ast.Node, path Path) (pathResult, error) {
 			continue
 		}
 
-		// Mapping key lookup.
 		switch n := cur.(type) {
 		case *ast.MappingNode:
 			if err := checkMappingMergeKey(n, prefix); err != nil {
@@ -571,7 +570,7 @@ func findMappingKey(m *ast.MappingNode, key string, parentPath Path) (*ast.Mappi
 		if mv.Key == nil {
 			continue
 		}
-		if err := checkKeyNotAnchorAlias(mv.Key, parentPath); err != nil {
+		if err := checkNodeNotAnchorAlias(mv.Key, parentPath); err != nil {
 			return nil, err
 		}
 		if keyString(mv.Key) == key {
@@ -591,7 +590,7 @@ func findLongestKey(m *ast.MappingNode, rem string, parentPath Path) (*ast.Mappi
 		if mv.Key == nil {
 			continue
 		}
-		if err := checkKeyNotAnchorAlias(mv.Key, parentPath); err != nil {
+		if err := checkNodeNotAnchorAlias(mv.Key, parentPath); err != nil {
 			return nil, "", 0, err
 		}
 		k := keyString(mv.Key)
@@ -612,21 +611,6 @@ func findLongestKey(m *ast.MappingNode, rem string, parentPath Path) (*ast.Mappi
 		}
 	}
 	return bestMV, bestKey, bestLen, nil
-}
-
-func checkKeyNotAnchorAlias(k ast.MapKeyNode, parentPath Path) error {
-	switch kn := k.(type) {
-	case *ast.AnchorNode:
-		line, col := tokenPos(kn.Start)
-		return refuse(ErrAnchor, parentPath, line, col, "")
-	case *ast.AliasNode:
-		line, col := tokenPos(kn.Start)
-		return refuse(ErrAlias, parentPath, line, col, "")
-	case *ast.TagNode:
-		line, col := tokenPos(kn.Start)
-		return refuse(ErrTag, parentPath, line, col, "")
-	}
-	return nil
 }
 
 func keyString(k ast.MapKeyNode) string {

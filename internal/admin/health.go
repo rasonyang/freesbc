@@ -8,8 +8,7 @@ import (
 	"time"
 )
 
-// HealthSeverity is how bad an active condition is. The overall status is
-// the worst severity among the active conditions, or "ok" with none.
+// HealthSeverity is how bad an active condition is.
 type HealthSeverity string
 
 const (
@@ -21,8 +20,8 @@ const (
 	healthOK = "ok"
 )
 
-// rank orders severities; an unknown value counts as degraded so a bad
-// closure can neither hide a condition nor invent a worse status.
+// rank counts an unknown value as degraded so a bad closure can neither hide a
+// condition nor invent a worse status.
 func (v HealthSeverity) rank() int {
 	if v == HealthCritical {
 		return 2
@@ -30,7 +29,6 @@ func (v HealthSeverity) rank() int {
 	return 1
 }
 
-// norm maps an unknown severity to degraded.
 func (v HealthSeverity) norm() HealthSeverity {
 	if v == HealthCritical {
 		return HealthCritical
@@ -38,9 +36,8 @@ func (v HealthSeverity) norm() HealthSeverity {
 	return HealthDegraded
 }
 
-// HealthCondition is one raw active condition, as Deps.Health reports it:
-// derived from live state on each call, with no memory. The tracker adds
-// when it first appeared and records the transitions.
+// HealthCondition is one raw active condition, derived from live state on each
+// Deps.Health call, with no memory.
 type HealthCondition struct {
 	// ID is stable for as long as the condition is the same one, for
 	// example "switch_cooldown:10.77.0.10:5060".
@@ -51,8 +48,7 @@ type HealthCondition struct {
 	Detail string
 }
 
-// ActiveCondition is a HealthCondition with the time it was first seen
-// active; it is the /api/health conditions entry.
+// ActiveCondition is a HealthCondition with the time it was first seen active.
 type ActiveCondition struct {
 	ID       string         `json:"id"`
 	Severity HealthSeverity `json:"severity"`
@@ -101,9 +97,7 @@ type healthTracker struct {
 
 	mu     sync.Mutex
 	active map[string]ActiveCondition
-	buf    [healthRingSize]HealthEvent
-	start  int // index of the oldest event
-	n      int // number of events held
+	ring   ring[HealthEvent]
 }
 
 func (t *healthTracker) clock() time.Time {
@@ -111,17 +105,6 @@ func (t *healthTracker) clock() time.Time {
 		return t.now()
 	}
 	return time.Now()
-}
-
-// push appends an event to the ring. The caller holds mu.
-func (t *healthTracker) push(ev HealthEvent) {
-	if t.n < healthRingSize {
-		t.buf[(t.start+t.n)%healthRingSize] = ev
-		t.n++
-		return
-	}
-	t.buf[t.start] = ev
-	t.start = (t.start + 1) % healthRingSize
 }
 
 // evaluate reads the live conditions, records the transitions since the
@@ -154,10 +137,10 @@ func (t *healthTracker) evaluate() []ActiveCondition {
 		switch {
 		case !was:
 			t.active[id] = ActiveCondition{ID: id, Severity: c.Severity, Message: c.Message, Since: now, Detail: c.Detail}
-			t.push(HealthEvent{Time: now, ID: id, Event: HealthRaised, Severity: c.Severity, Message: c.Message})
+			t.ring.push(HealthEvent{Time: now, ID: id, Event: HealthRaised, Severity: c.Severity, Message: c.Message}, healthRingSize)
 		case prev.Severity != c.Severity:
 			t.active[id] = ActiveCondition{ID: id, Severity: c.Severity, Message: c.Message, Since: prev.Since, Detail: c.Detail}
-			t.push(HealthEvent{Time: now, ID: id, Event: HealthChanged, Severity: c.Severity, Message: c.Message})
+			t.ring.push(HealthEvent{Time: now, ID: id, Event: HealthChanged, Severity: c.Severity, Message: c.Message}, healthRingSize)
 		default:
 			// Same condition: the text may move (a count, an age) without
 			// being a transition.
@@ -176,7 +159,7 @@ func (t *healthTracker) evaluate() []ActiveCondition {
 	for _, id := range gone {
 		prev := t.active[id]
 		delete(t.active, id)
-		t.push(HealthEvent{Time: now, ID: id, Event: HealthCleared, Severity: prev.Severity, Message: prev.Message})
+		t.ring.push(HealthEvent{Time: now, ID: id, Event: HealthCleared, Severity: prev.Severity, Message: prev.Message}, healthRingSize)
 	}
 
 	out := make([]ActiveCondition, 0, len(t.active))
@@ -196,15 +179,9 @@ func (t *healthTracker) evaluate() []ActiveCondition {
 func (t *healthTracker) history() []HealthEvent {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	out := make([]HealthEvent, 0, t.n)
-	for i := t.n - 1; i >= 0; i-- {
-		out = append(out, t.buf[(t.start+i)%healthRingSize])
-	}
-	return out
+	return t.ring.newestFirst()
 }
 
-// healthStatus is the overall status of a set of active conditions: the
-// worst severity, or "ok" with none.
 func healthStatus(conds []ActiveCondition) string {
 	status := healthOK
 	for _, c := range conds {
@@ -228,8 +205,6 @@ func healthLevel(status string) float64 {
 	return 0
 }
 
-// run evaluates every interval until ctx ends, so history and since stay
-// accurate with nobody polling.
 func (t *healthTracker) run(ctx context.Context, interval time.Duration) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
@@ -244,15 +219,12 @@ func (t *healthTracker) run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// HealthResponse is the /api/health response, shared by the server handler and
-// ControlClient.
+// HealthResponse is the /api/health response, also decoded by ControlClient.
 type HealthResponse struct {
 	Status     string            `json:"status"`
 	Conditions []ActiveCondition `json:"conditions"`
 }
 
-// handleHealth serves GET /api/health: the overall status and the active
-// conditions, always an array.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
@@ -263,9 +235,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, HealthResponse{Status: healthStatus(conds), Conditions: conds})
 }
 
-// handleHealthHistory serves GET /api/health/history: the raise, clear and
-// change events, newest first like /api/audit, always an array. It
-// evaluates first so a transition that just happened is in it.
+// handleHealthHistory evaluates first, so a transition that just happened is
+// in the history.
 func (s *Server) handleHealthHistory(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")

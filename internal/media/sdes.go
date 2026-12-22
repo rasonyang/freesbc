@@ -78,8 +78,6 @@ func (k SDESKey) equal(o SDESKey) bool {
 	return subtle.ConstantTimeCompare(k.Key, o.Key)&subtle.ConstantTimeCompare(k.Salt, o.Salt) == 1
 }
 
-// sdesDir is one direction of an SDES leg: the key in force and the
-// context built from it.
 type sdesDir struct {
 	mu  sync.Mutex // serializes set; the relay only reads ctx
 	key SDESKey
@@ -115,8 +113,8 @@ type sdesLeg struct {
 	in, out sdesDir
 }
 
-// sdesFor returns side's SDES state, creating it (which turns the side into
-// an SDES side) on first use.
+// sdesFor returns side's SDES state; creating it turns the side into an
+// SDES side.
 func (s *Session) sdesFor(side Side) *sdesLeg {
 	if l := s.sdes[side].Load(); l != nil {
 		return l

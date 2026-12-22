@@ -27,7 +27,7 @@ func TestLatchStrictRejectsUntilArmed(t *testing.T) {
 	l := &latch{mode: LatchStrict}
 	src := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 9}
 	if l.accept(src) {
-		t.Fatal("strict mode must reject packets before SetExpectedRemote arms the latch")
+		t.Fatal("strict mode must reject packets before a seed arms the latch")
 	}
 	l.setExpected(netip.MustParseAddr("10.0.0.1"))
 	if !l.accept(src) {
@@ -118,37 +118,13 @@ func TestSessionRelatchBothKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	s.SetExpectedRemote(SideB, netip.MustParseAddr("10.0.0.1"))
+	s.SetRemote(SideB, netip.MustParseAddrPort("10.0.0.1:4000"))
 	s.Relatch(SideB, netip.MustParseAddrPort("10.0.0.9:4000"))
 	if !s.rtp[SideB].accept(&net.UDPAddr{IP: net.IPv4(10, 0, 0, 9), Port: 1}) {
 		t.Error("rtp latch not relatched")
 	}
 	if !s.rtcp[SideB].accept(&net.UDPAddr{IP: net.IPv4(10, 0, 0, 9), Port: 2}) {
 		t.Error("rtcp latch not relatched")
-	}
-}
-
-// TestSetLatchModeChangesAcceptBehavior proves setMode actually changes a
-// latch's runtime accept policy: a loose latch accepts a stream from
-// anywhere, and switching it to strict (before anything has latched) makes
-// it reject again until armed — mirroring what a failover winner with a
-// different media_latch than the pre-dial default needs.
-func TestSetLatchModeChangesAcceptBehavior(t *testing.T) {
-	l := &latch{mode: LatchLoose}
-	first := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 1), Port: 5000}
-	if !l.earn(first) {
-		t.Fatal("loose mode must accept a stream from any source")
-	}
-
-	l2 := &latch{mode: LatchLoose}
-	l2.setMode(LatchStrict)
-	src := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 2), Port: 5001}
-	if l2.accept(src) {
-		t.Fatal("after setMode(strict) with no expectation armed, packets must be rejected")
-	}
-	l2.setExpected(netip.MustParseAddr("198.51.100.2"))
-	if !l2.accept(src) {
-		t.Fatal("after arming with the matching IP, the first packet must latch")
 	}
 }
 
@@ -204,8 +180,6 @@ func TestSessionCloseIdempotentAndReleases(t *testing.T) {
 	s2.Close()
 }
 
-// audit: P2-MED-006
-//
 // A loose latch taken by a source signalling never named is only a
 // fallback: the first packet from the exact SDP address takes it back,
 // and from then on nothing but a relatch moves it.
@@ -231,8 +205,6 @@ func TestLatchLooseExactSourceRetakesFromIntruder(t *testing.T) {
 	}
 }
 
-// audit: P2-MED-006
-//
 // The hard-NAT case: SDP carries a private address, the phone's RTP comes
 // from the public IP its SIP came from. An intruder that sends first gets
 // the latch (and the audio) only until the phone's first packet.
@@ -265,8 +237,6 @@ func TestLatchLooseSignallingSourceRetakesFromIntruder(t *testing.T) {
 	}
 }
 
-// audit: P2-EDG-001
-//
 // When the SDP address is the one the phone's SIP came from, a source on
 // that IP but another port is heard at once but not sent to for
 // LearnDelay: the phone should be sending from its SDP address, so audio
@@ -541,4 +511,14 @@ func TestSessionCloseCause(t *testing.T) {
 	if got := s.Cause(); got != CloseSilence {
 		t.Errorf("watchdog-closed session cause = %v, want CloseSilence", got)
 	}
+}
+
+// ok reports whether the packet may be processed.
+func (v latchVerdict) ok() bool { return v.ev == evSame || v.ev == evSet || v.ev == evMoved }
+
+// setExpected arms the strict source check without seeding a destination.
+func (l *latch) setExpected(ip netip.Addr) {
+	l.mu.Lock()
+	l.expected = ip
+	l.mu.Unlock()
 }

@@ -125,7 +125,6 @@ func run(c config) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// --- connections ---
 	clients := make([]*wsClient, 0, c.conns)
 	for i := 0; i < c.conns; i++ {
 		w, err := newWSClient(c, u)
@@ -141,7 +140,6 @@ func run(c config) int {
 		}
 	}()
 
-	// --- registration phase ---
 	names := make([]string, c.users)
 	for i := range names {
 		names[i] = fmt.Sprintf("%s%06d", c.userPrefix, c.userStart+i)
@@ -171,11 +169,10 @@ func run(c config) int {
 	logf(c, "registered %d/%d users in %s", len(st.regLat), c.users, regElapsed.Round(time.Millisecond))
 	if len(st.regLat) == 0 {
 		fmt.Fprintln(os.Stderr, "webrtcload: no user registered")
-		printSummary(c, st, regElapsed, 0)
+		printSummary(c, st)
 		return 1
 	}
 
-	// --- call phase ---
 	total := c.calls
 	if total == 0 {
 		total = int(c.rate * c.duration.Seconds())
@@ -242,11 +239,10 @@ func run(c config) int {
 			st.mu.Unlock()
 		}(idx)
 	}
-	launchElapsed := time.Since(launchStart)
 	wg.Wait()
 	close(stopProgress)
 
-	printSummary(c, st, regElapsed, launchElapsed)
+	printSummary(c, st)
 	if c.out != "" {
 		if err := writeCSV(c.out, st.results); err != nil {
 			fmt.Fprintln(os.Stderr, "webrtcload:", err)
@@ -280,7 +276,7 @@ func quantiles(d []time.Duration) string {
 		ms(percentile(d, 50)), ms(percentile(d, 95)), ms(percentile(d, 99)), ms(percentile(d, 100)))
 }
 
-func printSummary(c config, st *stats, regElapsed, launch time.Duration) {
+func printSummary(c config, st *stats) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	var okRes []result

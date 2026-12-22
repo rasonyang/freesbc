@@ -10,10 +10,6 @@ import (
 	pionsdp "github.com/pion/sdp/v3"
 )
 
-// Audit tests. A failing test here is the
-// deliverable: it demonstrates a defect. Do not make it pass by editing the
-// test; fix the production code instead.
-
 const auditSentinelIP = "203.0.113.77"
 
 func auditBuildFor(t *testing.T, codecs []Codec) Build {
@@ -24,7 +20,6 @@ func auditBuildFor(t *testing.T, codecs []Codec) Build {
 	}
 }
 
-// audit: P2-SDP-001
 // RFC 3264 §6: the answer's m-lines must be in the offer's order and of the
 // offer's media type. A dead audio section followed by a live one must be
 // answered with the live audio at index 1, and a video-first offer must get
@@ -83,7 +78,6 @@ func TestAuditMarshalDecliningPreservesOrder(t *testing.T) {
 	}
 }
 
-// audit: P2-SDP-003
 // Invariant: an emitted body is built from scratch; nothing from the other
 // leg's body (in particular no address) may appear in it. The fmtp value is
 // free text that crosses legs verbatim.
@@ -115,7 +109,6 @@ func TestAuditFmtpDoesNotCarryOtherLegText(t *testing.T) {
 	}
 }
 
-// audit: P2-SDP-004
 // RFC 3264 §8.4 / invariant: an address that is unspecified, loopback,
 // multicast or link-local must not come out of Parse as a usable media
 // destination.
@@ -136,7 +129,6 @@ func TestAuditParseRejectsNonUnicastDestination(t *testing.T) {
 	}
 }
 
-// audit: P2-SDP-005
 // RFC 3264 §6.1 allows one encoding under several payload types. An answer
 // that echoes the offer exactly must not be reported as renumbered.
 func TestAuditNegotiateDuplicateKeyNotRenumbered(t *testing.T) {
@@ -153,7 +145,6 @@ func TestAuditNegotiateDuplicateKeyNotRenumbered(t *testing.T) {
 	}
 }
 
-// audit: P2-SDP-006
 // RFC 8122 §5: fingerprint is 2UHEX pairs. Control bytes 0x10-0x19 are not
 // hex digits.
 func TestAuditFingerprintRejectsControlBytes(t *testing.T) {
@@ -169,7 +160,6 @@ func TestAuditFingerprintRejectsControlBytes(t *testing.T) {
 	}
 }
 
-// audit: P2-SDP-009
 // The parseCodecs comment says out-of-range payload types are skipped, not
 // fatal; 128-255 are skipped but 256+ fail the whole body.
 func TestAuditParseSkipsPayloadTypeAbove255(t *testing.T) {
@@ -184,7 +174,6 @@ func TestAuditParseSkipsPayloadTypeAbove255(t *testing.T) {
 	}
 }
 
-// audit: P2-SDP-012
 // RFC 5245 §15.4: ice-pwd is 22-256 ice-chars (ufrag 4-256).
 func TestAuditICEPwdMinimumLength(t *testing.T) {
 	body := strings.Replace(browserOffer, "a=ice-pwd:x9cml/YzichV2+XlhiMu8g", "a=ice-pwd:abcd", 1)
@@ -197,7 +186,6 @@ func TestAuditICEPwdMinimumLength(t *testing.T) {
 	}
 }
 
-// audit: fuzz (crash hunt)
 // Parse, Negotiate and Build must never panic, and whatever Parse accepts
 // must build into a body that re-parses with the same section count.
 func FuzzAuditParseBuild(f *testing.F) {
@@ -261,7 +249,6 @@ func FuzzAuditParseBuild(f *testing.F) {
 	})
 }
 
-// audit: P2-SDP-003 (fuzz property)
 // Sentinel leak property: the fuzzer controls every attribute of an offer
 // whose connection address and port are sentinels. The body built from it
 // must contain neither the sentinel address nor any bare CR.

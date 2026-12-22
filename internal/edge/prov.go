@@ -7,8 +7,7 @@ import (
 )
 
 // provTable works around a sipgo v1.6.0 race that loses provisional
-// responses (re-check when upgrading sipgo; v1.4.3, v1.5.0 and v1.6.0 all have it). Upstream:
-// emiago/sipgo#306, with fixes proposed in #307 and #354, none merged.
+// responses (re-check when upgrading sipgo). Upstream: emiago/sipgo#306.
 //
 // TransactionLayer.handleMessage starts one goroutine per response, so a
 // 180 or 183 read just before a 200 can reach the INVITE client

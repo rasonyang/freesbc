@@ -44,7 +44,7 @@ freesbc check --deploy --local-addresses -c /etc/freesbc/freesbc.yaml
 systemctl enable --now freesbc
 ```
 
-`check` prints `single-IP layout` and the two forwards; its "these ports MUST be reachable from clients" means from the carrier and the switch here, and `--deploy --local-addresses` proves the bind addresses are on this host ([install.md](install.md#run-as-a-systemd-service)). The start line `edge proxy listening` carries `shared_socket=true`, and a Warn `udp socket receive buffer below request` means `net.core.rmem_max` is under 8 MiB ([UDP socket buffers](install.md#udp-socket-buffers)).
+`check` prints `single-IP layout` and the two forwards; its "these ports MUST be reachable from clients" means from the carrier and the switch here ([install.md](install.md#run-as-a-systemd-service)). The start line `edge proxy listening` carries `shared_socket=true`, and a Warn `udp socket receive buffer below request` means `net.core.rmem_max` is under 8 MiB ([UDP socket buffers](install.md#udp-socket-buffers)).
 
 ## 4. Tell the carrier
 
@@ -54,7 +54,7 @@ Give it `203.0.113.7`, port `16060` (not 5060) and the media source and destinat
 
 Run the two-port capture test in [A SIP ALG rewrites SIP on UDP 5060](troubleshooting.md#a-sip-alg-rewrites-sip-on-udp-5060) now, not after calls fail. It sends to `203.0.113.7:5060` and `203.0.113.7:16060`, so add a temporary `udp/5060` forward to `10.77.0.2`, allow it and 16060 from the test sender, and remove both afterwards. Nothing needs to listen on 5060; the capture on the host is enough.
 
-FreeSBC tolerates an ALG rewriting its own Via and Record-Route (`popOwnVia`, `restoreOwnRecordRoutes`), not a rewritten SDP, which shows as one-way or no audio in step 7.
+FreeSBC tolerates an ALG rewriting its own Via and Record-Route, not a rewritten SDP, which shows as one-way or no audio in step 7.
 
 ## 6. Switch: outbound proxy and ACL
 

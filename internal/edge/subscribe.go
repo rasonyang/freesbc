@@ -22,21 +22,17 @@ import (
 // subscription it carried and nothing else. Without the record a public
 // NOTIFY with a made-up To tag would reach the switch past admission.
 //
-// What a record costs is bounded: maxSubsPerBinding per registration
-// binding and maxSubscriptions in all. A SUBSCRIBE over either cap is
-// answered 503 with Retry-After (subCapRetryAfter) before anything is
-// forwarded. Records end on a terminated NOTIFY, a 481 to either request,
-// the removal of the registration binding the subscription belongs to
-// (un-REGISTER, WebSocket close, expiry), or their own deadline.
+// What a record costs is bounded, per registration binding and in all.
+// Records end on a terminated NOTIFY, a 481 to either request, the removal of
+// the registration binding the subscription belongs to, or their own deadline.
 
 const (
 	// maxSubsPerBinding caps the subscription records one registration
 	// binding may hold, so one client cannot fill the table.
 	maxSubsPerBinding = 32
 
-	// maxSubscriptions caps the records in all. It is the registration
-	// table's size: a table that could outgrow the clients that feed it
-	// would be the only unbounded thing in the proxy.
+	// maxSubscriptions caps the records in all, at the registration table's
+	// size.
 	maxSubscriptions = defaultMaxBindings
 
 	// subExpiryMargin is how long a record outlives the expiry the
@@ -76,7 +72,6 @@ type subscription struct {
 	// subTag is the SUBSCRIBE's From tag, notTag the notifier's (the To
 	// tag of the 2xx). notTag is empty while the record is pending.
 	subTag, notTag string
-	event          string
 	// subURI and notURI are the From and To addresses of the SUBSCRIBE, as
 	// its sender wrote them: what restoreIdentity puts back on a request
 	// the other end echoed in masked form.
@@ -131,7 +126,7 @@ const (
 
 // begin adds a pending record, enforcing both caps atomically with the
 // insertion.
-func (t *subTable) begin(callID, subTag, event, token string, subscriber plane, route dialogRoute, subURI, notURI sip.Uri, now time.Time) (*subscription, subBegin) {
+func (t *subTable) begin(callID, subTag, token string, subscriber plane, route dialogRoute, subURI, notURI sip.Uri, now time.Time) (*subscription, subBegin) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch {
@@ -143,7 +138,7 @@ func (t *subTable) begin(callID, subTag, event, token string, subscriber plane, 
 		return nil, subBeginPerBindingFull
 	}
 	sub := &subscription{
-		callID: callID, subTag: subTag, event: event, token: token,
+		callID: callID, subTag: subTag, token: token,
 		subscriberPlane: subscriber, route: route, subURI: subURI, notURI: notURI,
 		deadline: now.Add(2 * subExpiryMargin),
 		state:    subPending,
@@ -156,7 +151,7 @@ func (t *subTable) begin(callID, subTag, event, token string, subscriber plane, 
 }
 
 // privateIPs adds to into the IP of the private end of every live
-// subscription: the switch nodes the table refers to (sweepRetiring).
+// subscription (sweepRetiring).
 func (t *subTable) privateIPs(into map[netip.Addr]struct{}) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -169,11 +164,10 @@ func (t *subTable) privateIPs(into map[netip.Addr]struct{}) {
 	}
 }
 
-// confirm makes a pending record active once its 2xx is relayed: it learns
+// confirm makes a pending record active when its 2xx is relayed: it learns
 // the notifier's tag and Contact, and lives for the granted expiry plus
-// subExpiryMargin. An Expires of zero keeps the record for the margin
-// alone. It reports false when the record is gone (the table was closed or
-// the binding removed meanwhile).
+// subExpiryMargin. It reports false when the record is gone (the table was
+// closed or the binding removed meanwhile) or notTag is empty.
 func (t *subTable) confirm(sub *subscription, notTag string, notifierContact sip.Uri, plane plane, expires time.Duration, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -202,9 +196,7 @@ func (t *subTable) confirm(sub *subscription, notTag string, notifierContact sip
 //
 // The method must suit the end that sent it: a NOTIFY comes only from the
 // notifier and a SUBSCRIBE only from the subscriber. A request from the
-// wrong end (a subscriber sending NOTIFYs into its own subscription, a
-// notifier "refreshing" it) matches nothing, so the caller answers 481.
-// onSubscribe and the NOTIFY path are its only callers.
+// wrong end matches nothing, so the caller answers 481.
 func (t *subTable) lookup(callID, fromTag, toTag string, arrived plane, method sip.RequestMethod) (sub *subscription, v subscription, fromSubscriber, ok bool) {
 	if fromTag == "" || toTag == "" {
 		return nil, subscription{}, false, false
@@ -270,9 +262,8 @@ func (t *subTable) learnContact(sub *subscription, u sip.Uri) {
 }
 
 // refresh moves a record's deadline to expires from now plus
-// subExpiryMargin (a refresh answered 2xx, or a NOTIFY's
-// Subscription-State expires). With extend false the deadline only moves
-// earlier: a subscription on a retiring switch node (forwardInSubscription).
+// subExpiryMargin. With extend false the deadline only moves earlier: a
+// subscription on a retiring switch node (forwardInSubscription).
 func (t *subTable) refresh(sub *subscription, expires time.Duration, now time.Time, extend bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -361,39 +352,14 @@ func (t *subTable) closeAll() {
 	}
 }
 
-// count is the number of records.
-func (t *subTable) count() int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.total
-}
-
-// subCapWarner rate-limits the WARN of a subscription cap reject.
-type subCapWarner struct {
-	mu   sync.Mutex
-	last [2]time.Time // per scope: 0 total, 1 per binding
-}
-
-func (w *subCapWarner) allow(scope int) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if now := time.Now(); now.Sub(w.last[scope]) >= subCapWarnEvery {
-		w.last[scope] = now
-		return true
-	}
-	return false
-}
-
 // onSubscribe proxies a SUBSCRIBE.
 //
-//   - A public out-of-dialog SUBSCRIBE must pass admitPublicOutOfDialog
-//     (a live registration at the source; silent drop and
-//     subscribe_not_admitted otherwise, 405 from a carrier). It goes to the
-//     switch node hashed from the subscriber, with FreeSBC's own Contact and
-//     the double Record-Route, so the NOTIFYs come back through the proxy.
+//   - A public out-of-dialog SUBSCRIBE must pass admitPublicOutOfDialog. It
+//     goes to the switch node hashed from the subscriber, with FreeSBC's own
+//     Contact and the double Record-Route, so the NOTIFYs come back through
+//     the proxy.
 //   - A SUBSCRIBE from the switch with no To tag is classified by its
-//     Request-URI like any switch request: a client token delivers it to
-//     that client, a carrier is 405, anything else 404.
+//     Request-URI like any switch request (subscribeToClient).
 //   - A SUBSCRIBE with a To tag is a refresh or an unsubscribe and must
 //     match a record; else 481.
 func (s *Server) onSubscribe(req *sip.Request, tx sip.ServerTransaction, in inbound) {
@@ -503,8 +469,7 @@ func (s *Server) subscribeToClient(req *sip.Request, tx sip.ServerTransaction, s
 		s.reject(req, tx, 483, "Too Many Hops")
 		return
 	}
-	// The Request-URI the switch used names FreeSBC's own contact for the
-	// client; the client must see one addressed to itself.
+	// The Request-URI the switch used names FreeSBC's own contact.
 	out.Recipient = clientRequestURI(b)
 	fsip.SetContact(out, to.uri())
 	s.log.Debug("proxying SUBSCRIBE to client", "sip_call_id", fsip.CallID(req),
@@ -513,17 +478,15 @@ func (s *Server) subscribeToClient(req *sip.Request, tx sip.ServerTransaction, s
 }
 
 // beginSubscription adds the pending record, answering 503 + Retry-After
-// itself when a cap or the shutdown refuses it. Cap rejects are logged
-// (rate-limited) and are not admission drops: the peer is admitted and told
-// to retry.
+// itself when a cap refuses it (503 alone at shutdown). Cap rejects are not
+// admission drops: the peer is admitted and told to retry.
 //
 // The binding was read at admission and the record is made here; if the
 // binding left the table in between, dropTokens already ran and would never
-// see this record, so it would outlive its binding. The binding is checked
-// again after the insertion: a removal from now on finds the record, and an
-// earlier one is caught here. goneCode is what the requester is told then
-// (480 to a public subscriber whose registration lapsed, 404 to the switch,
-// whose Request-URI token no longer names anyone).
+// see this record, so the binding is checked again after the insertion.
+// goneCode is what the requester is told then (480 to a public subscriber
+// whose registration lapsed, 404 to the switch, whose Request-URI token no
+// longer names anyone).
 func (s *Server) beginSubscription(req *sip.Request, tx sip.ServerTransaction, event, token string, subscriber plane, route dialogRoute, goneCode int, goneText string) (*subscription, bool) {
 	var subURI, notURI sip.Uri
 	if f := req.From(); f != nil {
@@ -532,7 +495,7 @@ func (s *Server) beginSubscription(req *sip.Request, tx sip.ServerTransaction, e
 	if t := req.To(); t != nil {
 		notURI = t.Address
 	}
-	sub, res := s.subs.begin(fsip.CallID(req), fsip.FromTag(req), event, token, subscriber, route, subURI, notURI, time.Now())
+	sub, res := s.subs.begin(fsip.CallID(req), fsip.FromTag(req), token, subscriber, route, subURI, notURI, time.Now())
 	switch res {
 	case subBeginOK:
 		if f := s.afterSubBegin.Load(); f != nil {
@@ -553,7 +516,7 @@ func (s *Server) beginSubscription(req *sip.Request, tx sip.ServerTransaction, e
 		scope, msg = 1, "too many subscriptions on one registration; refusing SUBSCRIBE"
 	}
 	args := []any{"sip_call_id", fsip.CallID(req), "retry_after", subCapRetryAfter, "event", event}
-	if s.subWarn.allow(scope) {
+	if s.subWarn[scope].allow(subCapWarnEvery) {
 		s.log.Warn(msg, args...)
 	} else {
 		s.log.Debug(msg, args...)
@@ -565,11 +528,10 @@ func (s *Server) beginSubscription(req *sip.Request, tx sip.ServerTransaction, e
 }
 
 // relaySubscribe forwards a new SUBSCRIBE and relays its responses.
-// requester is the side the SUBSCRIBE came from (its Contact in a 2xx is
-// rewritten to name that side); notifierPlane is where the notifier is.
-// The 2xx confirms the record before it is relayed, so the subscriber never
-// sees a 2xx for a subscription whose NOTIFYs would not route. Anything but
-// a 2xx ends the record.
+// requester is the side the SUBSCRIBE came from; notifierPlane is where the
+// notifier is. The 2xx confirms the record before it is relayed, so the
+// subscriber never sees a 2xx for a subscription whose NOTIFYs would not
+// route. Anything but a 2xx ends the record.
 func (s *Server) relaySubscribe(req *sip.Request, tx sip.ServerTransaction, out *sip.Request, sub *subscription, requester side, notifierPlane plane) {
 	confirmed := false
 	defer func() {
@@ -621,15 +583,10 @@ func (s *Server) relaySubscribe(req *sip.Request, tx sip.ServerTransaction, out 
 
 // forwardInSubscription forwards an in-dialog SUBSCRIBE (refresh or
 // unsubscribe) or NOTIFY that matched a record, to the other end of the
-// subscription at its stored address, with the Request-URI restored to the
-// Contact that end gave. v is the record as lookup saw it; fromSubscriber
-// says which end sent the request.
+// subscription. v is the record as lookup saw it; fromSubscriber says which
+// end sent the request.
 //
-// After the final response: a 481 ends the record, a 2xx SUBSCRIBE moves
-// its deadline to the granted Expires (zero keeps it for subExpiryMargin
-// only), and a 2xx NOTIFY follows its Subscription-State (terminated ends
-// the record, expires= moves the deadline). Bodies are not touched, except
-// that an SDP body in a response never crosses.
+// Bodies are not touched, except that an SDP body in a response never crosses.
 //
 // A subscription whose private end is a switch node a reload removed
 // (fromRetiringNode) is never extended, or it would keep the node retiring
@@ -776,7 +733,7 @@ func unsubscribes(req *sip.Request) bool {
 }
 
 // subExpires is the lifetime a SUBSCRIBE was granted: the 2xx's Expires,
-// else the request's, else an hour.
+// else the request's, else subDefaultExpires.
 func subExpires(res *sip.Response, req *sip.Request) time.Duration {
 	if h := res.GetHeader("Expires"); h != nil {
 		if d, ok := fsip.DeltaSeconds(h.Value()); ok {

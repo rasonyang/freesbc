@@ -44,8 +44,6 @@ func init() {
 	})
 }
 
-// runtimeFlags registers the flags every command that talks to the running
-// process takes, and returns the options they fill.
 func runtimeFlags(fs *flag.FlagSet) *app.RuntimeOptions {
 	o := &app.RuntimeOptions{}
 	fs.StringVar(&o.ConfigPath, "c", "freesbc.yaml", "path to the config file the process runs")
@@ -54,8 +52,6 @@ func runtimeFlags(fs *flag.FlagSet) *app.RuntimeOptions {
 	return o
 }
 
-// parseRuntime parses the flags of a runtime command, which takes no
-// positional argument, and checks the durations.
 func (c *cliCtx) parseRuntime(fs *flag.FlagSet, o *app.RuntimeOptions) (exit int, ok bool) {
 	pos, exit, ok := c.parseFlags(fs)
 	switch {

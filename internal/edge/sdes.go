@@ -63,10 +63,10 @@ var (
 // ("" for a registered client) and transport is the leg's signaling
 // transport (a client's registration transport). A carrier's srtp and
 // transport are read from snap, the carrier snapshot the request took, so a
-// reload applies to new calls and a dialog keeps the policy it got (issue
-// #424); snap is not read for a client. edge.srtp and
-// edge.allow_insecure_sdes are restart-only and read from boot. Browser
-// (ws/wss) legs are WebRTC and never consult it.
+// reload applies to new calls and a dialog keeps the policy it got; snap is
+// not read for a client. edge.srtp and edge.allow_insecure_sdes are
+// restart-only and read from boot. Browser (ws/wss) legs are WebRTC and never
+// consult it.
 func (s *Server) legSRTPPolicy(snap *carrierSnapshot, carrier, transport string) srtpPolicy {
 	cfg := s.boot
 	name, secure := cfg.Edge.SRTP, transport == "tls" || transport == "wss"

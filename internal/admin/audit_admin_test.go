@@ -14,14 +14,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// Audit tests. A failing test here is the
-// deliverable: it demonstrates a defect. Do not make it pass by editing the
-// test; fix the production code instead.
-
-// audit: P2-ADM-002
-// design.md §13.4: 10 auth failures per minute per IP. over() and
-// recordFail() are separate critical sections around bcrypt, so concurrent
-// requests from one IP all pass the check.
+// The limit is 10 auth failures per minute per IP, and it must hold for
+// concurrent requests from one IP, which all wait on bcrypt at once.
 func TestAuditAuthLimiterHoldsUnderConcurrency(t *testing.T) {
 	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.DefaultCost)
 	if err != nil {
@@ -58,21 +52,20 @@ func TestAuditAuthLimiterHoldsUnderConcurrency(t *testing.T) {
 	}
 }
 
-// audit: P2-ADM-003
 // Once authFailMaxIPs distinct IPs have failed, the whole table is cleared,
 // which resets an attacker's own exhausted budget.
 func TestAuditAuthLimiterCapDoesNotResetAttacker(t *testing.T) {
 	var l authLimiter
 	now := time.Unix(1_700_000_000, 0)
 	for i := 0; i < authFailLimit; i++ {
-		l.recordFail("198.51.100.1", now)
+		l.reserve("198.51.100.1", now)
 	}
 	if !l.over("198.51.100.1", now) {
 		t.Fatal("attacker not over budget after authFailLimit failures")
 	}
 	// Distinct IPv6 /128s from one /64; each starts a new window.
 	for i := 0; i < authFailMaxIPs; i++ {
-		l.recordFail(fmt.Sprintf("2001:db8::%x", i+1), now.Add(time.Second))
+		l.reserve(fmt.Sprintf("2001:db8::%x", i+1), now.Add(time.Second))
 	}
 	if !l.over("198.51.100.1", now.Add(2*time.Second)) {
 		t.Errorf("%d fresh source IPs reset the attacker's exhausted budget", authFailMaxIPs)

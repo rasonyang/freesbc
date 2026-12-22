@@ -127,7 +127,7 @@ func TestRelayActivityDefersTimeout(t *testing.T) {
 	ea := dialSide(t, s, SideA)
 	eb := dialSide(t, s, SideB)
 	// Keep the session alive for ~3 timeout periods with steady traffic
-	// from both sides (the watchdog watches each direction, P2-MED-004).
+	// from both sides (the watchdog watches each direction).
 	stop := time.Now().Add(1500 * time.Millisecond)
 	for time.Now().Before(stop) {
 		if _, err := ea.Write(rtpWith("keepalive")); err != nil {

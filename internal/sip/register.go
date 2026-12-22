@@ -15,9 +15,8 @@ const maxDeltaSeconds = 1<<32 - 1
 
 // DeltaSeconds parses an RFC 3261 delta-seconds value (1*DIGIT), as used
 // by the expires Contact parameter and the Expires header. Anything that
-// is not all digits — a sign, a space inside, an empty value — is not a
-// value at all (ok false). A value above 2**32-1 is clamped to it, per
-// §20.19, rather than wrapping around into a negative Duration.
+// is not all digits is not a value at all (ok false). A value above 2**32-1
+// is clamped to it, per §20.19.
 func DeltaSeconds(v string) (d time.Duration, ok bool) {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -47,8 +46,7 @@ func DeltaSeconds(v string) (d time.Duration, ok bool) {
 // Without it the first Contact with a valid expires wins, which is right
 // only when the registration is the AoR's single binding.
 //
-// Values are delta-seconds (DeltaSeconds): a negative or malformed one is
-// ignored and an oversized one clamped, so the result is never negative.
+// The result is never negative.
 func GrantedExpires(res *sip.Response, requested time.Duration, ours ...func(sip.Uri) bool) time.Duration {
 	match := func(sip.Uri) bool { return true }
 	if len(ours) > 0 && ours[0] != nil {

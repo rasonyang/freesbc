@@ -43,8 +43,8 @@ type DeployCert struct {
 	NotAfter string   `json:"not_after"`
 }
 
-// CheckResult is the structured output of CheckConfig. Report and Note carry
-// the human-readable text output for non-JSON callers.
+// CheckResult is the outcome of CheckConfig. Report and Note are the
+// human-readable text.
 type CheckResult struct {
 	Path         string
 	NATForwards  []config.NATForward
@@ -55,19 +55,15 @@ type CheckResult struct {
 	Note         string
 }
 
-// CheckConfig validates the config file (optionally with --env-file and
-// --deploy / --local-addresses) and returns both structured results and the
-// existing text output. Any error is returned as *Errors so callers get
-// structured codes alongside the unchanged text.
+// CheckConfig validates the config file. Any error is returned as *Errors.
 //
 // With Deploy, it opens what `run` opens (the tls pair, every tls carrier's
 // ca_file and client pair, the HEP TLS files and, with LocalAddresses, the
-// bind addresses), binds no configured port, resolves no name and contacts no
-// peer (an unaliased 127/8 address is probed with a bind on an ephemeral port,
-// as run does), and collects every failure. Expanded ${VAR} values are
-// redacted from errors, deploy findings and the report; the NAT checklist
-// intentionally shows resolved addresses to forward to. Private keys are never
-// printed.
+// bind addresses) and collects every failure. It binds no configured port,
+// resolves no name and contacts no peer (an unaliased 127/8 address is probed
+// with a bind on an ephemeral port, as run does). Expanded ${VAR} values are
+// redacted from errors, findings and the report; the NAT checklist shows
+// resolved addresses on purpose. Private keys are never printed.
 func CheckConfig(opts CheckOptions) (CheckResult, error) {
 	lookup, err := LoadEnvLookup(opts.EnvFile)
 	if err != nil {
@@ -241,8 +237,6 @@ func certSANs(c *x509.Certificate) []string {
 	return sans
 }
 
-// describeLeaf is the report block for one certificate: subject, SANs,
-// issuer and not-after, with a warning inside certWarnWindow of expiry.
 func describeLeaf(key string, c *x509.Certificate, now time.Time) string {
 	if c == nil {
 		return key + ": loaded\n"
@@ -264,13 +258,11 @@ func describeLeaf(key string, c *x509.Certificate, now time.Time) string {
 	return b.String()
 }
 
-// udpBufferFindings returns one note line and one warning finding per Linux
-// socket buffer cap below what every UDP SIP socket requests
-// (edge.UDPSIPBuffers): a capped receive buffer drops datagrams silently under
-// bursts, and the only other signal is a start-up warning per socket. A cap
-// that cannot be read or parsed, equal to or above the request, or any other OS
-// (macOS has kern.ipc.maxsockbuf), gives no line or finding; read is not called
-// off Linux.
+// udpBufferFindings reports each Linux socket buffer cap below what every UDP
+// SIP socket requests (edge.UDPSIPBuffers): a capped receive buffer drops
+// datagrams silently under bursts, and the only other signal is a start-up
+// warning per socket. A cap that cannot be read or parsed gives no finding,
+// and nor does any other OS (macOS has kern.ipc.maxsockbuf).
 func udpBufferFindings(goos string, read func(path string) ([]byte, error)) (string, []DeployFinding) {
 	if goos != "linux" {
 		return "", nil

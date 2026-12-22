@@ -3,10 +3,9 @@ package sip
 import "bytes"
 
 // Malformed reports whether one SIP datagram or WebSocket frame is certain
-// to be rejected by sipgo's message parser (Parser.ParseSIP, v1.6.0). It is
-// the cheap pre-validation the edge's read filter runs on public reads to
-// feed the shield's offender table (issue #190), where sipgo itself only
-// logs the failure with no notion of the source.
+// to be rejected by sipgo's message parser (Parser.ParseSIP, v1.6.0). The
+// edge's read filter runs it on public reads to feed the shield's offender
+// table; sipgo itself only logs the failure, with no notion of the source.
 //
 // It is a deliberately strict subset of what the parser rejects: a false
 // result says nothing, a true result must never be wrong, so a valid message
@@ -44,7 +43,7 @@ func Malformed(data []byte) bool {
 	if !requestOrStatusLine(data[:i]) {
 		return true
 	}
-	// The header section ends at the first empty line.
+	// The header section must end with an empty line.
 	if !bytes.Contains(data[i:], []byte("\r\n\r\n")) {
 		return true
 	}

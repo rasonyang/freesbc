@@ -78,7 +78,6 @@ func hashPassword(in io.Reader, stdout, stderr io.Writer, readPass func() ([]byt
 	return 0
 }
 
-// promptTwice asks for the password and its confirmation, which must match.
 func promptTwice(stderr io.Writer, readPass func() ([]byte, error)) ([]byte, error) {
 	ask := func(prompt string) ([]byte, error) {
 		fmt.Fprint(stderr, prompt)

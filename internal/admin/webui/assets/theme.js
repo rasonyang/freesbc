@@ -62,8 +62,6 @@
     }
   }
 
-  // Wire every [data-theme-toggle] button once the DOM exists. The button
-  // shows the icon of the current mode and cycles system → light → dark.
   function sync(btn) {
     btn.setAttribute("data-mode", mode);
     btn.setAttribute("aria-label", "Theme: " + LABEL[mode] + " (click to change)");

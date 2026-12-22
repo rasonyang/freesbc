@@ -15,13 +15,9 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// This file holds the carrier path's classification: who a request is for
-// and who it is from. Carriers are the third kind of far end besides
-// registered clients and the switch. The directory that resolves them is
-// carrierdns.go; the inbound (carrier → switch) call path is
-// inviteToUpstream with a carrier name; the outbound (switch → carrier)
-// path is inviteToCarrier, optionsToCarrier and registerToCarrier, with the
-// topology hiding of hide.go.
+// This file holds the carrier path's classification (who a request is for and
+// who it is from) and the outbound (switch → carrier) INVITE and OPTIONS. The
+// inbound call path is inviteToUpstream with a carrier name.
 
 // carrierHeader is the header FreeSBC stamps on every request it delivers
 // to the switch's carrier port, naming the carrier it came from
@@ -29,18 +25,17 @@ import (
 // matches no entry). The switch identifies inbound carrier calls by it.
 const carrierHeader = "X-FreeSBC-Carrier"
 
-// Directions of the carrier request metric: toward the switch, and toward
-// a carrier.
+// Directions of the carrier request metric.
 const (
 	dirInbound  = "inbound"  // carrier → switch
 	dirOutbound = "outbound" // switch → carrier
 )
 
-// carrierSide is the public side a request to this carrier leaves from and
-// names in its Via, Record-Route and Contact: the side of the carrier's own
-// transport, read from the snapshot the request took. A udp carrier needs
-// the udp listener (validated against the running process); a tcp or tls one
-// has a side even with no listener (topology.addCarrierSides).
+// carrierSide is the public side of the carrier's own transport: a request to
+// this carrier leaves from it and names it in its Via, Record-Route and
+// Contact. A udp carrier needs the udp listener (validated against the
+// running process); a tcp or tls one has a side even with no listener
+// (topology.addCarrierSides).
 func (s *Server) carrierSide(snap *carrierSnapshot, name string) (side, bool) {
 	c, ok := snap.byName[name]
 	if !ok {
@@ -63,7 +58,6 @@ func carrierKey(host string, port int) string {
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
-// switchTarget is where a request from the switch is addressed.
 type switchTarget int
 
 const (
@@ -80,21 +74,9 @@ const (
 )
 
 // classifySwitchRequest decides where an out-of-dialog request from the
-// switch goes, by Request-URI only and never by registration state (issue
-// #96, "Private socket"). A Route naming FreeSBC itself is skipped (loose
-// routing). Then, in order:
-//
-//  1. the Request-URI, or the topmost remaining Route, carries an fsbc
-//     token → targetClient (whether the token is live is the client path's
-//     business: unknown or expired answers 404);
-//  2. the Request-URI host[:port] equals an edge.carriers entry
-//     (case-insensitive host, trailing dot ignored, port default 5060) →
-//     targetCarrier, with the carrier's name;
-//  3. the Request-URI names FreeSBC → targetSelf;
-//  4. anything else → targetNotFound.
-//
-// snap is the carrier snapshot the request took; a carrier handler goes on
-// with the same one.
+// switch goes, by Request-URI only and never by registration state. A Route
+// naming FreeSBC itself is skipped (loose routing). Whether an fsbc token is
+// live is the client path's business: unknown or expired answers 404.
 func (s *Server) classifySwitchRequest(snap *carrierSnapshot, req *sip.Request) (switchTarget, string) {
 	if _, ok := tokenOf(req.Recipient); ok {
 		return targetClient, ""
@@ -114,9 +96,8 @@ func (s *Server) classifySwitchRequest(snap *carrierSnapshot, req *sip.Request) 
 }
 
 // firstForeignRoute is the topmost Route header that does not name FreeSBC
-// itself, or nil. FreeSBC's own Route (the switch's outbound proxy, or the
-// private Record-Route coming back) is removed from the route set before
-// anything else looks at it.
+// itself (the switch's outbound proxy, or the private Record-Route coming
+// back), or nil.
 func (s *Server) firstForeignRoute(req *sip.Request) *sip.RouteHeader {
 	for _, h := range req.GetHeaders("Route") {
 		if r, ok := h.(*sip.RouteHeader); ok && !s.topo.isSelfRoute(r.Address) {
@@ -127,9 +108,8 @@ func (s *Server) firstForeignRoute(req *sip.Request) *sip.RouteHeader {
 }
 
 // carrierHashUser is the hashing identity of a carrier's request: the
-// lower-cased Request-URI user (the DID), else the To user, else the
-// Call-ID. Call-ID is the last resort so a request with neither still
-// lands somewhere stable.
+// Request-URI user (the DID), else the To user, else the Call-ID, so a
+// request with neither still lands somewhere stable.
 func carrierHashUser(req *sip.Request) string {
 	if u := req.Recipient.User; u != "" {
 		return strings.ToLower(u)
@@ -143,8 +123,8 @@ func carrierHashUser(req *sip.Request) string {
 // carrierFallback reports whether a public request that matches no dialog
 // record is a carrier's: its source is a carrier source and no live
 // registration owns that transport address (a registration wins, as in
-// admission). snap is the carrier snapshot the request took, once, so every
-// step of one request answers alike across a reload (issue #424).
+// admission). snap is the snapshot the request took, once, so every step of
+// one request answers alike across a reload.
 func (s *Server) carrierFallback(snap *carrierSnapshot, req *sip.Request) (name string, ok bool) {
 	src, ok := fsip.SourceAddrPort(req)
 	if !ok || s.loc.HasSource(sip.NetworkToLower(req.Transport()), src) {
@@ -171,8 +151,7 @@ func (s *Server) stampCarrier(snap *carrierSnapshot, out, req *sip.Request, d *d
 	s.metrics.CarrierRequest(name, dirInbound, req.Method.String())
 }
 
-// invitePrivate routes an out-of-dialog INVITE from the switch. One from a
-// node a reload removed is refused 503 (fromRetiringNode).
+// invitePrivate routes an out-of-dialog INVITE from the switch.
 func (s *Server) invitePrivate(req *sip.Request, tx sip.ServerTransaction, src netip.AddrPort, snap *carrierSnapshot) {
 	if s.fromRetiringNode(src) {
 		s.rejectInvite(newInviteFlow(req, legClient, false, ""), req, tx, 503, "Service Unavailable", rejectNoTarget)
@@ -192,11 +171,8 @@ func (s *Server) invitePrivate(req *sip.Request, tx sip.ServerTransaction, src n
 
 // inviteToCarrier handles a call the switch places to a carrier: one
 // attempt to the carrier's first resolved address (line selection and
-// failover belong to the switch), shaped like inviteToClient. The dialog
-// begins on the private plane, the Request-URI is never changed, signaling
-// toward the carrier is hidden (hide.go) and both SDPs are FreeSBC's own:
-// the carrier is offered a public anchor port, the switch is answered with
-// a private one.
+// failover belong to the switch). The Request-URI is never changed, signaling
+// toward the carrier is hidden (hide.go) and both SDPs are FreeSBC's own.
 func (s *Server) inviteToCarrier(req *sip.Request, tx sip.ServerTransaction, snap *carrierSnapshot, carrier string) {
 	fc := newInviteFlow(req, legCarrier, false, carrier)
 	dest, ok := snap.carrierDest(carrier)
@@ -224,9 +200,8 @@ func (s *Server) inviteToCarrier(req *sip.Request, tx sip.ServerTransaction, sna
 	d.setCarrier(carrier)
 	d.setSRTP(s.legSRTPPolicy(snap, carrier, ""))
 
-	// An offerless INVITE is forwarded as it is: the offer is the
-	// carrier's first SDP, built into a private one when it arrives
-	// (offerless.go).
+	// The offer of an offerless INVITE is the carrier's first SDP, built into
+	// a private one when it arrives (offerless.go).
 	var offer *offerResult
 	var offerless func([]byte) (*offerResult, error)
 	if len(body) > 0 {
@@ -248,8 +223,8 @@ func (s *Server) inviteToCarrier(req *sip.Request, tx sip.ServerTransaction, sna
 		s.rejectInvite(fc, req, tx, 483, "Too Many Hops", rejectTooManyHops)
 		return
 	}
-	// The Request-URI is the switch's, unchanged. The Contact is ours: the
-	// carrier's in-dialog requests come back to the public address.
+	// The Contact is ours: the carrier's in-dialog requests come back to the
+	// public address.
 	contact := to.uri()
 	if f := req.From(); f != nil {
 		contact.User = f.Address.User
@@ -303,8 +278,7 @@ func (s *Server) inviteToCarrier(req *sip.Request, tx sip.ServerTransaction, sna
 }
 
 // optionsToCarrier proxies an OPTIONS the switch sends to a carrier (a
-// gateway keepalive): forwarded to the carrier's first resolved address
-// with the signaling hidden, and the carrier's answer relayed back.
+// gateway keepalive).
 func (s *Server) optionsToCarrier(req *sip.Request, tx sip.ServerTransaction, snap *carrierSnapshot, carrier string) {
 	dest, ok := snap.carrierDest(carrier)
 	pub, pubOK := s.carrierSide(snap, carrier)

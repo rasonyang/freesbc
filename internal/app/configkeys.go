@@ -85,7 +85,6 @@ type configFile struct {
 	decoded bool
 }
 
-// document decodes the whole file, once.
 func (f *configFile) document() (any, error) {
 	if !f.decoded {
 		f.doc, f.docErr = config.DecodeAny(f.src)
@@ -184,7 +183,7 @@ func (f *configFile) masked(key config.SchemaKey, v any) any {
 	return mask("", v)
 }
 
-// ConfigSet writes one or more scalar keys in one edit of the file.
+// ConfigSet writes scalar keys in one edit of the file.
 func ConfigSet(opts EditOptions, pairs []KeyValue) (EditResult, error) {
 	var plan editPlan
 	written := map[string]any{}
@@ -210,7 +209,6 @@ func ConfigSet(opts EditOptions, pairs []KeyValue) (EditResult, error) {
 	return editConfig(opts, func([]byte, *config.Config) (editPlan, error) { return plan, nil })
 }
 
-// typedValue reads text as the key's type, for the file and for the result.
 func typedValue(key config.SchemaKey, text string) (val yamledit.Scalar, shown any, err error) {
 	switch key.Kind {
 	case config.KeyInt:
@@ -294,9 +292,9 @@ func findKey(name string) (config.SchemaKey, error) {
 	return key, &Error{Code: CodeUsage, Message: fmt.Sprintf("%q is not a key of the config", name), Hint: hint}
 }
 
-// editableKey is findKey for a command that changes the key. The lists and
-// the carrier map of edge have commands that know their entries. Each of
-// these commands shortens its hint when it is added.
+// editableKey is findKey for a command that changes the key. It refuses the
+// switch nodes and carriers of edge: their own commands are not in this build
+// yet.
 func editableKey(name string) (config.SchemaKey, error) {
 	const byHand = "edit the file by hand and run freesbc check; "
 	for _, owned := range []struct{ key, command string }{

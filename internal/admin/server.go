@@ -1,7 +1,5 @@
 // Package admin serves the operator HTTP surface: the embedded WebUI with its
-// login form and cookie sessions, a Prometheus /metrics endpoint, a JSON API
-// (status, calls, client and carrier registrations, switch nodes, carriers,
-// shield, drain, TLS, audit, health and read-only config views) and an
+// login form and cookie sessions, Prometheus /metrics, a JSON API and an
 // unauthenticated /healthz. /metrics and the API also accept bcrypt HTTP
 // Basic Auth. Drain is the only plane state it changes.
 // It imports only config; plane-side data arrives via the Deps closures
@@ -34,9 +32,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// Call is one active call as the admin surface sees it: plain metadata,
-// no SIP dialog or media session. app converts the planes' own records
-// into these.
+// Call is one active call: plain metadata, no SIP dialog or media session.
 type Call struct {
 	ID            string // admin call ID, distinct from the SIP Call-ID
 	CallID        string // A-leg SIP Call-ID, for correlating with traces
@@ -45,17 +41,17 @@ type Call struct {
 	StartUnixNano int64
 }
 
-// ShieldStats mirrors the shield's activity snapshot for the API/metrics.
+// ShieldStats is the shield's activity snapshot.
 type ShieldStats struct {
 	DropsByReason map[string]int64
-	// BansByKind is the live entries per ban table and BanAddsRejectedByKind
-	// the cumulative bans refused at its cap (kinds ip, udp_ip, udp_socket).
+	// Both are keyed by ban table (ip, udp_ip, udp_socket): the live entries,
+	// and the cumulative bans refused at the table's cap.
 	BansByKind            map[string]int
 	BanAddsRejectedByKind map[string]int64
 }
 
 // Deps are the live-data closures the admin surface reads. All must be safe
-// for concurrent use (they read already-synchronized structures).
+// for concurrent use.
 type Deps struct {
 	Calls       func() []Call
 	Ports       func() (inUse, total int)
@@ -70,9 +66,8 @@ type Deps struct {
 	// bound one (they differ behind 1:1 NAT). Nil lists none.
 	ListenerInfos func() []Listener
 	// Running returns the config snapshot the process started with, the
-	// baseline POST /api/config/validate compares a candidate against to
-	// list restart-only changes. Nil falls back to the store's current
-	// snapshot.
+	// baseline of POST /api/config/validate. Nil falls back to the store's
+	// current snapshot.
 	Running func() *config.Config
 	// Proxy reports the edge plane's counters; nil reports none.
 	Proxy func() ProxyStats
@@ -84,17 +79,13 @@ type Deps struct {
 	// the state changed. Nil on either makes /api/drain answer 404.
 	DrainState  func() (draining bool, since time.Time)
 	SetDraining func(on bool) (changed bool)
-	// TLSCert reports the served leaf of the top-level tls pair, when it was
-	// loaded, which listeners use it, and the cached outcome of the last
-	// periodic disk check. Nil or a zero Leaf means no listener loaded it.
+	// TLSCert reports the served leaf of the top-level tls pair. Nil or a zero
+	// Leaf means no listener loaded it.
 	TLSCert func() TLSCertInfo
-	// UseTLS ensures the shared top-level tls pair is loaded, records "admin"
-	// as a listener using it, and returns the GetCertificate callback the
-	// HTTPS listener serves from. Called by Run when allow_remote is set.
+	// UseTLS loads the shared top-level tls pair if needed, records "admin" as
+	// a listener using it, and returns the HTTPS listener's GetCertificate.
 	UseTLS func() (func(*tls.ClientHelloInfo) (*tls.Certificate, error), error)
-	// Reload reports the config watcher's last outcome: the pending
-	// restart-only keys, the last failed reload and which file is loaded. Nil
-	// reports none.
+	// Reload reports the config watcher's last outcome. Nil reports none.
 	Reload func() config.ReloadStatus
 	// Ready reports whether the edge has bound and is serving every socket.
 	// Nil reports not ready.
@@ -102,7 +93,7 @@ type Deps struct {
 
 	// Live-state snapshots (state.go). Each returns copies, never internal
 	// tables. A nil closure makes its endpoint answer 404.
-	//
+
 	// Registrations returns one page of the client bindings whose user part
 	// contains user (case-insensitive) and the total matching.
 	Registrations func(user string, limit, offset int) (page []Registration, total int)
@@ -119,9 +110,8 @@ type Deps struct {
 	// Carriers reports the resolution state of each configured carrier.
 	Carriers func() []Carrier
 
-	// Health returns the conditions active right now, derived from live
-	// state with no memory of its own (since and the history are the admin
-	// tracker's, health.go). Nil reports none.
+	// Health returns the conditions active right now, with no memory of its
+	// own (the tracker in health.go adds that). Nil reports none.
 	Health func() []HealthCondition
 }
 
@@ -140,13 +130,9 @@ type HEPStats struct {
 	Sent, Dropped, WriteErrors, EncodeErrors uint64
 }
 
-// ProxyStats is the edge proxy's operator-visible state: registrations,
-// dialogs, media sessions and the failure counters that distinguish "the
-// browser never reached us" from "it reached us and the handshake failed".
-//
-// Deliberately label-free apart from bounded sets (SIP method/transport,
-// response class): a Call-ID here would create a permanent time series per
-// call.
+// ProxyStats is the edge proxy's operator-visible state. Labels are bounded
+// sets only (SIP method, transport, response class, reason): a Call-ID here
+// would create a permanent time series per call.
 type ProxyStats struct {
 	ActiveRegistrations int64 `json:"active_registrations"`
 	// ActiveSubscriptions is the SUBSCRIBE dialogs the edge routes NOTIFYs
@@ -163,8 +149,8 @@ type ProxyStats struct {
 
 	RegistrationTotal   uint64 `json:"registration_total"`
 	RegistrationFailure uint64 `json:"registration_failure_total"`
-	// RegisterAuthFailures counts failed REGISTER credential attempts
-	// struck against their source (shield.register_ban).
+	// RegisterAuthFailures counts failed REGISTER credential attempts struck
+	// against their source (shield.register_ban).
 	RegisterAuthFailures uint64 `json:"register_auth_failures_total"`
 	// RegisterUnanswered counts REGISTER attempts a switch node left
 	// unanswered; RegisterBreakerRejects the REGISTERs answered 503
@@ -179,8 +165,7 @@ type ProxyStats struct {
 	RTPPacketsTx uint64 `json:"rtp_packets_tx_total"`
 	RTPBytesRx   uint64 `json:"rtp_bytes_rx_total"`
 	RTPBytesTx   uint64 `json:"rtp_bytes_tx_total"`
-	// RTPRejectedPublic and RTPRejectedPrivate are the RTP packets the media
-	// latch refused on the public and the private plane.
+	// The RTP packets the media latch refused, per plane.
 	RTPRejectedPublic  uint64 `json:"rtp_packets_rejected_public_total"`
 	RTPRejectedPrivate uint64 `json:"rtp_packets_rejected_private_total"`
 
@@ -189,47 +174,38 @@ type ProxyStats struct {
 	DTLSFailures           uint64 `json:"webrtc_dtls_failure_total"`
 	HandlerPanics          uint64 `json:"sip_handler_panics_total"`
 
-	// ParseFailures counts reads sipgo's parser rejected, by transport
-	// (UDP, TCP, TLS, WS, WSS, OTHER).
+	// ParseFailures counts reads sipgo's parser rejected, by transport (edge
+	// metricTransports).
 	ParseFailures map[string]uint64 `json:"sip_parse_failures_total"`
 
-	// UpgradeFailures counts WebSocket upgrades sipgo rejected, by
-	// transport (same label set as ParseFailures).
+	// UpgradeFailures counts WebSocket upgrades sipgo rejected, by transport.
 	UpgradeFailures map[string]uint64 `json:"sip_upgrade_failures_total"`
 
 	// PeerErrors counts sipgo transport and transaction errors triggered by a
-	// remote peer, by kind (stream_read, keepalive_pong, request_tx,
-	// stateless_400, response_tx).
+	// remote peer, by kind (edge peerErrorKindLabels).
 	PeerErrors map[string]uint64 `json:"sip_peer_errors_total"`
 
-	// StreamConnections is the open stream connections by transport (tcp,
-	// tls, ws, wss); StreamRefused counts connections refused at accept by
-	// reason (global_cap, ip_cap, banned, rate) and StreamClosed connections
-	// closed by policy by reason (idle, slow, oversize, malformed,
-	// handshake, rate, no_pong).
+	// Public stream connections: open ones by transport, those refused at
+	// accept by reason (edge streamRefusalLabels) and those closed by policy by
+	// reason (edge streamCloseLabels).
 	StreamConnections map[string]int64  `json:"stream_connections"`
 	StreamRefused     map[string]uint64 `json:"stream_refused_total"`
 	StreamClosed      map[string]uint64 `json:"stream_closed_total"`
 
-	// AdmissionDrops counts public requests the edge admission policy
-	// dropped silently, by reason (a fixed set: invite_not_admitted,
-	// register_enumeration, subscribe_not_admitted, message_not_admitted,
-	// dialogless_not_admitted, options_not_admitted, method_not_admitted,
-	// register_aor_locked).
+	// AdmissionDrops counts public requests the edge admission policy dropped
+	// silently, by reason (edge dropReasonLabels).
 	AdmissionDrops map[string]uint64 `json:"admission_drops_total"`
 
 	// StructureDrops counts public requests and responses the edge dropped
-	// silently over a structural cap, by limit (a fixed set: via, route,
-	// record_route, header_line, headers).
+	// silently over a structural cap, by limit.
 	StructureDrops map[string]uint64 `json:"structure_drops_total"`
 
-	// CallsEnded counts confirmed calls that ended, by reason (a fixed set,
-	// edge endReasonLabels).
+	// CallsEnded counts confirmed calls that ended, by reason (edge
+	// endReasonLabels).
 	CallsEnded map[string]uint64 `json:"calls_ended_total"`
 
 	// InviteRejects counts final responses the edge itself sent to an
-	// out-of-dialog INVITE, by reason (a fixed set, edge
-	// inviteRejectLabels).
+	// out-of-dialog INVITE, by reason (edge inviteRejectLabels).
 	InviteRejects map[string]uint64 `json:"invite_rejects_total"`
 
 	// InviteFailures counts out-of-dialog INVITEs that ended without a
@@ -237,12 +213,11 @@ type ProxyStats struct {
 	InviteFailures map[string]uint64 `json:"invite_failures_total"`
 
 	// RegisterBindingRejects counts 2xx REGISTER answers that recorded no
-	// binding, by reason (a fixed set, edge bindingRejectLabels).
+	// binding, by reason (edge bindingRejectLabels).
 	RegisterBindingRejects map[string]uint64 `json:"register_binding_rejected_total"`
 
-	// CredentialMismatches counts public INVITE, MESSAGE and SUBSCRIBE
-	// refused for a credential no binding at the source proved, by method
-	// (a fixed set, edge credMethodLabels).
+	// CredentialMismatches counts public INVITE, MESSAGE and SUBSCRIBE refused
+	// for a credential no binding at the source proved, by method.
 	CredentialMismatches map[string]uint64 `json:"credential_mismatch_total"`
 
 	// AckMissed counts 2xx ACKs that never arrived, by the plane that owed
@@ -253,15 +228,15 @@ type ProxyStats struct {
 	// "carrier/direction/method" (direction: inbound or outbound).
 	CarrierRequests map[string]uint64 `json:"carrier_requests_total"`
 
-	// CarrierRegistrations is the live switch-to-carrier registration
-	// count per carrier name.
+	// CarrierRegistrations is the live switch-to-carrier registrations per
+	// carrier name.
 	CarrierRegistrations map[string]int64 `json:"carrier_registrations"`
 }
 
-// Server is the admin HTTP server. It serves two optional doors from one
-// route table: the TCP HTTP/HTTPS door (when cfg != nil) with Host/Origin
-// guards, cookie/Basic auth and the WebUI, and the local unix control socket
-// door (when controlSocket != "") authorized by OS peer credentials.
+// Server is the admin HTTP server. It serves two optional doors from one route
+// table: TCP HTTP/HTTPS (when cfg != nil) with Host/Origin guards and
+// cookie/Basic auth, and the unix control socket (when controlSocket != "")
+// authorized by OS peer credentials.
 type Server struct {
 	cfg           *config.AdminConfig // the startup snapshot: admin is restart-only; nil when admin: is absent
 	tls           *config.TLSConfig   // top-level tls identity; served when cfg != nil && cfg.AllowRemote
@@ -275,9 +250,9 @@ type Server struct {
 	hosts    *hostPolicy      // accepted Host header values (nil when cfg == nil)
 	limiter  authLimiter      // per-source auth-failure rate limit
 	verified verifiedCreds    // credentials already verified by bcrypt
-	sessions sessionStore     // live cookie sessions (session.go)
-	audit    auditLog         // bounded ring of auth and drain events (audit.go)
-	health   healthTracker    // active conditions and their history (health.go)
+	sessions sessionStore     // live cookie sessions
+	audit    auditLog         // auth and drain events
+	health   healthTracker    // active conditions and their history
 	now      func() time.Time // test seam for the clock; nil is time.Now
 
 	allowUID func(uint32) bool                     // test seam for control-socket uid check; nil is defaultAllowUID
@@ -287,11 +262,9 @@ type Server struct {
 	metricsHandler http.Handler
 }
 
-// New builds the admin server from the optional startup admin section and the
-// top-level tls identity. Admin is restart-only, so cfg is never re-read from
-// the store. When cfg is nil, no TCP listener, host policy, limiter or session
-// table is used, and the server still runs the health tracker and (when set)
-// the control socket.
+// New builds the admin server. cfg is the startup admin section and is never
+// re-read from the store, because admin is restart-only. A nil cfg means no
+// TCP listener; the health tracker and the control socket still run.
 func New(cfg *config.AdminConfig, tlsCfg *config.TLSConfig, store *config.Store, deps Deps, log *slog.Logger, cfgPath string) *Server {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -311,20 +284,12 @@ func New(cfg *config.AdminConfig, tlsCfg *config.TLSConfig, store *config.Store,
 	return s
 }
 
-// NewControl builds an admin server with no TCP listener, suitable for serving
-// the control socket from Deps, a store and a config path alone.
-func NewControl(store *config.Store, deps Deps, log *slog.Logger, cfgPath string) *Server {
-	return New(nil, nil, store, deps, log, cfgPath)
-}
-
-// SetControlSocket configures the unix control socket path served by Run. An
-// empty path disables the control socket. Must be called before Run.
+// SetControlSocket sets the unix control socket path; empty disables it. Call
+// it before Run.
 func (s *Server) SetControlSocket(path string) {
 	s.controlSocket = path
 }
 
-// route defines one endpoint mounted on the TCP door and optionally on the
-// control-socket door.
 type route struct {
 	pattern string
 	handler http.HandlerFunc
@@ -332,7 +297,6 @@ type route struct {
 	control bool // mounted on the control-socket mux
 }
 
-// routes returns the single route table shared by the TCP and control doors.
 func (s *Server) routes() []route {
 	pprofHandler := http.NotFound
 	if s.cfg != nil && s.cfg.Pprof {
@@ -366,7 +330,6 @@ func (s *Server) routes() []route {
 	}
 }
 
-// handler composes the TCP mux with recoverMW, guardMW and per-route auth.
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range s.routes() {
@@ -379,8 +342,6 @@ func (s *Server) handler() http.Handler {
 	return s.recoverMW(s.guardMW(mux))
 }
 
-// controlHandler composes the control-socket mux with recoverMW and
-// controlAuthMW (OS peer-credential check, no guardMW and no requireAuth).
 func (s *Server) controlHandler() http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range s.routes() {
@@ -395,12 +356,10 @@ func (s *Server) controlHandler() http.Handler {
 // top-level tls identity is mandatory (validation enforces it).
 func (s *Server) useTLS() bool { return s.cfg != nil && s.cfg.AllowRemote && s.tls != nil }
 
-// Run starts the health ticker and whichever doors are configured (the unix
-// control socket when set, and the TCP HTTP/HTTPS listener when admin: is
-// configured), then serves until ctx is cancelled or the TCP listener fails.
-// Control-socket bind or serve failures log a WARN and never stop the process.
-// Run never returns before every goroutine it started has stopped and its own
-// socket file (if bound) has been removed.
+// Run serves the configured doors until ctx is cancelled or the TCP listener
+// fails. Control-socket bind or serve failures log a WARN and never stop the
+// process. Run never returns before every goroutine it started has stopped and
+// its own socket file has been removed.
 func (s *Server) Run(ctx context.Context) error {
 	var tcpSrv *http.Server
 	if s.cfg != nil {
@@ -419,8 +378,7 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 	}
 
-	// The tracker evaluates on a ticker once per process, with or without an
-	// admin: section; Run does not return before that goroutine has stopped.
+	// The tracker runs with or without an admin: section.
 	hctx, hcancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -506,38 +464,27 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 }
 
-// requireAuth wraps h with HTTP Basic Auth: constant-time username compare AND
-// bcrypt password compare, both evaluated before deciding (no timing oracle),
-// generic 401 on any failure (no user enumeration). /healthz is not wrapped.
+// requireAuth accepts a live session or HTTP Basic credentials. Username
+// (constant-time) and password (bcrypt) are both evaluated before deciding, so
+// there is no timing oracle, and every failure gets the same 401, so users
+// cannot be enumerated.
 //
-// Hardening: (1) a request with no Authorization header at all is rejected
-// 401 before any bcrypt work — paying a full KDF for a request that carries
-// no credentials is exactly the unauthenticated CPU-DoS the audit found. It
-// is not counted as a failure either: it guesses nothing, and a browser's
-// first request to the dashboard always looks like this. (2) Auth failures
-// are rate-limited per source (authFailLimit per authFailWindow, IPv6 per
-// /64): a slot is reserved under the limiter's lock BEFORE bcrypt runs, so
-// concurrent requests cannot all pass the check (audit P2-ADM-002); a
-// success refunds its slot. Once a source's budget is spent, further
-// requests get 429 without any bcrypt, bounding both brute force and the
-// KDF CPU one address can demand. (3) Credentials this process has already
-// verified are remembered (verifiedCreds), so an operator or the Prometheus
-// scrape that authenticated before keeps working while its address is
-// locked out by someone else's failures (loopback or a shared proxy).
-// Only an exact, previously verified header passes that way, so it gives a
-// guesser nothing.
+//   - A request with no credentials is refused before any bcrypt work: a full
+//     KDF for it would be an unauthenticated CPU DoS. It is not counted as a
+//     failure either: it guesses nothing, and a browser's first request always
+//     looks like this.
+//   - Failures are limited per source. A slot is reserved under the limiter's
+//     lock BEFORE bcrypt runs, so concurrent requests cannot all pass the
+//     check; a success refunds it. A source with no budget left gets 429
+//     without bcrypt, which bounds brute force and KDF CPU per address.
+//   - Credentials already verified are remembered (verifiedCreds), so an
+//     operator or a Prometheus scrape keeps working while its address is
+//     locked out by someone else's failures (loopback or a shared proxy).
+//     Only an exact, previously verified header passes that way, so it gives a
+//     guesser nothing.
 //
-// Auth events are audited (audit.go): login_ok on the first verification of
-// a credential (the verifiedCreds add, not a cached request), login_failed
-// for credentials that do not verify, login_limited for the first 429 of a
-// source's lockout window (the rest only count in
-// freesbc_admin_auth_failures_total, so a locked-out source cannot flush
-// the ring or flood the log). A request with no Authorization header is not
-// an event. Only the source IP is recorded, never the user, password, header
-// or hash.
-//
-// The user is always config.AdminUser; the hash is the startup snapshot's
-// (admin is restart-only, so there is no hot password rotation).
+// Only the first 429 of a source's lockout window is audited, so a locked-out
+// source cannot flush the ring or flood the log.
 func (s *Server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.hasSession(r) {
@@ -557,7 +504,7 @@ func (s *Server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
 		ip := remoteIP(r)
 		slot, ok, first := s.limiter.reserve(ip, s.clock())
 		if !ok {
-			// Every 429 counts; only the first of a lockout window is an event.
+			// Every 429 counts.
 			s.audit.count(AuditResultRateLimited)
 			if first {
 				s.audit.record(AuditLoginLimited, ip, AuditResultRateLimited)
@@ -582,12 +529,11 @@ func (s *Server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// noCredentials answers a request that carries neither a live session nor
-// Basic credentials. It runs no bcrypt and counts no failure. A browser
-// navigation is sent to the login page; another browser request (any
-// Sec-Fetch-Mode, such as fetch) gets a bare 401, so neither can raise the
-// native Basic dialog; a client with no Sec-Fetch-Mode (curl, Prometheus)
-// gets the Basic challenge.
+// noCredentials answers a request with neither a live session nor Basic
+// credentials. A browser navigation is sent to the login page; another browser
+// request (any Sec-Fetch-Mode, such as fetch) gets a bare 401, so neither can
+// raise the native Basic dialog; a client with no Sec-Fetch-Mode (curl,
+// Prometheus) gets the Basic challenge.
 func noCredentials(w http.ResponseWriter, r *http.Request) {
 	mode := r.Header.Get("Sec-Fetch-Mode")
 	switch {
@@ -600,12 +546,10 @@ func noCredentials(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
-// newHTTPServer builds the http.Server: IdleTimeout reclaims keep-alive
-// connections that would otherwise pile up fd/goroutine pairs indefinitely
-// (the unauthenticated /healthz is a favorite poll target, so idle
-// keep-alive is a real leak), and Read/WriteTimeout bound slow clients —
-// 30s leaves generous headroom for the 1MiB config validate POST. Extracted so a
-// test can pin the exact timeout set without waiting out any of them.
+// newHTTPServer sets IdleTimeout so idle keep-alive connections (the
+// unauthenticated /healthz is a favorite poll target) do not pile up fds and
+// goroutines, and Read/WriteTimeout to bound slow clients: 30s is ample for the
+// 1 MiB config validate POST.
 func (s *Server) newHTTPServer() *http.Server {
 	return &http.Server{
 		Addr:              s.cfg.Listen,
@@ -617,27 +561,21 @@ func (s *Server) newHTTPServer() *http.Server {
 	}
 }
 
-// authFailLimit, authFailWindow, and authFailMaxIPs bound the per-source
-// auth-failure rate limiter: a source is allowed authFailLimit failures per
-// authFailWindow; the next request from it within the window is answered
-// 429 instead of 401, and it stays 429 until the window rolls over.
-// authFailMaxIPs caps the tracked-source table so its state can never grow
-// without bound.
+// A source may fail authFailLimit times per authFailWindow. After that it gets
+// 429 until the window rolls over. authFailMaxIPs caps the tracked sources.
 const (
 	authFailLimit  = 10
 	authFailWindow = time.Minute
 	authFailMaxIPs = 4096
 )
 
-// authLimiter is the per-source auth-failure tracker behind requireAuth's
-// 429. The zero value is usable (the map is created lazily).
+// authLimiter tracks auth failures per source. The zero value is usable.
 //
 // Sources are keyed by limiterKey: an IPv4 address, or the /64 of an IPv6
-// one, since a single host usually controls a whole /64 (audit P2-ADM-003).
-// Expired windows are pruned whenever a new window starts — the request
-// stream itself is the cleanup clock. When the table is full the entry with
+// one, since a single host usually controls a whole /64. Expired windows are
+// pruned whenever a new window starts. When the table is full the entry with
 // the fewest failures (oldest first on a tie) is evicted, never the whole
-// table: clearing it let a flood of fresh sources reset an attacker's
+// table: clearing it would let a flood of fresh sources reset an attacker's
 // exhausted budget.
 type authLimiter struct {
 	mu    sync.Mutex
@@ -650,14 +588,12 @@ type authFailEntry struct {
 	denied   bool // a 429 for this window was already reported (audit)
 }
 
-// authSlot is one reservation made by reserve, for refund.
 type authSlot struct {
 	key   string
 	start time.Time
 }
 
-// limiterKey maps a source address to its limiter key: the unmapped IPv4
-// address, or the IPv6 /64. Anything unparsable is used verbatim.
+// limiterKey uses anything unparsable verbatim.
 func limiterKey(ip string) string {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {
@@ -670,32 +606,13 @@ func limiterKey(ip string) string {
 	return netip.PrefixFrom(addr.WithZone(""), 64).Masked().String()
 }
 
-// over reports whether ip has already exhausted its failure budget for the
-// current window — i.e. whether the next failure (or any further request)
-// from ip must be refused with 429. It does not change state.
-func (l *authLimiter) over(ip string, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	w, ok := l.perIP[limiterKey(ip)]
-	return ok && now.Sub(w.start) < authFailWindow && w.failures >= authFailLimit
-}
-
-// recordFail counts one auth failure for ip.
-func (l *authLimiter) recordFail(ip string, now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.countLocked(limiterKey(ip), now)
-}
-
-// reserve counts a failure for ip in advance, under the lock, unless its
-// budget is already spent (ok=false: answer 429). The caller refunds the
-// slot if the credentials turn out to be valid. Check and count are one
-// critical section, so N concurrent requests can take at most the
-// remaining budget between them.
+// reserve counts a failure for ip in advance, unless its budget is already
+// spent (ok=false: answer 429). The caller refunds the slot if the credentials
+// turn out to be valid. Check and count are one critical section, so N
+// concurrent requests can take at most the remaining budget between them.
 //
 // When ok is false, first reports whether this is the first denial in the
-// source's current window (the flag clears with the window), so the audit
-// log records one login_limited per lockout, not one per 429.
+// source's current window.
 func (l *authLimiter) reserve(ip string, now time.Time) (slot authSlot, ok, first bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -709,8 +626,8 @@ func (l *authLimiter) reserve(ip string, now time.Time) (slot authSlot, ok, firs
 	return authSlot{key: key, start: l.countLocked(key, now)}, true, false
 }
 
-// refund returns a reserved slot. A slot from a window that has since
-// rolled over is simply dropped: the new window never counted it.
+// refund returns a reserved slot. A slot from a window that has since rolled
+// over is dropped: the new window never counted it.
 func (l *authLimiter) refund(slot authSlot) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -720,16 +637,13 @@ func (l *authLimiter) refund(slot authSlot) {
 	}
 }
 
-// countLocked adds one failure to key's window, starting a new window (and
-// pruning / evicting) as needed. It returns the window's start.
+// countLocked returns the start of the window it counted the failure in.
 func (l *authLimiter) countLocked(key string, now time.Time) time.Time {
 	if l.perIP == nil {
 		l.perIP = make(map[string]authFailEntry)
 	}
 	w, ok := l.perIP[key]
 	if !ok || now.Sub(w.start) >= authFailWindow {
-		// New window for this key — sweep every expired entry while we're
-		// here, then enforce the cap.
 		for k, v := range l.perIP {
 			if now.Sub(v.start) >= authFailWindow {
 				delete(l.perIP, k)
@@ -745,8 +659,7 @@ func (l *authLimiter) countLocked(key string, now time.Time) time.Time {
 	return w.start
 }
 
-// evictLocked drops the entry that matters least: fewest failures, oldest
-// window on a tie. An exhausted source is therefore the last to go.
+// evictLocked makes an exhausted source the last to go.
 func (l *authLimiter) evictLocked() {
 	var victim string
 	var vw authFailEntry
@@ -759,9 +672,7 @@ func (l *authLimiter) evictLocked() {
 	delete(l.perIP, victim)
 }
 
-// verifiedCredsMax bounds how many distinct verified credentials are
-// remembered; verifiedCredsTTL is how long one is remembered after its last
-// use.
+// verifiedCredsTTL runs from a credential's last use.
 const (
 	verifiedCredsMax = 16
 	verifiedCredsTTL = time.Hour
@@ -797,8 +708,7 @@ func (v *verifiedCreds) digestLocked(hash, user, pass string) [sha256.Size]byte 
 	return d
 }
 
-// has reports whether (user, pass) was verified against hash before and is
-// still fresh, refreshing its last use.
+// has refreshes the last use of a credential it finds.
 func (v *verifiedCreds) has(hash, user, pass string) bool {
 	now := time.Now()
 	v.mu.Lock()
@@ -812,7 +722,6 @@ func (v *verifiedCreds) has(hash, user, pass string) bool {
 	return true
 }
 
-// add remembers (user, pass) as verified against hash.
 func (v *verifiedCreds) add(hash, user, pass string) {
 	now := time.Now()
 	v.mu.Lock()
@@ -834,8 +743,6 @@ func (v *verifiedCreds) add(hash, user, pass string) {
 	v.seen[d] = now
 }
 
-// remoteIP extracts the client's IP from RemoteAddr, falling back to the raw
-// string when it isn't host:port-shaped.
 func remoteIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -844,16 +751,12 @@ func remoteIP(r *http.Request) string {
 	return host
 }
 
-// recoverMW turns a handler panic into a 500 without leaking a stack trace
-// to the client; the stack is logged.
-// It also sets the security headers (nosniff, X-Frame-Options DENY,
-// Referrer-Policy no-referrer) on every response, errors included; the
-// UI-only Content-Security-Policy stays in handleUI. And it injects
-// Cache-Control: no-store on every response:
-// the API serves live state and, on /api/config/raw, the FULL config —
-// the admin password hash — none of which belongs in a
-// browser's on-disk cache. /healthz is exempt: it is static and is what
-// load balancers poll, where no-store would be noise.
+// recoverMW turns a handler panic into a 500 and logs the stack, which never
+// reaches the client. It also sets the security headers on every response,
+// errors included; the UI-only Content-Security-Policy stays in handleUI.
+// Cache-Control: no-store is there because /api/config/raw carries the admin
+// password hash, which does not belong in a browser's on-disk cache. /healthz
+// is exempt: it is static and load balancers poll it.
 func (s *Server) recoverMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -865,14 +768,11 @@ func (s *Server) recoverMW(next http.Handler) http.Handler {
 		}
 		defer func() {
 			if rec := recover(); rec != nil {
-				// http.ErrAbortHandler is the stdlib's signal to abort the
-				// response without logging or writing an error body; the
-				// net/http server itself handles it. Re-panic so that
-				// convention is honored instead of being swallowed here.
+				// The stdlib's signal to abort the response without logging or
+				// an error body; net/http handles it, so pass it on.
 				if rec == http.ErrAbortHandler {
 					panic(rec)
 				}
-				// The stack goes to the log only, never to the client.
 				s.log.Error("admin handler panic", "err", rec, "path", r.URL.Path, "stack", string(debug.Stack()))
 				http.Error(w, "internal error", http.StatusInternalServerError)
 			}
@@ -886,12 +786,6 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"status":"ok"}`))
 }
 
-// handleStatus, handleCalls, handleConfig, and handleConfigGet
-// are implemented in api.go. handleConfigRaw and handleConfigValidate are
-// implemented in config_validate.go. handleMetrics is implemented in
-// metrics.go. handleUI is implemented in webui.go.
-
-// clock returns the limiter's notion of now.
 func (s *Server) clock() time.Time {
 	if s.now != nil {
 		return s.now()
@@ -899,10 +793,8 @@ func (s *Server) clock() time.Time {
 	return time.Now()
 }
 
-// handlePprof serves net/http/pprof under /debug/pprof/ (admin.pprof). It
-// sits behind requireAuth like every other route. A CPU profile or trace
-// outlives the server's 30 s WriteTimeout, so those two lift the write
-// deadline for their own response.
+// handlePprof lifts the write deadline for a CPU profile or trace, which
+// outlives the server's 30 s WriteTimeout.
 func (s *Server) handlePprof(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/debug/pprof/profile", "/debug/pprof/trace":

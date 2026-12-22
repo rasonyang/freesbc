@@ -12,13 +12,8 @@ import (
 	"time"
 )
 
-// audit: P2-MED-001
-//
 // Close called while establish is still building the ICE mux/agent must
-// still tear the agent down. establish stores l.mux/l.agent without
-// checking for legClosed (webrtcleg.go:270-293), and Close snapshots the
-// handles only once (webrtcleg.go:525), so an agent created after Close is
-// never closed and its goroutines outlive the leg.
+// still tear the agent down: no goroutine outlives the leg.
 func TestAuditMED001CloseRacingEstablishLeaksICEAgent(t *testing.T) {
 	pool := newAuditPool("public", 24000, 24099, "127.0.0.1")
 	id, err := ProcessDTLSIdentity()
@@ -68,18 +63,13 @@ func TestAuditMED001CloseRacingEstablishLeaksICEAgent(t *testing.T) {
 	got, ok := auditWaitGoroutines(baseline, 2, 5*time.Second)
 	if !ok {
 		s := auditGoroutineSummary("pion/ice", "pion/transport", "media.(*WebRTCLeg)")
-		t.Errorf("FACT P2-MED-001: goroutines did not return to baseline after %d Close-during-establish legs: baseline=%d now=%d (+%d); stacks mentioning %v",
+		t.Errorf("goroutines did not return to baseline after %d Close-during-establish legs: baseline=%d now=%d (+%d); stacks mentioning %v",
 			n, baseline, got, got-baseline, s)
 	}
 }
 
-// audit: P2-MED-002
-//
-// The relay starts as soon as DTLS completes (webrtcsession.go:169-172);
-// the signalled a=fingerprint is checked only by a later, separate
-// VerifyFingerprint call (edge/media.go:249). Here the browser's DTLS
-// certificate does NOT match what it "signalled", and its SRTP still
-// reaches FreeSWITCH before anyone verifies.
+// A browser whose DTLS certificate does NOT match the fingerprint it
+// signalled must not get its SRTP relayed to FreeSWITCH.
 func TestAuditMED002MediaFlowsBeforeFingerprintVerified(t *testing.T) {
 	c := auditEstablishBrowserCall(t, 24100, 24139, 24140, 24179)
 
@@ -107,16 +97,13 @@ func TestAuditMED002MediaFlowsBeforeFingerprintVerified(t *testing.T) {
 		t.Fatalf("precondition: VerifyFingerprint(signalled) = %v, want ErrFingerprintMismatch", verr)
 	}
 	if delivered {
-		t.Errorf("FACT P2-MED-002: SRTP from a DTLS peer whose certificate does not match the signalled fingerprint was decrypted and delivered to the private side before VerifyFingerprint ran")
+		t.Errorf("SRTP from a DTLS peer whose certificate does not match the signalled fingerprint was decrypted and delivered to the private side before VerifyFingerprint ran")
 	}
 }
 
-// audit: P2-MED-003
-//
-// latch.seed (session.go:91-102) accepts any valid address with a
-// non-zero port. The unspecified address means hold (RFC 3264 §8.4), and
-// multicast, link-local and unspecified addresses are never a valid RTP
-// unicast destination learned from a public client's SDP.
+// The unspecified address means hold (RFC 3264 §8.4), and multicast,
+// link-local and unspecified addresses are never a valid RTP unicast
+// destination learned from a public client's SDP: latch.seed refuses them.
 func TestAuditMED003SeedAcceptsNonUnicastDestinations(t *testing.T) {
 	for _, s := range []string{
 		"0.0.0.0:4000",
@@ -132,20 +119,15 @@ func TestAuditMED003SeedAcceptsNonUnicastDestinations(t *testing.T) {
 			l := &latch{mode: LatchLoose}
 			l.seed(netip.MustParseAddrPort(s))
 			if dst := l.target(); dst != nil {
-				t.Errorf("FACT P2-MED-003: seed(%s) installed %v as the relay destination", s, dst)
+				t.Errorf("seed(%s) installed %v as the relay destination", s, dst)
 			}
 		})
 	}
 }
 
-// audit: P2-MED-003
-//
-// End to end: a public client's SDP names a loopback (resp. unspecified)
-// media address, and the SBC's public media socket relays FreeSWITCH
-// audio to a local service there. The fix must be policy-scoped: several
-// lab setups (and this package's tests) legitimately use loopback, so
-// this test records the reflection; it does not by itself say loopback
-// must always be refused.
+// End to end: when a public client's SDP names a loopback (resp.
+// unspecified) media address, FreeSWITCH audio must not be relayed to a
+// local service there.
 func TestAuditMED003SeedReflectsToLocalService(t *testing.T) {
 	for _, tc := range []struct{ name, bind, seedIP string }{
 		{"loopback", "127.0.0.1", "127.0.0.1"},
@@ -178,17 +160,14 @@ func TestAuditMED003SeedReflectsToLocalService(t *testing.T) {
 				}
 			}
 			if got {
-				t.Errorf("FACT P2-MED-003: relay sent RTP to %s:%d, a destination taken verbatim from the public side's SDP", tc.seedIP, vport)
+				t.Errorf("relay sent RTP to %s:%d, a destination taken verbatim from the public side's SDP", tc.seedIP, vport)
 			}
 		})
 	}
 }
 
-// audit: P2-MED-004
-//
-// One lastRx is shared by both directions (relay.go:77, :99-122). Side A
-// has gone away (BYE lost) while side B keeps streaming: the watchdog
-// must still reclaim the call, but B's packets keep refreshing lastRx.
+// Side A has gone away (BYE lost) while side B keeps streaming: the
+// watchdog must still reclaim the call.
 func TestAuditMED004OneWaySilenceNeverReclaimed(t *testing.T) {
 	pool := newAuditPool("audit", 24200, 24219, "127.0.0.1")
 	const timeout = 200 * time.Millisecond
@@ -223,16 +202,13 @@ func TestAuditMED004OneWaySilenceNeverReclaimed(t *testing.T) {
 	select {
 	case <-s.Done():
 	case <-time.After(window):
-		t.Errorf("FACT P2-MED-004: side A silent for %v (rtp_timeout %v) while side B streams; session was never reclaimed", window, timeout)
+		t.Errorf("side A silent for %v (rtp_timeout %v) while side B streams; session was never reclaimed", window, timeout)
 	}
 }
 
-// audit: P2-MED-006 (#402)
-//
-// LatchLoose once latched the first datagram from any source: an attacker
-// on another host sent one packet to the public port before the real phone
-// and took the call's audio until the phone spoke. Now a datagram that is
-// not RTP never reaches the latch (it is counted as a refusal), and an
+// An attacker on another host that sends to the public port before the real
+// phone must not take the call's audio on a LatchLoose side. A datagram that
+// is not RTP never reaches the latch (it is counted as a refusal), and an
 // unvouched source's RTP packets latch only after LatchProbation in a row,
 // so a short burst latches nothing. The phone's packets from its exact SDP
 // address latch at once, and FreeSWITCH audio goes to the phone, never to
@@ -240,9 +216,8 @@ func TestAuditMED004OneWaySilenceNeverReclaimed(t *testing.T) {
 func TestAuditMED006LooseLatchFirstPacketHijack(t *testing.T) {
 	pool := newAuditPool("audit", 24220, 24239, "")
 	// A loopback lab: the phone and FreeSWITCH both sit on 127.0.0.1, so
-	// their SDP-seeded destinations are loopback. Since the P2-MED-003 fix
-	// (afcae81) a pool sends to a loopback SDP address only when it allows
-	// loopback, and without that FreeSWITCH, which never sends first here,
+	// their SDP-seeded destinations are loopback. A pool sends to a loopback
+	// SDP address only when it allows loopback, and without that FreeSWITCH, which never sends first here,
 	// would have no destination and could hear nobody at all.
 	pool.loopback.Store(true)
 	s, err := AllocateAcross(pool.PlanePool, pool.PlanePool, SessionConfig{Latch: [2]LatchMode{LatchLoose, LatchStrict}, Timeout: 5 * time.Second})
@@ -271,10 +246,10 @@ func TestAuditMED006LooseLatchFirstPacketHijack(t *testing.T) {
 	eventually(t, "the junk datagram counted", func() bool { return s.Stats().A.RTPRejected == 1 })
 	time.Sleep(50 * time.Millisecond) // let the RTP burst land too
 	if _, ok := s.rtp[SideA].latchedHost(); ok {
-		t.Fatalf("P2-MED-006: the attacker latched the public side: dest %v", s.SendTarget(SideA))
+		t.Fatalf("the attacker latched the public side: dest %v", s.SendTarget(SideA))
 	}
 	if st := s.Stats().A; st.RTPPacketsRx != 0 || st.RTPRejected != 1 {
-		t.Errorf("P2-MED-006: probation packets relayed or refused: %+v", st)
+		t.Errorf("probation packets relayed or refused: %+v", st)
 	}
 
 	buf := make([]byte, 1500)
@@ -301,20 +276,18 @@ func TestAuditMED006LooseLatchFirstPacketHijack(t *testing.T) {
 	attackerHeard := err == nil && rtpPayload(buf[:n]) == "fs-audio"
 
 	if !phoneHeard {
-		t.Errorf("P2-MED-006: after the attacker's burst from 127.0.0.2, the signalled phone (%s) is never relayed to FreeSWITCH", phone.LocalAddr())
+		t.Errorf("after the attacker's burst from 127.0.0.2, the signalled phone (%s) is never relayed to FreeSWITCH", phone.LocalAddr())
 	}
 	if !phoneGotAudio {
-		t.Errorf("P2-MED-006: FreeSWITCH audio did not reach the phone")
+		t.Errorf("FreeSWITCH audio did not reach the phone")
 	}
 	if attackerHeard {
-		t.Errorf("P2-MED-006: FreeSWITCH audio is delivered to the attacker 127.0.0.2, not the phone")
+		t.Errorf("FreeSWITCH audio is delivered to the attacker 127.0.0.2, not the phone")
 	}
 }
 
-// audit: P2-MED-011
-//
-// After a hot reload shrinks the port range, Stats reports inUse from the
-// old reservations against the new total (portpool.go:154-170).
+// After a hot reload shrinks the port range, Stats must not report more in
+// use than the new total.
 func TestAuditMED011StatsInUseExceedsTotalAfterShrink(t *testing.T) {
 	pool := newAuditPool("audit", 24240, 24251, "127.0.0.1") // 6 pairs
 	var pairs []*portPair
@@ -334,15 +307,12 @@ func TestAuditMED011StatsInUseExceedsTotalAfterShrink(t *testing.T) {
 	pool.setRange(24240, 24243) // 2 pairs
 	inUse, total := pool.Stats()
 	if inUse > total {
-		t.Errorf("FACT P2-MED-011: Stats after range shrink reports inUse=%d > total=%d", inUse, total)
+		t.Errorf("Stats after range shrink reports inUse=%d > total=%d", inUse, total)
 	}
 }
 
-// audit: P2-MED-007
-//
-// SRTP protect/unprotect once passed nil dst/header to pion, so each packet
-// allocated. With a caller-supplied destination (the *Into methods) the
-// per-packet cost is zero; this reports it.
+// With a caller-supplied destination (the *Into methods) SRTP
+// protect/unprotect allocates nothing per packet.
 func TestAuditMED007SRTPAllocsPerPacket(t *testing.T) {
 	key := newTestKey()
 	send, err := newTestCtx(key)
@@ -384,20 +354,17 @@ func TestAuditMED007SRTPAllocsPerPacket(t *testing.T) {
 		}
 		j++
 	})
-	t.Logf("P2-MED-007: allocs/packet protect=%.1f unprotect=%.1f", protectAllocs, unprotectAllocs)
+	t.Logf("allocs/packet protect=%.1f unprotect=%.1f", protectAllocs, unprotectAllocs)
 	if protectAllocs > 0 || unprotectAllocs > 0 {
-		t.Errorf("FACT P2-MED-007: per-packet heap allocations on the SRTP relay path: protect=%.1f unprotect=%.1f", protectAllocs, unprotectAllocs)
+		t.Errorf("per-packet heap allocations on the SRTP relay path: protect=%.1f unprotect=%.1f", protectAllocs, unprotectAllocs)
 	}
 }
 
-// audit: P3-MED-001
-//
 // Found by FuzzAuditSRTPUnprotect (corpus entry
 // testdata/fuzz/FuzzAuditSRTPUnprotect/666d63480a603d0b). A plaintext RTP
-// packet carrying a non-RFC-8285 header extension of length 0 (RFC 3550
-// §5.3.1 allows any profile and length 0) is accepted by protectRTP, but the SRTP it produces fails
-// unprotectRTP under the same key. On an RTP→SRTP interworking call the
-// relay (relay.go:80-89) forwards such packets as undecryptable SRTP.
+// packet with a non-RFC-8285 header extension of length 0 (RFC 3550 §5.3.1
+// allows any profile and length 0) must not become SRTP that nobody can
+// unprotect.
 func TestAuditMED_P3_001SRTPRoundTripEmptyHeaderExtension(t *testing.T) {
 	key := newTestKey()
 	// V=2, X=1, then the minimised fuzz input: extension profile 0xC2DE
@@ -412,6 +379,6 @@ func TestAuditMED_P3_001SRTPRoundTripEmptyHeaderExtension(t *testing.T) {
 	}
 	got, ok := recv.unprotectRTP(prot)
 	if !ok || string(got) != string(pkt) {
-		t.Errorf("FACT P3-MED-001: RTP with a zero-length 0xC2DE header extension: protectRTP ok, unprotectRTP ok=%v equal=%v", ok, string(got) == string(pkt))
+		t.Errorf("RTP with a zero-length 0xC2DE header extension: protectRTP ok, unprotectRTP ok=%v equal=%v", ok, string(got) == string(pkt))
 	}
 }

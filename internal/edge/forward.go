@@ -14,42 +14,27 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// This file holds the RFC 3261 §16 proxy mechanics: Via insertion and
-// removal, Record-Route, Route-set processing, and the response relay.
-//
-// The rule that shapes all of it: FreeSBC is a proxy, so Call-ID, From,
-// To, CSeq and every tag pass through byte-for-byte. Only the hop-by-hop
-// headers — Via, Route, Record-Route, Max-Forwards, Contact — are the
-// proxy's to touch, plus the SDP body, which it must rewrite because it
-// anchors the media.
+// This file holds the RFC 3261 §16 proxy mechanics. FreeSBC is a proxy, so
+// Call-ID, From, To, CSeq and every tag pass through; only the hop-by-hop
+// headers (Via, Route, Record-Route, Max-Forwards, Contact) are the proxy's to
+// touch, plus the SDP body, because it anchors the media. Toward a public
+// party topology hiding masks more (hide.go).
 
-// errMaxForwards is returned when a request has looped enough.
 var errMaxForwards = errors.New("proxy: max forwards reached")
 
 // prepareForward turns an inbound request into the request FreeSBC will
-// send on the far side. It returns the new request; the caller sets the
-// body and sends it.
-//
-// Steps, in RFC 3261 §16.6 order:
-//  1. clone, so the inbound request stays intact for the response path;
-//  2. record the sender's real source in ITS Via (received/rport), which
-//     is what lets the response find its way back through NAT;
-//  3. strip our own Route values (we are the hop they name), and drop
-//     the extensions the proxy cannot carry (sanitizeExtensions);
-//  4. refuse a request that arrived with Max-Forwards 0, else decrement;
-//  5. add Record-Route so in-dialog traffic keeps traversing us;
-//  6. add our own Via with a fresh branch;
-//  7. pin the outbound socket and destination.
+// send on the far side (RFC 3261 §16.6). It works on a clone, so the inbound
+// request stays intact for the response path; the caller sets the body and
+// sends it.
 func (s *Server) prepareForward(req *sip.Request, from, to side, dest string, recordRoute bool) (*sip.Request, error) {
 	out := req.Clone()
 
 	annotateVia(out, req.Source())
 	s.stripOwnRoutes(out)
 	sanitizeExtensions(out)
-	// Hardening: no X-FreeSBC-* header is ever forwarded as received. They
-	// are stripped on arrival; a switch that echoes one must not pass it
-	// toward a public client. Whatever FreeSBC itself adds for the switch
-	// is added after this returns.
+	// No X-FreeSBC-* header is ever forwarded as received: a switch that
+	// echoes one must not pass it toward a public client. Whatever FreeSBC
+	// itself adds for the switch is added after this returns.
 	stripInternalHeaders(out)
 
 	// RFC 3261 §16.3 step 3 rejects only a request that ARRIVES with zero;
@@ -77,14 +62,11 @@ func (s *Server) prepareForward(req *sip.Request, from, to side, dest string, re
 		// different transports (ws/wss on the public side, udp on the
 		// private one), so ONE Record-Route value cannot describe both.
 		//
-		// Order is what makes it work. A UAS builds its route set from the
-		// request's Record-Route list in order (RFC 3261 §12.1.1), so the
-		// TOP value must name the interface facing the request's
-		// DESTINATION. A UAC builds its route set from the response's list
-		// in reverse (§12.1.2), so the BOTTOM value must name the
-		// interface facing the request's ORIGIN. Prepending the origin's
-		// value first and the destination's second lands them that way
-		// round.
+		// A UAS builds its route set from the request's Record-Route list
+		// in order (RFC 3261 §12.1.1), so the TOP value must name the
+		// interface facing the request's DESTINATION. A UAC builds its
+		// route set from the response's list in reverse (§12.1.2), so the
+		// BOTTOM value must name the interface facing the request's ORIGIN.
 		out.PrependHeader(from.recordRoute())
 		out.PrependHeader(to.recordRoute())
 	}
@@ -95,11 +77,11 @@ func (s *Server) prepareForward(req *sip.Request, from, to side, dest string, re
 	out.SetDestination(dest)
 	if to.laddr.IP != nil && to.laddr.Port > 0 {
 		// Pin the sending socket. sipgo's transport layer looks a
-		// connection up by this local address first (see
-		// TransportLayer.ClientRequestConnection), which is how a request
-		// toward a UDP phone leaves through the same public listener the
-		// phone's NAT pinhole points at, and a request toward FreeSWITCH
-		// leaves through the private socket FreeSWITCH already talks to.
+		// connection up by this local address first
+		// (TransportLayer.ClientRequestConnection), so a request toward a
+		// UDP phone leaves through the same public listener the phone's NAT
+		// pinhole points at, and one toward the switch through the private
+		// socket.
 		out.Laddr = to.laddr
 	} else {
 		out.Laddr = sip.Addr{}
@@ -135,9 +117,7 @@ func annotateVia(req *sip.Request, source string) {
 }
 
 // stripOwnRoutes removes leading Route values that name FreeSBC itself.
-// There may be two of them (see the double Record-Route above), and after
-// a transport change the pair is exactly what an in-dialog request from
-// either endpoint carries.
+// There may be two of them (the double Record-Route of prepareForward).
 func (s *Server) stripOwnRoutes(req *sip.Request) {
 	for {
 		r := req.Route()
@@ -148,35 +128,25 @@ func (s *Server) stripOwnRoutes(req *sip.Request) {
 	}
 }
 
-// noBuild is a ClientRequestOption that does nothing.
-//
-// Passing any option to sipgo's TransactionRequest suppresses its default
-// request-building pass, which would otherwise add its own Via, From, To,
-// Call-ID and CSeq. A proxy must send exactly the headers it assembled —
-// especially the Via it built and the Call-ID it is forwarding unchanged —
-// so "do nothing" is precisely the behaviour wanted.
+// noBuild is a ClientRequestOption that does nothing. Passing any option to
+// sipgo's TransactionRequest suppresses its default request-building pass,
+// which would otherwise add its own Via, From, To, Call-ID and CSeq.
 func noBuild(*sipgo.Client, *sip.Request) error { return nil }
 
 // popOwnVia removes the top Via from a response, but only when it is
 // actually ours, and reports whether the result can still be forwarded.
 //
-// RFC 3261 §16.7 step 3 requires the check: a proxy compares the top Via
-// against its own value and discards the response if it does not match.
-// Removing it unconditionally is what a naive implementation does, and it
-// is wrong in a way that shows up against real switches — sofia sends its
-// 100 Trying with ONLY the topmost Via, so a blind pop leaves the response
-// with no Via at all and the requester's transaction layer cannot match
-// it.
+// RFC 3261 §16.7 step 3 requires the check, and a blind pop fails against
+// real switches: sofia sends its 100 Trying with ONLY the topmost Via, which
+// would leave the response with no Via at all.
 //
 // "Ours" is the advertised sent-by (isSelfVia) or, when branch is not empty,
 // the branch FreeSBC put on the request this answers, whatever the sent-by.
 // The branch is what a NAT SIP ALG leaves alone while it rewrites the host
 // of FreeSBC's own address inside the message, and it is as good a proof as
 // the sent-by: it is random, per request, and sipgo already matched the
-// response to its client transaction on it. A top Via with another branch is
-// refused as before. An empty branch (not known) keeps the exact check.
-//
-// ok=false means the response must not be forwarded.
+// response to its client transaction on it. An empty branch (not known) keeps
+// the exact check.
 //
 // allowEmpty is for a response about to get the requester's own Vias back
 // (respToSwitch, hide.go): nothing needs to be left to route by.
@@ -186,15 +156,12 @@ func (s *Server) popOwnVia(res *sip.Response, allowEmpty bool, branch string) (o
 		return false
 	}
 	if !s.topo.isSelfVia(top) && !(branch != "" && viaBranch(top) == branch) {
-		// Not our Via: the response does not belong to a request we sent.
 		return false
 	}
 	res.RemoveHeader("Via")
-	// After popping ours there must be a Via left to route by.
 	return allowEmpty || res.Via() != nil
 }
 
-// viaBranch is the branch parameter of a Via, or "".
 func viaBranch(v *sip.ViaHeader) string {
 	if v == nil || v.Params == nil {
 		return ""
@@ -203,8 +170,7 @@ func viaBranch(v *sip.ViaHeader) string {
 	return b
 }
 
-// topBranch is the branch of the request's top Via — the one FreeSBC added
-// to a request it forwards — or "".
+// topBranch is the branch of the request's top Via, or "".
 func topBranch(req *sip.Request) string {
 	if req == nil {
 		return ""
@@ -236,14 +202,12 @@ func (u *unroutableLog) take(now time.Time) (suppressed int, ok bool) {
 	return suppressed, true
 }
 
-// logUnroutable records a response dropped by popOwnVia: a WARN, at most one
-// a minute. res is the response as received (its top Via not yet popped);
-// branch is the one FreeSBC put on the forwarded request. reason says why:
-// "not_ours" (the top Via is neither FreeSBC's advertised address nor carries
-// that branch, which is how a misrouted response or an ALG rewriting the
-// branch looks) or "no_via_below" (it was ours but nothing was left to route
-// by). branch_matches says whether the top Via's branch equals the forwarded
-// request's. At Debug this was invisible.
+// logUnroutable records a response dropped by popOwnVia. res is the response
+// as received (its top Via not yet popped); branch is the one FreeSBC put on
+// the forwarded request. The logged reason is "not_ours" (the top Via is
+// neither FreeSBC's advertised address nor carries that branch, which is how
+// a misrouted response or an ALG rewriting the branch looks) or
+// "no_via_below" (it was ours but nothing was left to route by).
 func (s *Server) logUnroutable(res *sip.Response, branch string) {
 	sentBy, topB, reason := "", "", "not_ours"
 	matches := false
@@ -265,33 +229,23 @@ func (s *Server) logUnroutable(res *sip.Response, branch string) {
 	}
 }
 
-// errResponseDropped reports a response that cannot be routed back: its
-// top Via is not ours, or popping ours left none, or it is a public party's
-// response over a structural cap (structcap.go). Every relay loop treats
-// it the same way — keep pumping — which is why it is a sentinel rather
-// than each loop's own bool.
+// errResponseDropped reports a response that cannot be routed back
+// (popOwnVia), or a public party's response over a structural cap
+// (structcap.go). Every relay loop keeps pumping on it.
 var errResponseDropped = errors.New("proxy: response cannot be routed back")
 
 // relayResponseHide forwards one response of a forwarded request back
-// through the server transaction, toward whoever sent the original.
-//
-// This is the whole of the mechanics every relay loop shares: clone (the
-// far end's response must stay intact for the transaction layer), pop our
-// own Via, apply the topology-hiding rewrite mode selects (hide.go), let the
-// caller rewrite what it owns, then send it to the request's transport
-// SOURCE (symmetric response routing, RFC 3581) and count it. Everything
-// else in the response is the far end's and is left alone, except the Allow
-// and Supported values the proxy cannot carry (sanitizeExtensions).
+// through the server transaction, to the request's transport SOURCE
+// (symmetric response routing, RFC 3581). It works on a clone: the far end's
+// response must stay intact for the transaction layer.
 //
 // fwd is the request FreeSBC forwarded (orig is the one it received): its top
-// Via branch is what popOwnVia accepts whatever the sent-by of the response's
-// top Via says.
+// Via branch is what popOwnVia accepts.
 //
-// adapt runs on the clone after the Via is popped, the rewrite applied and
-// the destination set, before anything is sent, and is the last to change
-// it. It is where each loop rewrites the Contact and the SDP body; the error
-// it returns is the caller's own (a failed media negotiation), and aborts
-// the relay without sending or counting anything.
+// adapt runs last before anything is sent; each loop rewrites the Contact and
+// the SDP body there. The error it returns is the caller's own (a failed
+// media negotiation), and aborts the relay without sending or counting
+// anything.
 //
 // A failure to send is logged, not returned: the transaction layer owns
 // retransmission, and there is nothing a relay loop can do about it.
@@ -331,13 +285,9 @@ func (s *Server) relayResponseHide(orig, fwd *sip.Request, tx sip.ServerTransact
 // request: send it on, pump every response back, return the final one.
 //
 // It blocks until a final response, the transaction dies, or ctx is
-// cancelled — which is correct for a handler goroutine: sipgo runs each
-// request on its own goroutine, and the transaction layer, not this loop,
-// owns retransmission.
-//
-// mode is the topology-hiding rewrite of the responses (hide.go) and adapt
-// is for a request whose final response needs more (the carrier REGISTER's
-// Contact).
+// cancelled. That is correct for a handler goroutine: sipgo runs each
+// request on its own goroutine, and the transaction layer owns
+// retransmission.
 func (s *Server) forwardAndRelay(ctx context.Context, req *sip.Request, tx sip.ServerTransaction, out *sip.Request,
 	mode respHide, adapt func(out *sip.Response) error) (*sip.Response, error) {
 	clTx, err := s.clientTx(ctx, out)
@@ -350,11 +300,9 @@ func (s *Server) forwardAndRelay(ctx context.Context, req *sip.Request, tx sip.S
 		select {
 		case res, ok := <-responses:
 			if !ok {
-				// sipgo never closes this channel — it ends a transaction
-				// through Done() — so this arm is unreachable. A closed
-				// channel is permanently ready, so stop selecting on it and
-				// let the loop end the way it ends for any transaction
-				// that produced no further response.
+				// sipgo never closes this channel (it ends a transaction
+				// through Done()), so this arm is unreachable. A closed
+				// channel is permanently ready, so stop selecting on it.
 				responses = nil
 				continue
 			}
@@ -382,14 +330,10 @@ var errNoFlow = errors.New("proxy: no connection to the client")
 //
 // A client on a stream transport is reachable only through the connection
 // it opened: it is usually behind NAT, its Contact is no address to dial,
-// and RFC 5626 §5.3 says a request for it uses its flow. sipgo, when the
-// pool has no connection, dials the destination instead. That must never
-// happen toward a client, so the request fails here and the caller answers
-// as for any transport failure (480 or 408 to an INVITE, nothing sent for
-// the rest).
+// and RFC 5626 §5.3 says a request for it uses its flow. sipgo would dial the
+// destination instead, which must never happen toward a client.
 //
-// The one exception is a tcp or tls carrier: its destination is an address
-// FreeSBC resolved from edge.carriers, so a missing connection is dialed
+// The one exception is a tcp or tls carrier: a missing connection is dialed
 // here (carrierconn.go) with that carrier's TLS settings, never by sipgo.
 func (s *Server) requireFlow(ctx context.Context, req *sip.Request) error {
 	network := sip.NetworkToLower(req.Transport())
@@ -418,11 +362,8 @@ func (s *Server) clientTx(ctx context.Context, req *sip.Request) (sip.ClientTran
 }
 
 // writeRequest sends a request outside any transaction (an ACK), after
-// requireFlow.
-//
-// The deadline bounds the carrier dial requireFlow may make, which only a
-// stream transport can need: requireFlow passes every other request without
-// looking at ctx, so a UDP ACK is sent without building one.
+// requireFlow. The deadline bounds the carrier dial requireFlow may make,
+// which only a stream transport can need.
 func (s *Server) writeRequest(req *sip.Request) error {
 	if streamIndex(sip.NetworkToLower(req.Transport())) >= 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*streamHandshakeTimeout)

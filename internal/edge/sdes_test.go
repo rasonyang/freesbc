@@ -2,11 +2,13 @@ package edge
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -770,7 +772,7 @@ func TestSDESKeysNeverLogged(t *testing.T) {
 	logs := buf.String()
 	mu.Unlock()
 	for _, c := range []sdp.Crypto{own, fsbc} {
-		key := strings.TrimPrefix(c.Value(), fmt.Sprintf("%d %s inline:", c.Tag, c.Suite))
+		key := base64.StdEncoding.EncodeToString(slices.Concat(c.Key, c.Salt))
 		if key != "" && strings.Contains(logs, key) {
 			t.Errorf("a key (%s) was logged", c)
 		}

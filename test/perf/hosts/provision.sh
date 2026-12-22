@@ -160,7 +160,6 @@ base_packages() {
 		bsdextrautils jq openssl python3 tar xz-utils gzip perl
 }
 
-iface_has() { ip -o -4 addr show dev "$NET_IF" | grep -q " $1/"; }
 has_ip() { ip -o -4 addr show | grep -q " $1/"; }
 
 render_kit() {

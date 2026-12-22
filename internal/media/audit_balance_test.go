@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// audit: P3-MED-BALANCE
-//
 // Port-pool and goroutine balance across the media layer's exit paths:
 // normal Close, Close before Start, Start after Close, partial
 // AllocateAcross failure, silence timeout, WebRTC handshake timeout,

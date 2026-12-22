@@ -14,8 +14,6 @@ type reloadJSON struct {
 	Keys  []string `json:"keys"`
 }
 
-// mutationFlags registers the flags every command that edits the config file
-// takes, and returns the options they fill.
 func mutationFlags(fs *flag.FlagSet) *app.EditOptions {
 	opts := &app.EditOptions{}
 	fs.StringVar(&opts.Path, "c", "freesbc.yaml", "path to config file")
@@ -32,7 +30,6 @@ func mutationFlags(fs *flag.FlagSet) *app.EditOptions {
 	return opts
 }
 
-// runMutation runs one edit of the config file and prints its outcome.
 func (c *cliCtx) runMutation(opts *app.EditOptions, edit func(app.EditOptions) (app.EditResult, error)) int {
 	res, err := edit(*opts)
 	var result map[string]any

@@ -54,7 +54,7 @@ func shortSocket(t *testing.T) string {
 // serveControl runs a control server for cfg until the test ends.
 func serveControl(t *testing.T, cfg, sock string, store *config.Store, deps admin.Deps) {
 	t.Helper()
-	srv := admin.NewControl(store, deps, slog.New(slog.NewTextHandler(io.Discard, nil)), cfg)
+	srv := admin.New(nil, nil, store, deps, slog.New(slog.NewTextHandler(io.Discard, nil)), cfg)
 	srv.SetControlSocket(sock)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

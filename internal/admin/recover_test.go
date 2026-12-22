@@ -31,7 +31,6 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-// audit: P2-ADM-006
 // A recovered handler panic is answered 500 without a stack in the body,
 // but the log line must carry the stack: without it the panic site is
 // lost.
