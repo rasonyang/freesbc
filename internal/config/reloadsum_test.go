@@ -2,9 +2,11 @@ package config
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -189,6 +191,59 @@ func TestWatchReportsNoPasswordHash(t *testing.T) {
 			// The salt and digest, however much of the prefix survived.
 			if strings.Contains(all, hash[7:20]) {
 				t.Errorf("the hash is reported:\n%s", all)
+			}
+		})
+	}
+}
+
+// A bad edge.carriers entry reports its line in the file (never a position
+// relative to the entry) in reload.problems, reload.last_error and the log.
+func TestWatchCarrierErrorReportsFileLine(t *testing.T) {
+	posRe := regexp.MustCompile(`\[\d+:\d+\]`)
+	const base = "public: { ip: 203.0.113.7 }\n" +
+		"private: { ip: 10.77.0.2 }\n" +
+		"edge:\n" +
+		"  switch: [10.77.0.10:5060]\n" +
+		"  listen: { udp: 5060 }\n" +
+		"  carriers:\n" +
+		"    first: sip.example.com\n"
+	baseLines := strings.Count(base, "\n") // 7
+
+	cases := []struct {
+		name    string
+		tail    string
+		key     string
+		line    int
+		wantMsg string
+		wantLog string
+	}{
+		{"unknown field", "    second:\n      host: sip.example.net\n      prot: tcp\n", "edge.carriers.second", baseLines + 3, `unknown field "prot"`, `unknown field \"prot\"`},
+		{"wrong type", "    second:\n      host: sip.example.net\n      transport: [1]\n", "edge.carriers.second.transport", baseLines + 3, "want a string", "want a string"},
+		{"sequence entry", "    second: [1, 2]\n", "edge.carriers.second", baseLines + 1, `want "host[:port]" or a mapping`, "mapping of host"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := startReloadRig(t, minimalYAML, nil, nil)
+			bad := base + c.tail
+			r.write(t, bad)
+			st := r.wait(t, func(st ReloadStatus) bool { return st.FailedSHA256 == Sum([]byte(bad)) })
+			if len(st.Problems) != 1 {
+				t.Fatalf("problems = %+v, want 1", st.Problems)
+			}
+			p := st.Problems[0]
+			if p.Code != CodeInvalidConfig || p.Key != c.key || p.Line != c.line || !strings.Contains(p.Message, c.wantMsg) {
+				t.Errorf("problem = %+v, want key=%q line=%d msg containing %q", p, c.key, c.line, c.wantMsg)
+			}
+			wantLine := fmt.Sprintf("line %d: %s:", c.line, c.key)
+			if !strings.Contains(st.LastError, wantLine) || !strings.Contains(st.LastError, c.wantMsg) {
+				t.Errorf("last_error = %q, want %q and %q", st.LastError, wantLine, c.wantMsg)
+			}
+			waitFor(t, time.Second, func() bool {
+				return r.logged("config reload failed", wantLine, c.wantLog)
+			})
+			if posRe.MatchString(p.Message) || posRe.MatchString(st.LastError) || posRe.MatchString(r.logs.String()) {
+				t.Errorf("relative position leaked: problem=%q last_error=%q logs=%q", p.Message, st.LastError, r.logs.String())
 			}
 		})
 	}

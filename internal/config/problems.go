@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/goccy/go-yaml"
+	"github.com/goccy/go-yaml/ast"
 )
 
 // Problem codes.
@@ -44,6 +45,52 @@ type parseError struct {
 
 func (e *parseError) Error() string { return e.text }
 func (e *parseError) Unwrap() error { return e.err }
+
+// carrierError is a YAML decode error inside an edge.carriers entry. Its line
+// is a line of the config file (not relative to the entry), and CarrierMap
+// attaches the entry name so check, check --json and reload reports all name
+// the entry and line.
+type carrierError struct {
+	carrier string
+	field   string
+	line    int
+	msg     string
+	node    ast.Node // entry value node; used by CarrierMap to look up carrier
+}
+
+func (e *carrierError) key() string {
+	if e.carrier == "" || !carrierName.MatchString(e.carrier) {
+		return "edge.carriers"
+	}
+	if e.field != "" {
+		return "edge.carriers." + e.carrier + "." + e.field
+	}
+	return "edge.carriers." + e.carrier
+}
+
+func (e *carrierError) message() string {
+	if e.field != "" && (e.carrier == "" || !carrierName.MatchString(e.carrier)) {
+		return e.field + ": " + e.msg
+	}
+	return e.msg
+}
+
+func (e *carrierError) problem() Problem {
+	return Problem{
+		Code:    CodeInvalidConfig,
+		Key:     e.key(),
+		Line:    e.line,
+		Message: e.message(),
+	}
+}
+
+func (e *carrierError) Error() string {
+	s := e.key() + ": " + e.message()
+	if e.line > 0 {
+		return fmt.Sprintf("line %d: %s", e.line, s)
+	}
+	return s
+}
 
 type envMalformedItem struct {
 	key  string
@@ -180,6 +227,11 @@ func Problems(err error) []Problem {
 			Column:  col,
 			Message: yerr.GetMessage(),
 		}}
+	}
+
+	var ce *carrierError
+	if errors.As(err, &ce) {
+		return []Problem{ce.problem()}
 	}
 
 	var pe *parseError
