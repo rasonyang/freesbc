@@ -22,13 +22,14 @@ type StatusPorts struct {
 
 // StatusReload is the "reload" object of /api/status. Times are RFC3339 UTC;
 // last_ok, last_error and last_error_at are null until they apply,
-// restart_required and problems are always arrays, and sha256 and
-// failed_sha256 are left out without a value.
+// restart_required, private_socket_restart and problems are always arrays,
+// and sha256 and failed_sha256 are left out without a value.
 type StatusReload struct {
-	LastOK          *string  `json:"last_ok"`
-	RestartRequired []string `json:"restart_required"`
-	LastError       *string  `json:"last_error"`
-	LastErrorAt     *string  `json:"last_error_at"`
+	LastOK               *string  `json:"last_ok"`
+	RestartRequired      []string `json:"restart_required"`
+	PrivateSocketRestart []string `json:"private_socket_restart"`
+	LastError            *string  `json:"last_error"`
+	LastErrorAt          *string  `json:"last_error_at"`
 	// SHA256 is the hex SHA-256 of the file behind the running config;
 	// FailedSHA256 that of the file the last failed reload read.
 	SHA256       string          `json:"sha256,omitempty"`
@@ -64,11 +65,12 @@ type StatusResponse struct {
 
 func reloadResponse(st config.ReloadStatus) StatusReload {
 	b := StatusReload{
-		RestartRequired: append([]string{}, st.RestartRequired...),
-		SHA256:          st.SHA256,
-		FailedSHA256:    st.FailedSHA256,
-		Problems:        []ReloadProblem{},
-		Watching:        st.Watching,
+		RestartRequired:      append([]string{}, st.RestartRequired...),
+		PrivateSocketRestart: append([]string{}, st.PrivateSocketRestart...),
+		SHA256:               st.SHA256,
+		FailedSHA256:         st.FailedSHA256,
+		Problems:             []ReloadProblem{},
+		Watching:             st.Watching,
 	}
 	for _, p := range st.Problems {
 		b.Problems = append(b.Problems, ReloadProblem{Code: p.Code, Key: p.Key, Message: p.Message, Line: p.Line})

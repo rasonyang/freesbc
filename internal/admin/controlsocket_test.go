@@ -792,7 +792,7 @@ func TestControlResponseWireShapes(t *testing.T) {
 			"active_calls", "config_path", "listener_info", "listeners", "pid", "ports", "ready", "reload", "started", "uptime_seconds", "version")
 		checkKeys(t, r.door+" /api/status.ports", m["ports"].(map[string]any), "in_use", "total")
 		checkKeys(t, r.door+" /api/status.reload", m["reload"].(map[string]any),
-			"failed_sha256", "last_error", "last_error_at", "last_ok", "problems", "restart_required", "sha256", "watching")
+			"failed_sha256", "last_error", "last_error_at", "last_ok", "private_socket_restart", "problems", "restart_required", "sha256", "watching")
 		p0 := m["reload"].(map[string]any)["problems"].([]any)[0].(map[string]any)
 		checkKeys(t, r.door+" /api/status.reload.problems[0]", p0, "code", "key", "line", "message")
 		li := m["listener_info"].([]any)[0].(map[string]any)

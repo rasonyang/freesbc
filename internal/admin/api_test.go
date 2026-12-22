@@ -130,6 +130,10 @@ func TestAPIStatusReloadNilDeps(t *testing.T) {
 	if !ok || len(keys) != 0 {
 		t.Errorf("restart_required = %#v, want []", rl["restart_required"])
 	}
+	pkeys, ok := rl["private_socket_restart"].([]any)
+	if !ok || len(pkeys) != 0 {
+		t.Errorf("private_socket_restart = %#v, want []", rl["private_socket_restart"])
+	}
 	for _, k := range []string{"last_ok", "last_error", "last_error_at"} {
 		if v, present := rl[k]; !present || v != nil {
 			t.Errorf("%s = %#v, want null", k, v)
@@ -168,7 +172,10 @@ func TestAPIStatusReloadPopulated(t *testing.T) {
 	bad := ok.Add(time.Minute)
 	deps := emptyDeps()
 	deps.Reload = func() config.ReloadStatus {
-		return config.ReloadStatus{LastOK: ok, RestartRequired: []string{"edge.listen", "public"}, LastError: "bad yaml", LastErrorAt: bad}
+		return config.ReloadStatus{
+			LastOK: ok, RestartRequired: []string{"edge.listen", "public"},
+			PrivateSocketRestart: []string{"edge.listen"}, LastError: "bad yaml", LastErrorAt: bad,
+		}
 	}
 	rl := statusReload(t, newTestServer(t, deps))
 	if rl["last_ok"] != "2026-01-02T03:04:05Z" || rl["last_error"] != "bad yaml" || rl["last_error_at"] != "2026-01-02T03:05:05Z" {
@@ -177,5 +184,9 @@ func TestAPIStatusReloadPopulated(t *testing.T) {
 	keys, _ := rl["restart_required"].([]any)
 	if len(keys) != 2 || keys[0] != "edge.listen" || keys[1] != "public" {
 		t.Errorf("restart_required = %v", rl["restart_required"])
+	}
+	pkeys, _ := rl["private_socket_restart"].([]any)
+	if len(pkeys) != 1 || pkeys[0] != "edge.listen" {
+		t.Errorf("private_socket_restart = %v", rl["private_socket_restart"])
 	}
 }
