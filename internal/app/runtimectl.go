@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -249,7 +251,124 @@ func (a *applier) precheck(res EditResult, src []byte) (EditResult, error) {
 			Message: "the process does not watch its config file, so only a restart loads it; nothing was written",
 			Hint:    "run without --apply to write a change, then restart with a person's agreement: a restart drops every call"}
 	}
+	if err := a.switchSocketWaiting(&rl, sum, src); err != nil {
+		var ce *admin.ControlError
+		if errors.As(err, &ce) {
+			return EditResult{}, withHint(&Errors{List: AsErrors(runtimeError(err))},
+				"nothing was written; without --apply the command needs no running process")
+		}
+		res.Reload.Apply.RestartRequired = append([]string{}, rl.RestartRequired...)
+		return res, err
+	}
+	a.before = rl
+	res.Reload.Apply.RestartRequired = append([]string{}, rl.RestartRequired...)
 	return res, nil
+}
+
+// switchSocketWaiting is the error when a staged move of the private SIP
+// socket would make the process refuse a.next for changing the switch nodes
+// (config.ValidateSwitchSocket), or nil. When the process has not loaded src
+// it asks /api/config for what the process actually runs, so undoing a switch
+// change the process refused still goes through.
+func (a *applier) switchSocketWaiting(rl *admin.StatusReload, sum string, src []byte) error {
+	if len(rl.PrivateSocketRestart) == 0 {
+		return nil
+	}
+	if loaded(*rl, sum) {
+		if config.SameSwitches(a.old, a.next) {
+			return nil
+		}
+	} else {
+		var cur liveConfigView
+		if err := a.cli.Get(context.Background(), "/api/config", &cur); err != nil {
+			var ce *admin.ControlError
+			if errors.As(err, &ce) {
+				return err
+			}
+			return nil
+		}
+		var after admin.StatusResponse
+		if err := a.cli.Get(context.Background(), "/api/status", &after); err != nil {
+			return err
+		}
+		if after.Reload.SHA256 != rl.SHA256 {
+			*rl = after.Reload
+			if len(rl.PrivateSocketRestart) == 0 || !loaded(*rl, sum) || config.SameSwitches(a.old, a.next) {
+				return nil
+			}
+		} else {
+			priv, ok := cur.privateAddr()
+			if !ok || priv != a.next.PrivateAddr() {
+				return nil
+			}
+			same, ok := cur.sameSwitches(a.next)
+			if !ok || same {
+				return nil
+			}
+		}
+	}
+	return &Errors{List: needsRestart(rl.PrivateSocketRestart, src,
+		"an earlier change to it moves the private SIP socket only at a restart, so the switch nodes cannot change until then; nothing was written",
+		"restart with a person's agreement (a restart drops every call), or take back the staged change without --apply")}
+}
+
+// liveConfigView is the slice of GET /api/config that switchSocketWaiting
+// compares with a candidate when the process has not loaded the file on disk.
+type liveConfigView struct {
+	Public struct {
+		IP   string `json:"ip"`
+		Bind string `json:"bind"`
+	} `json:"public"`
+	Private struct {
+		IP string `json:"ip"`
+	} `json:"private"`
+	Edge struct {
+		Switch            []string `json:"switch"`
+		SwitchCarrierPort int      `json:"switch_carrier_port"`
+		Listen            struct {
+			UDP int `json:"udp"`
+		} `json:"listen"`
+	} `json:"edge"`
+}
+
+func (v liveConfigView) privateAddr() (netip.AddrPort, bool) {
+	priv, err := netip.ParseAddr(v.Private.IP)
+	if err != nil {
+		return netip.AddrPort{}, false
+	}
+	priv = priv.Unmap()
+	port := config.PrivateSIPPort
+	bindStr := v.Public.Bind
+	if bindStr == "" {
+		bindStr = v.Public.IP
+	}
+	if bind, err := netip.ParseAddr(bindStr); err == nil && !bind.IsUnspecified() && bind.Unmap() == priv && v.Edge.Listen.UDP != 0 {
+		port = v.Edge.Listen.UDP
+	}
+	return netip.AddrPortFrom(priv, uint16(port)), true
+}
+
+func (v liveConfigView) sameSwitches(next *config.Config) (same, ok bool) {
+	if len(v.Edge.Switch) == 0 {
+		return false, false
+	}
+	live := map[netip.AddrPort]int{}
+	for _, s := range v.Edge.Switch {
+		ap, valid := config.ParseSwitchNode(s)
+		if !valid {
+			return false, false
+		}
+		if live[ap] = v.Edge.SwitchCarrierPort; live[ap] == 0 {
+			live[ap] = int(ap.Port())
+		}
+	}
+	want := map[netip.AddrPort]int{}
+	for _, ap := range next.Switches() {
+		if want[ap] = next.Edge.SwitchCarrierPort; want[ap] == 0 {
+			want[ap] = int(ap.Port())
+		}
+	}
+	return maps.Equal(live, want), true
 }
 
 // waiting is the error for the named keys that rl says wait for a restart, or

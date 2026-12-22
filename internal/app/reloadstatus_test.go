@@ -1,12 +1,15 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -168,12 +171,26 @@ func TestApplyOnRunningProcess(t *testing.T) {
 	t.Cleanup(func() { testHookWatchStarted = nil })
 	a := startRunningApp(t, nil)
 	a.wait(t, func(st admin.StatusResponse) bool { return st.Reload.Watching })
+	applyOpts := func() EditOptions {
+		return EditOptions{
+			Path:  a.path,
+			Apply: &RuntimeOptions{Socket: a.sock, Timeout: 5 * time.Second, Wait: 10 * time.Second},
+		}
+	}
 	set := func(key, value string, apply bool) (EditResult, error) {
 		opts := EditOptions{Path: a.path}
 		if apply {
-			opts.Apply = &RuntimeOptions{Socket: a.sock, Timeout: 5 * time.Second, Wait: 10 * time.Second}
+			opts = applyOpts()
 		}
 		return ConfigSet(opts, []KeyValue{{key, value}})
+	}
+	readBytes := func() []byte {
+		t.Helper()
+		b, err := os.ReadFile(a.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
 	}
 	for _, changed := range []bool{true, false} {
 		res, err := set("shield.ban", "42m", true)
@@ -189,20 +206,63 @@ func TestApplyOnRunningProcess(t *testing.T) {
 		t.Errorf("shield.ban = %s", got)
 	}
 
-	// The process compares with its startup config, the command with the
-	// file: a hot edit after a staged one can be refused as a whole. The
-	// refusal names addresses, which the file has as ${VAR}.
+	// A staged restart-only change that does not move the private socket
+	// (even in edge.listen) still lets a switch edit apply.
+	if _, err := set("edge.listen.tcp", strconv.Itoa(freeTCPPort(t)), false); err != nil {
+		t.Fatal(err)
+	}
+	st := a.wait(t, func(st admin.StatusResponse) bool {
+		return slices.Equal(st.Reload.RestartRequired, []string{"edge.listen"})
+	})
+	if len(st.Reload.PrivateSocketRestart) != 0 {
+		t.Fatalf("private_socket_restart = %v, want empty", st.Reload.PrivateSocketRestart)
+	}
+	if res, err := set("edge.switch_carrier_port", "5080", true); err != nil || !res.Written || !res.Reload.Apply.Applied {
+		t.Fatalf("switch edit with non-moving edge.listen staged: %+v %+v, %v", res, res.Reload.Apply, err)
+	}
+	if res, err := ConfigUnset(applyOpts(), []string{"edge.switch_carrier_port"}, false); err != nil || !res.Written || !res.Reload.Apply.Applied {
+		t.Fatalf("unset switch_carrier_port: %+v %+v, %v", res, res.Reload.Apply, err)
+	}
+
+	// Moving private.ip stages a private-socket move: non-switch hot edits
+	// still apply, switch edits are refused before the write with
+	// apply_needs_restart, and later hot edits still apply.
 	t.Setenv("FSBC_PRIVATE", "192.0.2.251")
 	if _, err := set("private.ip", "${FSBC_PRIVATE}", false); err != nil {
 		t.Fatal(err)
 	}
-	staged := a.wait(t, func(st admin.StatusResponse) bool { return len(st.Reload.RestartRequired) > 0 })
-	res, err := set("edge.switch_carrier_port", "5090", true)
-	wantCode(t, err, CodeReloadFailed)
-	if !res.Written || res.Reload.Class != ReloadHot || res.Reload.Apply.Applied {
-		t.Errorf("%+v %+v", res, res.Reload.Apply)
+	a.wait(t, func(st admin.StatusResponse) bool {
+		return slices.Equal(st.Reload.PrivateSocketRestart, []string{"private"})
+	})
+
+	if res, err := set("shield.ban", "2h", true); err != nil || !res.Written || !res.Reload.Apply.Applied {
+		t.Fatalf("hot edit with private staged: %+v %+v, %v", res, res.Reload.Apply, err)
 	}
-	st := a.wait(t, func(st admin.StatusResponse) bool { return st.Reload.FailedSHA256 != "" })
+	before := readBytes()
+	res, err := set("edge.switch_carrier_port", "5090", true)
+	e := wantCode(t, err, CodeApplyNeedsRestart)
+	if res.Written || !res.Changed || res.Diff == "" || res.Reload.Apply.Applied || e.Key != "private" || e.Line == 0 ||
+		!strings.Contains(e.Hint, "restart") || !strings.Contains(e.Hint, "take back") {
+		t.Errorf("refused switch edit: res=%+v apply=%+v err=%+v", res, res.Reload.Apply, e)
+	}
+	if !bytes.Equal(readBytes(), before) {
+		t.Fatal("refused switch edit changed the file")
+	}
+	if res, err := set("shield.ban", "3h", true); err != nil || !res.Written || !res.Reload.Apply.Applied {
+		t.Fatalf("later hot edit after refused switch edit: %+v %+v, %v", res, res.Reload.Apply, err)
+	}
+	if got := store.Current().Shield.Ban.Std(); got != 3*time.Hour {
+		t.Errorf("shield.ban = %s, want 3h", got)
+	}
+
+	// Without --apply the switch edit is written and refused by the process
+	// (hiding the expanded ${FSBC_PRIVATE}). Another switch change is still
+	// refused before the write, while undoing the refused change applies.
+	staged := a.wait(t, func(st admin.StatusResponse) bool { return st.Reload.SHA256 == config.Sum(readBytes()) })
+	if _, err := set("edge.switch_carrier_port", "5090", false); err != nil {
+		t.Fatal(err)
+	}
+	st = a.wait(t, func(st admin.StatusResponse) bool { return st.Reload.FailedSHA256 != "" })
 	if st.Reload.SHA256 != staged.Reload.SHA256 {
 		t.Errorf("reload = %+v", st.Reload)
 	}
@@ -211,8 +271,34 @@ func TestApplyOnRunningProcess(t *testing.T) {
 			t.Errorf("the process shows an expanded value: %s", p.Message)
 		}
 	}
+	refusedBytes := readBytes()
+	res, err = set("edge.switch_carrier_port", "5091", true)
+	wantCode(t, err, CodeApplyNeedsRestart)
+	if res.Written || !bytes.Equal(readBytes(), refusedBytes) {
+		t.Errorf("second switch edit while refused wrote the file: %+v", res)
+	}
+	if res, err := ConfigUnset(applyOpts(), []string{"edge.switch_carrier_port"}, false); err != nil || !res.Written || !res.Reload.Apply.Applied {
+		t.Fatalf("undo refused switch change: %+v %+v, %v", res, res.Reload.Apply, err)
+	}
+	if got := store.Current().Edge.SwitchCarrierPort; got != 0 {
+		t.Errorf("switch_carrier_port = %d, want 0", got)
+	}
+
+	// Refusals the command cannot foresee still take the exit-6 reload_failed
+	// path and hide expanded values.
+	envFile := filepath.Join(t.TempDir(), "freesbc.env")
+	if err := os.WriteFile(envFile, []byte("FSBC_RATE=15/s per_ip\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := applyOpts()
+	opts.EnvFile = envFile
+	res, err = ConfigSet(opts, []KeyValue{{"shield.rate_limit", "${FSBC_RATE}"}})
+	wantCode(t, err, CodeReloadFailed)
+	if !res.Written || res.Reload.Class != ReloadHot || res.Reload.Apply.Applied {
+		t.Errorf("unforeseeable refusal: %+v %+v", res, res.Reload.Apply)
+	}
 	for _, e := range AsErrors(err) {
-		if strings.Contains(e.Message, "192.0.2.251") {
+		if strings.Contains(e.Message, "15/s per_ip") {
 			t.Errorf("the command shows an expanded value: %s", e.Message)
 		}
 	}
