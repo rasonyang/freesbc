@@ -283,10 +283,9 @@ fsnotify-driven exclusively.
 ### 4.2 Startup order (`app.Run`)
 
 1. `config.LoadSnapshot(path)` (`loader.go`): read the file once, take the
-   SHA-256 of those bytes and `config.Parse` the same bytes. The store is built
-   with both (`config.NewFileStore`, `store.go`). Failure returns
+   SHA-256 of those bytes and `config.Parse` the same bytes. Failure returns
    `load config: %w` and the process exits 1. Nothing has bound.
-2. `config.NewStore(cfg)` in `Run` (`app.go`).
+2. `config.NewFileStore(cfg, sum)` (`store.go`) builds the store with both.
    When `public.bind` differs from `public.ip` (`Config.NATMode`), `Run`
    logs one WARN with the advertised address and the forwards the router
    needs (`Config.NATForwards`, `internal/config/nat.go`; the same text

@@ -3,6 +3,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -22,13 +23,18 @@ func yamlScalarString(b []byte) (string, error) {
 	return strings.TrimSpace(s), nil
 }
 
+// Duration and PortRange read their own value's bytes, so a position in a
+// decode error from there counts from the start of the value, not of the
+// file. A value that is no scalar is therefore reported without that error:
+// by its key (each type has one), with no line and none of the value.
+
 // Duration parses YAML scalars like "60s" or "1h" via time.ParseDuration.
 type Duration time.Duration
 
 func (d *Duration) UnmarshalYAML(b []byte) error {
 	s, err := yamlScalarString(b)
 	if err != nil {
-		return fmt.Errorf("invalid duration %q: %w", string(b), err)
+		return errors.New(`shield.ban: want one value such as "60s"`)
 	}
 	v, err := time.ParseDuration(s)
 	if err != nil {
@@ -86,7 +92,7 @@ func (p PortRange) PairsExcluding(ports ...int) int {
 func (p *PortRange) UnmarshalYAML(b []byte) error {
 	s, err := yamlScalarString(b)
 	if err != nil {
-		return fmt.Errorf("invalid port range %q: %w", string(b), err)
+		return errors.New(`rtp: want one value "min-max"`)
 	}
 	r, err := ParsePortRange(s)
 	if err != nil {
