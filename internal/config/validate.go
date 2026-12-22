@@ -614,7 +614,7 @@ func hostsCollide(a, b string) bool {
 }
 
 // sortedKeys returns m's keys in order, so errors come out stable.
-func sortedKeys[V any](m map[string]V) []string {
+func sortedKeys[M ~map[string]V, V any](m M) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)

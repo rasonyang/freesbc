@@ -82,7 +82,7 @@ func TestErrorTextPinned(t *testing.T) {
 		if err == nil {
 			t.Fatal("want error")
 		}
-		want := "parse config:\nedge.carriers: want \"host[:port]\" or a mapping of host, transport, ca_file, client_cert, client_key, srtp: [1:26] unknown field \"bogus\""
+		want := "parse config:\nline 10: edge.carriers.a: want \"host[:port]\" or a mapping of host, transport, ca_file, client_cert, client_key, srtp: unknown field \"bogus\""
 		if err.Error() != want {
 			t.Fatalf("got:\n%q\nwant:\n%q", err.Error(), want)
 		}
@@ -258,10 +258,10 @@ func TestProblemsAllFormats(t *testing.T) {
 	t.Run("custom_carrier_no_relative_line", func(t *testing.T) {
 		_, err := Parse([]byte(minimalYAML + "  carriers:\n    a: { host: sip.example.com, bogus: 1 }\n"))
 		ps := Problems(err)
-		if len(ps) != 1 || ps[0].Code != CodeInvalidConfig || ps[0].Key != "edge.carriers" || ps[0].Line != 0 || ps[0].Column != 0 {
+		if len(ps) != 1 || ps[0].Code != CodeInvalidConfig || ps[0].Key != "edge.carriers.a" || ps[0].Line != 10 || ps[0].Column != 0 {
 			t.Fatalf("got %#v", ps)
 		}
-		if !strings.Contains(ps[0].Message, `unknown field "bogus"`) {
+		if !strings.Contains(ps[0].Message, `unknown field "bogus"`) || strings.Contains(ps[0].Message, "[1:") {
 			t.Fatalf("unexpected message: %q", ps[0].Message)
 		}
 	})

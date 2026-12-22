@@ -1,12 +1,14 @@
 package config
 
 import (
-	"fmt"
+	"errors"
 	"net/netip"
+	"reflect"
 	"strings"
 	"time"
 
 	"github.com/goccy/go-yaml"
+	"github.com/goccy/go-yaml/ast"
 )
 
 // PrivateSIPPort is the port of the private SIP socket in the two-address
@@ -120,7 +122,7 @@ type EdgeConfig struct {
 	Advertise ListenPorts `yaml:"advertise"`
 	// Carriers maps a carrier name to its destination: "host[:port]", or a
 	// mapping that adds the transport and its TLS settings (CarrierConfig).
-	Carriers map[string]CarrierConfig `yaml:"carriers"`
+	Carriers CarrierMap `yaml:"carriers"`
 	// CarrierSources are extra inbound carrier IPs/CIDRs.
 	CarrierSources []string `yaml:"carrier_sources"`
 	// SRTP is the SDES-SRTP policy for registered clients: off (the
@@ -178,21 +180,143 @@ type CarrierConfig struct {
 	SRTP string `yaml:"srtp"`
 }
 
-// UnmarshalYAML accepts a scalar (the host) or a strict mapping.
-func (c *CarrierConfig) UnmarshalYAML(b []byte) error {
-	var host string
-	if err := yaml.Unmarshal(b, &host); err == nil {
-		*c = CarrierConfig{Host: strings.TrimSpace(host)}
+const carrierShapeHint = `want "host[:port]" or a mapping of host, transport, ca_file, client_cert, client_key, srtp`
+
+// CarrierMap is the edge.carriers mapping. It decodes through the outer YAML
+// decoder so entry errors keep the file's own line numbers and name the entry.
+type CarrierMap map[string]CarrierConfig
+
+// UnmarshalYAML decodes edge.carriers through the outer YAML decoder and
+// attaches the offending entry's name to any CarrierConfig decode error.
+func (m *CarrierMap) UnmarshalYAML(unmarshal func(any) error) error {
+	var raw map[string]CarrierConfig
+	err := unmarshal(&raw)
+	if err == nil {
+		*m = raw
 		return nil
+	}
+	var ce *carrierError
+	if errors.As(err, &ce) && ce.carrier == "" && ce.node != nil {
+		ce.carrier = findCarrierName(unmarshal, ce.node)
+	}
+	return err
+}
+
+// UnmarshalYAML accepts a scalar (the host) or a strict mapping. It decodes
+// through the outer YAML decoder rather than re-parsing the entry's own bytes,
+// so decode errors keep positions in the config file.
+func (c *CarrierConfig) UnmarshalYAML(unmarshal func(any) error) error {
+	var node ast.Node
+	_ = unmarshal(&node)
+	switch node.(type) {
+	case *ast.MappingNode, *ast.MappingValueNode, *ast.SequenceNode:
+	default:
+		var host string
+		if err := unmarshal(&host); err == nil {
+			*c = CarrierConfig{Host: strings.TrimSpace(host)}
+			return nil
+		}
 	}
 	type plain CarrierConfig
 	var p plain
-	if err := yaml.UnmarshalWithOptions(b, &p, yaml.Strict()); err != nil {
-		return fmt.Errorf("edge.carriers: want \"host[:port]\" or a mapping of host, transport, ca_file, client_cert, client_key, srtp: %s",
-			strings.TrimSpace(yaml.FormatError(err, false, false)))
+	if err := unmarshal(&p); err != nil {
+		return newCarrierError(err, node)
 	}
 	*c = CarrierConfig(p)
 	return nil
+}
+
+func newCarrierError(err error, node ast.Node) *carrierError {
+	ce := &carrierError{
+		line: yamlErrorLine(err, node),
+		node: node,
+	}
+	var ufe *yaml.UnknownFieldError
+	var te *yaml.TypeError
+	var unte *yaml.UnexpectedNodeTypeError
+	var yerr yaml.Error
+	switch {
+	case errors.As(err, &ufe):
+		ce.msg = carrierShapeHint + ": " + ufe.GetMessage()
+	case errors.As(err, &te):
+		if te.StructFieldName != nil {
+			ce.field = carrierFieldYAMLName(*te.StructFieldName)
+		}
+		if ce.field != "" && te.DstType != nil && te.DstType.Kind() == reflect.String {
+			ce.msg = "want a string"
+		} else {
+			ce.msg = te.GetMessage()
+		}
+	case errors.As(err, &unte):
+		if _, isMap := node.(ast.MapNode); !isMap {
+			ce.msg = carrierShapeHint
+		} else {
+			ce.msg = unte.GetMessage()
+		}
+	case errors.As(err, &yerr):
+		ce.msg = yerr.GetMessage()
+	default:
+		ce.msg = err.Error()
+	}
+	return ce
+}
+
+func yamlErrorLine(err error, fallback ast.Node) int {
+	var yerr yaml.Error
+	if errors.As(err, &yerr) {
+		if tk := yerr.GetToken(); tk != nil && tk.Position != nil {
+			return tk.Position.Line
+		}
+	}
+	if fallback != nil {
+		if tk := fallback.GetToken(); tk != nil && tk.Position != nil {
+			return tk.Position.Line
+		}
+	}
+	return 0
+}
+
+func carrierFieldYAMLName(structField string) string {
+	_, goName, ok := strings.Cut(structField, ".")
+	if !ok {
+		goName = structField
+	}
+	if sf, ok := reflect.TypeFor[CarrierConfig]().FieldByName(goName); ok {
+		return fieldLabel(sf)
+	}
+	return ""
+}
+
+func findCarrierName(unmarshal func(any) error, target ast.Node) string {
+	var root ast.Node
+	if unmarshal(&root) == nil {
+		if mn, ok := unwrapAnchor(root).(ast.MapNode); ok {
+			iter := mn.MapRange()
+			for iter.Next() {
+				if unwrapAnchor(iter.Value()) == target {
+					if s, ok := iter.Key().(*ast.StringNode); ok {
+						return s.Value
+					}
+				}
+			}
+		}
+	}
+	var nodes map[string]ast.Node
+	if unmarshal(&nodes) == nil {
+		for _, k := range sortedKeys(nodes) {
+			if unwrapAnchor(nodes[k]) == target {
+				return k
+			}
+		}
+	}
+	return ""
+}
+
+func unwrapAnchor(n ast.Node) ast.Node {
+	for a, ok := n.(*ast.AnchorNode); ok; a, ok = n.(*ast.AnchorNode) {
+		n = a.Value
+	}
+	return n
 }
 
 // Plain reports whether the entry is the bare UDP "host[:port]" form.
