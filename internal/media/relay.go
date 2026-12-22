@@ -8,7 +8,7 @@ import (
 )
 
 // Start launches the four forwarding loops (RTP and RTCP in both
-// directions) and the silence watchdog, after any SetExpectedRemote calls
+// directions) and the silence watchdog, after any SetRemote calls
 // for strict latching.
 //
 // It reports whether THIS call started the session. Calling it again — or

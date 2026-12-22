@@ -184,9 +184,8 @@ const (
 type SwitchNodeInfo struct {
 	Address string // "IP:port", the node's name
 	State   string // NodeHealthy or NodeCoolingDown
-	// CooldownRemaining and CooldownUntil are zero unless cooling down.
+	// CooldownRemaining is zero unless cooling down.
 	CooldownRemaining time.Duration
-	CooldownUntil     time.Time
 	// LastFailure is when the node was last penalized; zero if never.
 	LastFailure time.Time
 	// Retiring marks a node a reload removed from edge.switch that is not
@@ -209,7 +208,6 @@ func (h *cooldownTable) snapshot(names []string, now time.Time) []SwitchNodeInfo
 		}
 		if ok && now.Before(until) {
 			info.State = NodeCoolingDown
-			info.CooldownUntil = until
 			info.CooldownRemaining = until.Sub(now)
 		}
 		out = append(out, info)

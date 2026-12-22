@@ -215,12 +215,6 @@ func (t *offenderTable) prune() {
 	}
 }
 
-func (t *offenderTable) size() int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return len(t.entries)
-}
-
 // live copies the entries with an open stage, one row per reason a budget
 // was struck under in either open stage (a single-reason budget is one row).
 // A row's stages carry that reason's own counts; a closed stage is zero.

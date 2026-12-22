@@ -60,7 +60,7 @@ type banEntry struct {
 // The Shield keeps three: sources (an IPv4 address, an IPv6 /64: bucketKey)
 // banned on every transport (a scanner
 // verdict on a connection-oriented transport, or a strike; see Shield.Strike),
-// UDP source sockets (see Shield.CheckFrom) and sources banned on UDP only
+// UDP source sockets (see Shield.CheckScanner) and sources banned on UDP only
 // (a strike that arrived over UDP; see Shield.StrikeOn). Separate tables
 // mean a forged-datagram flood that fills the socket or UDP-only table can
 // never keep a real scanner's IP out of the IP table.
@@ -141,13 +141,6 @@ func (b *banList[K]) banned(key K) bool {
 	return true
 }
 
-// size returns the number of currently-tracked (possibly expired) ban entries.
-func (b *banList[K]) size() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.until)
-}
-
 // liveCount returns the number of unexpired entries, without deleting any.
 // It walks the table under the lock (at most banCap entries), unlike size,
 // which also counts expired entries not yet swept.
@@ -209,4 +202,13 @@ func sortBans(in []BanInfo) {
 		}
 		return in[i].Kind < in[j].Kind
 	})
+}
+
+// banKeyString renders a bucketKey for display: an IPv4 address as is, an
+// IPv6 key as its /64 prefix.
+func banKeyString(key netip.Addr) string {
+	if key.Is6() {
+		return netip.PrefixFrom(key, 64).String()
+	}
+	return key.String()
 }

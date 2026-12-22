@@ -480,13 +480,6 @@ func (t *dialogTable) begin(req *sip.Request, callerPlane plane, limit int) (*di
 	return d, beginOK
 }
 
-// sessionCount is how many dialogs hold a session slot right now.
-func (t *dialogTable) sessionCount() int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.sessions
-}
-
 // early returns the in-flight record a CANCEL applies to: same Call-ID and
 // the same From tag as the INVITE it cancels (RFC 3261 §9.1). The tag is
 // what stops a CANCEL that merely guessed a live Call-ID from ending

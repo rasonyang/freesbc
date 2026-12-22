@@ -112,9 +112,7 @@ func (m *sipMsg) contactURI() string {
 func (m *sipMsg) routeSet() []string {
 	var all []string
 	for _, h := range m.hdr["record-route"] {
-		for _, p := range splitRoutes(h) {
-			all = append(all, p)
-		}
+		all = append(all, splitRoutes(h)...)
 	}
 	for i, j := 0, len(all)-1; i < j; i, j = i+1, j-1 {
 		all[i], all[j] = all[j], all[i]

@@ -110,7 +110,7 @@ func (b Build) marshalPion(offer *Session) ([]byte, error) {
 		}
 	}
 	for _, c := range b.Crypto {
-		md.Attributes = append(md.Attributes, attrPion("crypto", c.Value()))
+		md.Attributes = append(md.Attributes, attrPion("crypto", string(c.appendValue(nil))))
 	}
 	dir := b.Direction
 	if dir == "" {

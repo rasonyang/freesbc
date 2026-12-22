@@ -9,21 +9,6 @@ import (
 	"github.com/goccy/go-yaml"
 )
 
-// Load reads and parses the config file at path.
-func Load(path string) (*Config, error) {
-	return LoadWithEnv(path, os.LookupEnv)
-}
-
-// LoadWithEnv reads and parses the config file at path, resolving ${VAR}
-// references through lookup (defaults to os.LookupEnv when nil).
-func LoadWithEnv(path string, lookup func(string) (string, bool)) (*Config, error) {
-	data, err := ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return ParseWithEnv(data, lookup)
-}
-
 // LoadSnapshot reads the file at path once and parses those bytes, so sum,
 // their Sum, always belongs to the config or the error returned with it. sum
 // is empty when the file could not be read. It is what startup and the

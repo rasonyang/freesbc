@@ -282,7 +282,7 @@ type Section struct {
 // caller did not allow. It wraps ErrNoAddress.
 var ErrNotUnicast = fmt.Errorf("%w: not a unicast media address", ErrNoAddress)
 
-// ParseOptions is the caller's policy for what Parse accepts.
+// ParseOptions is the caller's policy for what ParseWithOptions accepts.
 type ParseOptions struct {
 	// AllowLoopback accepts a loopback c=. A loopback media address is
 	// legitimate only when the SBC's own media plane is on loopback (a
@@ -290,12 +290,6 @@ type ParseOptions struct {
 	// SBC's media socket at a service on its own host. The media plane
 	// applies its own per-pool policy again before sending anything.
 	AllowLoopback bool
-}
-
-// Parse decodes and validates one SDP body, refusing a loopback c=. It is
-// ParseWithOptions with the zero ParseOptions.
-func Parse(body []byte) (*Session, error) {
-	return ParseWithOptions(body, ParseOptions{})
 }
 
 // ParseWithOptions decodes and validates one SDP body under opts.

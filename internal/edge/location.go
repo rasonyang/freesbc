@@ -198,30 +198,19 @@ func (l *Location) Remove(aor, callID string) *Binding {
 	return nil
 }
 
-// RemoveBySource drops every binding registered from a given source
-// address. Called when a WebSocket connection closes: the client is gone
-// and its bindings can no longer be delivered to, so keeping them would
-// leak table entries until their expiry and, worse, make FreeSBC accept
-// inbound calls it cannot deliver.
-func (l *Location) RemoveBySource(src netip.AddrPort) int {
-	return l.removeBySource("", src)
-}
-
-// RemoveBySourceOn is RemoveBySource limited to bindings registered over
-// transport, compared case-insensitively. A stream connection closing must
-// not take a UDP binding that has the same IP:port.
-func (l *Location) RemoveBySourceOn(transport string, src netip.AddrPort) int {
-	return l.removeBySource(transport, src)
-}
-
-func (l *Location) removeBySource(transport string, src netip.AddrPort) int {
+// RemoveBySource drops every binding registered from src over transport,
+// compared case-insensitively: a stream connection closing must not take a
+// UDP binding that has the same IP:port. Called when a stream connection
+// closes: the client can no longer be delivered to, and a binding kept until
+// its expiry would make FreeSBC accept inbound calls it cannot deliver.
+func (l *Location) RemoveBySource(transport string, src netip.AddrPort) int {
 	defer l.flushRemoved()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	// Copy: deleteLocked edits the index slice being walked.
 	var victims []*Binding
 	for _, b := range l.bySource[src] {
-		if transport == "" || strings.EqualFold(b.Transport, transport) {
+		if strings.EqualFold(b.Transport, transport) {
 			victims = append(victims, b)
 		}
 	}

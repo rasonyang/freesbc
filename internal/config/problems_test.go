@@ -17,7 +17,7 @@ import (
 func TestErrorTextPinned(t *testing.T) {
 	t.Run("read_failed", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "absent.yaml")
-		_, err := Load(missing)
+		_, _, err := LoadSnapshot(missing)
 		if err == nil {
 			t.Fatal("want error")
 		}
@@ -132,7 +132,7 @@ func TestProblemsAllFormats(t *testing.T) {
 
 	t.Run("read_failed", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "absent.yaml")
-		_, err := Load(missing)
+		_, _, err := LoadSnapshot(missing)
 		if !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("Load error does not unwrap to os.ErrNotExist: %v", err)
 		}

@@ -829,3 +829,10 @@ func TestDialogTableSessionLimitConcurrent(t *testing.T) {
 		t.Errorf("admitted %d, refused %d of %d", admitted.Load(), refused.Load(), workers*rounds)
 	}
 }
+
+// sessionCount is how many dialogs hold a session slot right now.
+func (t *dialogTable) sessionCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.sessions
+}

@@ -129,12 +129,12 @@ func TestCooldownTableSnapshot(t *testing.T) {
 	got = h.snapshot(names, time.Now())
 	n := got[1]
 	if got[0].State != NodeHealthy || n.State != NodeCoolingDown || n.LastFailure.IsZero() ||
-		n.CooldownRemaining <= 0 || n.CooldownRemaining > time.Minute || !n.CooldownUntil.After(n.LastFailure) {
+		n.CooldownRemaining <= 0 || n.CooldownRemaining > time.Minute {
 		t.Fatalf("penalized = %+v", got)
 	}
 
 	// The window lapses lazily: healthy again, last failure remembered.
-	got = h.snapshot(names, n.CooldownUntil.Add(time.Second))
+	got = h.snapshot(names, time.Now().Add(time.Minute+time.Second))
 	if got[1].State != NodeHealthy || got[1].LastFailure.IsZero() || got[1].CooldownRemaining != 0 {
 		t.Errorf("lapsed = %+v", got[1])
 	}

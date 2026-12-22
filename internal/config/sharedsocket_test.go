@@ -184,13 +184,13 @@ func TestSIPPortInsideRTPRange(t *testing.T) {
 
 	// Two-address layout: the private plane loses 5060 only when the range holds it.
 	sep := mustParse(t, strings.Replace(minimalYAML, "{ udp: 5060 }", "{ udp: 16060 }", 1)+"rtp: 5000-5999\n")
-	if sep.PrivatePairs() != 499 || sep.PublicPairs() != 500 || sep.SessionPairs() != 499 || sep.Shield.MaxSessions != 499 {
-		t.Errorf("private 5060 in range: private %d public %d session %d max_sessions %d; want 499, 500, 499, 499",
-			sep.PrivatePairs(), sep.PublicPairs(), sep.SessionPairs(), sep.Shield.MaxSessions)
+	if sep.PublicPairs() != 500 || sep.SessionPairs() != 499 || sep.Shield.MaxSessions != 499 {
+		t.Errorf("private 5060 in range: public %d session %d max_sessions %d; want 500, 499, 499",
+			sep.PublicPairs(), sep.SessionPairs(), sep.Shield.MaxSessions)
 	}
 	pub := mustParse(t, strings.Replace(minimalYAML, "{ udp: 5060 }", "{ udp: 16060 }", 1)+"rtp: 16000-16999\n")
-	if pub.PublicPairs() != 499 || pub.PrivatePairs() != 500 || pub.SessionPairs() != 499 {
-		t.Errorf("public udp in range: public %d private %d session %d; want 499, 500, 499", pub.PublicPairs(), pub.PrivatePairs(), pub.SessionPairs())
+	if pub.PublicPairs() != 499 || pub.SessionPairs() != 499 {
+		t.Errorf("public udp in range: public %d session %d; want 499, 499", pub.PublicPairs(), pub.SessionPairs())
 	}
 
 	// A range whose only pair holds the SIP socket fails.

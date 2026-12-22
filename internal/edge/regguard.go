@@ -188,12 +188,6 @@ func recent(ring []regStamp, h uint64, now time.Time, ttl time.Duration) bool {
 	return false
 }
 
-func (g *regGuard) size() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return len(g.entries)
-}
-
 // registerHead describes a public REGISTER for the guard: the same fields
 // the read filter scans from raw bytes, taken from the parsed request.
 func registerHead(req *sip.Request, aor string) fsip.RegisterHead {

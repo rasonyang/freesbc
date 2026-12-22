@@ -70,7 +70,7 @@ func TestAuthLimiterKeysIPv6By64(t *testing.T) {
 	var l authLimiter
 	now := time.Unix(1_700_000_000, 0)
 	for i := 0; i < authFailLimit; i++ {
-		l.recordFail("2001:db8:1:2::1", now)
+		l.reserve("2001:db8:1:2::1", now)
 	}
 	if !l.over("2001:db8:1:2:ffff::9", now) {
 		t.Error("another address in the same /64 has a fresh budget")
@@ -79,7 +79,7 @@ func TestAuthLimiterKeysIPv6By64(t *testing.T) {
 		t.Error("a different /64 shares the budget")
 	}
 	for i := 0; i < authFailLimit; i++ {
-		l.recordFail("198.51.100.1", now)
+		l.reserve("198.51.100.1", now)
 	}
 	if !l.over("::ffff:198.51.100.1", now) {
 		t.Error("an IPv4-mapped source is keyed apart from its IPv4 address")
@@ -93,10 +93,10 @@ func TestAuthLimiterEvictsFewestFailures(t *testing.T) {
 	var l authLimiter
 	now := time.Unix(1_700_000_000, 0)
 	for i := 0; i < authFailLimit; i++ {
-		l.recordFail("198.51.100.1", now)
+		l.reserve("198.51.100.1", now)
 	}
 	for i := 0; i < 2*authFailMaxIPs; i++ {
-		l.recordFail(fmt.Sprintf("10.%d.%d.%d", i>>16&0xff, i>>8&0xff, i&0xff), now.Add(time.Second))
+		l.reserve(fmt.Sprintf("10.%d.%d.%d", i>>16&0xff, i>>8&0xff, i&0xff), now.Add(time.Second))
 	}
 	if len(l.perIP) > authFailMaxIPs {
 		t.Errorf("table grew to %d entries, cap is %d", len(l.perIP), authFailMaxIPs)
@@ -121,4 +121,14 @@ func TestAuthLimiterRefund(t *testing.T) {
 	if l.over("192.0.2.1", now) {
 		t.Error("refunded reservations were counted as failures")
 	}
+}
+
+// over reports whether ip has already exhausted its failure budget for the
+// current window — i.e. whether the next failure (or any further request)
+// from ip must be refused with 429. It does not change state.
+func (l *authLimiter) over(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w, ok := l.perIP[limiterKey(ip)]
+	return ok && now.Sub(w.start) < authFailWindow && w.failures >= authFailLimit
 }

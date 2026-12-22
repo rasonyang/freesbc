@@ -420,10 +420,10 @@ func TestLoadFromFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(minimalYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(path); err != nil {
+	if _, _, err := LoadSnapshot(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(path + ".missing"); err == nil {
+	if _, _, err := LoadSnapshot(path + ".missing"); err == nil {
 		t.Error("missing file accepted")
 	}
 }

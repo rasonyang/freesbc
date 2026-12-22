@@ -311,12 +311,6 @@ func New(cfg *config.AdminConfig, tlsCfg *config.TLSConfig, store *config.Store,
 	return s
 }
 
-// NewControl builds an admin server with no TCP listener, suitable for serving
-// the control socket from Deps, a store and a config path alone.
-func NewControl(store *config.Store, deps Deps, log *slog.Logger, cfgPath string) *Server {
-	return New(nil, nil, store, deps, log, cfgPath)
-}
-
 // SetControlSocket configures the unix control socket path served by Run. An
 // empty path disables the control socket. Must be called before Run.
 func (s *Server) SetControlSocket(path string) {
@@ -668,23 +662,6 @@ func limiterKey(ip string) string {
 		return addr.String()
 	}
 	return netip.PrefixFrom(addr.WithZone(""), 64).Masked().String()
-}
-
-// over reports whether ip has already exhausted its failure budget for the
-// current window — i.e. whether the next failure (or any further request)
-// from ip must be refused with 429. It does not change state.
-func (l *authLimiter) over(ip string, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	w, ok := l.perIP[limiterKey(ip)]
-	return ok && now.Sub(w.start) < authFailWindow && w.failures >= authFailLimit
-}
-
-// recordFail counts one auth failure for ip.
-func (l *authLimiter) recordFail(ip string, now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.countLocked(limiterKey(ip), now)
 }
 
 // reserve counts a failure for ip in advance, under the lock, unless its

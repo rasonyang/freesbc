@@ -70,7 +70,7 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 		return
 	}
 	s.noteOutbound(req, d, hide)
-	s.restoreToSwitch(req, out, from, to, d)
+	s.restoreToSwitch(out, from, to, d)
 	s.retargetInDialog(req, out, to, d)
 	if !onPrivate {
 		s.stampCarrier(snap, out, req, d)
@@ -320,7 +320,7 @@ func (s *Server) onAck(req *sip.Request, tx sip.ServerTransaction, in inbound) {
 		return
 	}
 	s.noteOutbound(req, d, hide)
-	s.restoreToSwitch(req, out, from, to, d)
+	s.restoreToSwitch(out, from, to, d)
 	s.retargetInDialog(req, out, to, d)
 	if d == nil && !in.private() {
 		s.restoreCarrierRURI(snap, req, out)
@@ -571,7 +571,7 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 		return
 	}
 	s.noteOutbound(req, d, hide)
-	s.restoreToSwitch(req, out, from, to, d)
+	s.restoreToSwitch(out, from, to, d)
 	s.retargetInDialog(req, out, to, d)
 	if d == nil && !in.private() {
 		s.restoreCarrierRURI(snap, req, out)
@@ -913,7 +913,7 @@ func (s *Server) retargetInDialog(req, out *sip.Request, to side, d *dialog) {
 
 // restoreToSwitch puts the switch's own From and To addresses back on a
 // request a public party sent into a dialog, before it goes to the switch.
-func (s *Server) restoreToSwitch(req, out *sip.Request, from, to side, d *dialog) {
+func (s *Server) restoreToSwitch(out *sip.Request, from, to side, d *dialog) {
 	if d == nil || to.plane != planePrivate || from.plane != planePublic {
 		return
 	}

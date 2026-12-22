@@ -161,12 +161,6 @@ func (t *aorTable) prune() {
 	}
 }
 
-func (t *aorTable) size() int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return len(t.entries)
-}
-
 // live copies the entries still counting or locked. A locked entry reports
 // its stages as stored (they stop resetting while the lock is open); an
 // unlocked one reports only the stages whose window is open.

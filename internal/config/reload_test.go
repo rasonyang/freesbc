@@ -37,7 +37,7 @@ func TestWatchReloadsValidConfig(t *testing.T) {
 	if err := os.WriteFile(path, []byte(minimalYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	initial, err := Load(path)
+	initial, _, err := LoadSnapshot(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestWatchKeepsOldConfigOnBadReload(t *testing.T) {
 	if err := os.WriteFile(path, []byte(minimalYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	initial, err := Load(path)
+	initial, _, err := LoadSnapshot(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestWatchHookPanicIsFailedReload(t *testing.T) {
 	if err := os.WriteFile(path, []byte(minimalYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	initial, err := Load(path)
+	initial, _, err := LoadSnapshot(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestWatchSurvivesAtomicRename(t *testing.T) {
 	if err := os.WriteFile(path, []byte(minimalYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	initial, err := Load(path)
+	initial, _, err := LoadSnapshot(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestWatchFollowsConfigMapSymlinkSwap(t *testing.T) {
 	if err := os.Symlink(filepath.Join("..data", "freesbc.yaml"), path); err != nil {
 		t.Fatal(err)
 	}
-	initial, err := Load(path)
+	initial, _, err := LoadSnapshot(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestWatchFollowsSymlinkTargetInOtherDir(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Skipf("symlink: %v", err)
 	}
-	initial, err := Load(path)
+	initial, _, err := LoadSnapshot(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestWatchRecordsReloadStatus(t *testing.T) {
 		}
 	}
 	write(minimalYAML)
-	initial, err := Load(path)
+	initial, _, err := LoadSnapshot(path)
 	if err != nil {
 		t.Fatal(err)
 	}

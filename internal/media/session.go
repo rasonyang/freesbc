@@ -22,7 +22,7 @@ type LatchMode int
 
 const (
 	// LatchStrict (default) requires a packet's source IP to match the
-	// address set via SetExpectedRemote (or seeded by SetRemote); the
+	// address seeded by SetRemote or Relatch; the
 	// port may differ (NAT). With no expectation set, every packet is
 	// rejected: a strict latch fails closed until signaling arms it.
 	LatchStrict LatchMode = iota
@@ -177,12 +177,6 @@ func (l *latch) clock() time.Time {
 	return time.Now()
 }
 
-func (l *latch) setExpected(ip netip.Addr) {
-	l.mu.Lock()
-	l.expected = ip
-	l.mu.Unlock()
-}
-
 // setSignallingSource records the IP the side's SIP signalling came from
 // (see rankSignalled and LearnDelay).
 func (l *latch) setSignallingSource(ip netip.Addr) {
@@ -211,16 +205,6 @@ func (l *latch) setPinSeed(on bool) {
 // a valid unicast address that passes the loopback rule. Callers hold mu.
 func (l *latch) pinnedOK(ip netip.Addr) bool {
 	return ip.IsValid() && unicastMediaAddr(ip) && (!ip.IsLoopback() || l.allowLoopback)
-}
-
-// setMode changes the latch's strict/loose policy at runtime. Used when the
-// peer actually selected for a call (e.g. the winning failover target)
-// carries a different media_latch setting than whatever the session was
-// allocated with.
-func (l *latch) setMode(m LatchMode) {
-	l.mu.Lock()
-	l.mode = m
-	l.mu.Unlock()
 }
 
 // relatch re-arms the latch to a new signalled media address: the
@@ -341,7 +325,7 @@ func (l *latch) rankOf(src netip.AddrPort) latchRank {
 	}
 	ip := hostOf(src)
 	if l.mode == LatchStrict && (!l.expected.IsValid() || ip != l.expected.Unmap()) {
-		return rankNone // strict: reject until SetExpectedRemote arms the latch
+		return rankNone // strict: reject until a seed arms the latch
 	}
 	switch {
 	case l.signalled.IsValid() && ip == l.signalled.Addr() && src.Port() == l.signalled.Port():
@@ -369,8 +353,9 @@ const (
 type refusal uint8
 
 const (
-	// refusedByRank: "source" for a rankNone source, else "latched".
-	refusedByRank refusal = iota
+	// The zero value is refused by rank: "source" for a rankNone source,
+	// else "latched".
+	_ refusal = iota
 	// refusedInvalid: the packet failed the sanity gate (validRTP,
 	// validRTCP).
 	refusedInvalid
@@ -395,9 +380,6 @@ type latchVerdict struct {
 	rank     latchRank
 	fallback bool
 }
-
-// ok reports whether the packet may be processed.
-func (v latchVerdict) ok() bool { return v.ev == evSame || v.ev == evSet || v.ev == evMoved }
 
 // reason names why a refusal happened: "invalid" when the packet is not RTP
 // (or RTCP), "source" when the mode or the armed expectation rejects src
@@ -622,7 +604,7 @@ type SessionConfig struct {
 }
 
 // Session is the media half of one call: two port pairs relaying RTP and
-// RTCP between side A and side B. Lifecycle: AllocateAcross → SetExpectedRemote
+// RTCP between side A and side B. Lifecycle: AllocateAcross → SetRemote
 // (from SDP) → Start → Close, or automatic teardown on RTP silence,
 // observable via Done. Safe for concurrent use.
 type Session struct {
@@ -717,13 +699,6 @@ func allocateAcross(poolA *PlanePool, parA PlaneParams, poolB *PlanePool, parB P
 // RTPPort returns the local RTP port of one side (RTCP is RTP+1); the
 // signaling plane writes these into rewritten SDP.
 func (s *Session) RTPPort(side Side) int { return s.pairs[side].RTPPort() }
-
-// SetExpectedRemote records the SDP-signaled media source IP for one side;
-// strict latching checks the first packet against it.
-func (s *Session) SetExpectedRemote(side Side, ip netip.Addr) {
-	s.rtp[side].setExpected(ip)
-	s.rtcp[side].setExpected(ip)
-}
 
 // SetSignallingSource records the IP one side's SIP signalling came from.
 // A loose latch ranks a packet from it above an unknown source, and, when

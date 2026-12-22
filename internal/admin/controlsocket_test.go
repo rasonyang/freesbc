@@ -156,7 +156,7 @@ func TestControlRouteSetExact(t *testing.T) {
 }
 
 func TestControlHTTPServerTimeouts(t *testing.T) {
-	s := NewControl(config.NewStore(mustCfg(t)), emptyDeps(), nil, "")
+	s := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(), nil, "")
 	srv := s.newControlHTTPServer()
 	if srv.ReadHeaderTimeout != 5*time.Second ||
 		srv.ReadTimeout != 30*time.Second ||
@@ -400,7 +400,7 @@ func TestControlPeerCredRejected(t *testing.T) {
 		return true
 	}
 
-	s := NewControl(config.NewStore(mustCfg(t)), deps, nil, cfgPath)
+	s := New(nil, nil, config.NewStore(mustCfg(t)), deps, nil, cfgPath)
 	// Inject a peer uid that is neither 0 nor our effective uid.
 	otherUID := uint32(os.Geteuid()) + 1
 	if otherUID == 0 {
@@ -457,7 +457,7 @@ func TestControlAllowUIDSeam(t *testing.T) {
 	cfgPath := writeDummyConfig(t, dir, "freesbc.yaml")
 	sockPath := filepath.Join(dir, "control.sock")
 
-	s := NewControl(config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgPath)
+	s := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgPath)
 	s.allowUID = func(uint32) bool { return false }
 	s.SetControlSocket(sockPath)
 	startServerRun(t, s)
@@ -488,7 +488,7 @@ func TestControlSocketBindCases(t *testing.T) {
 		ln.(*net.UnixListener).SetUnlinkOnClose(false)
 		_ = ln.Close()
 
-		s := NewControl(config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgPath)
+		s := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgPath)
 		s.SetControlSocket(sockPath)
 		cancel, _, wait := startServerRun(t, s)
 		waitUnixStatus(t, sockPath)
@@ -511,13 +511,13 @@ func TestControlSocketBindCases(t *testing.T) {
 		cfgPath := writeDummyConfig(t, dir, "freesbc.yaml")
 		sockPath := filepath.Join(dir, "live.sock")
 
-		s1 := NewControl(config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgPath)
+		s1 := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgPath)
 		s1.SetControlSocket(sockPath)
 		startServerRun(t, s1)
 		waitUnixStatus(t, sockPath)
 
 		var logs2 syncBuf
-		s2 := NewControl(config.NewStore(mustCfg(t)), emptyDeps(),
+		s2 := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(),
 			slog.New(slog.NewTextHandler(&logs2, nil)), cfgPath)
 		s2.SetControlSocket(sockPath)
 		cancel2, done2, wait2 := startServerRun(t, s2)
@@ -556,7 +556,7 @@ func TestControlSocketBindCases(t *testing.T) {
 		}
 
 		var logs syncBuf
-		s := NewControl(config.NewStore(mustCfg(t)), emptyDeps(),
+		s := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(),
 			slog.New(slog.NewTextHandler(&logs, nil)), cfgPath)
 		s.SetControlSocket(filePath)
 		cancel, _, wait := startServerRun(t, s)
@@ -593,7 +593,7 @@ func TestControlSocketBindCases(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) })
 
 		var logs syncBuf
-		s := NewControl(config.NewStore(mustCfg(t)), emptyDeps(),
+		s := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(),
 			slog.New(slog.NewTextHandler(&logs, nil)), "")
 		s.SetControlSocket(filepath.Join(roDir, "control.sock"))
 		cancel, done, wait := startServerRun(t, s)
@@ -622,7 +622,7 @@ func TestControlSocketBindCases(t *testing.T) {
 	t.Run("overlong path warns and keeps running", func(t *testing.T) {
 		longPath := "/tmp/" + strings.Repeat("a", maxControlSocketPath+10) + ".sock"
 		var logs syncBuf
-		s := NewControl(config.NewStore(mustCfg(t)), emptyDeps(),
+		s := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(),
 			slog.New(slog.NewTextHandler(&logs, nil)), "")
 		s.SetControlSocket(longPath)
 		cancel, _, wait := startServerRun(t, s)
@@ -648,7 +648,7 @@ func TestControlSocketBindCases(t *testing.T) {
 		orig := syscall.Umask(0o000)
 		t.Cleanup(func() { syscall.Umask(orig) })
 
-		s := NewControl(config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgPath)
+		s := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgPath)
 		s.SetControlSocket(sockPath)
 		cancel, _, wait := startServerRun(t, s)
 		waitUnixStatus(t, sockPath)
@@ -677,7 +677,7 @@ func TestControlSocketBindCases(t *testing.T) {
 		cfgPath := writeDummyConfig(t, dir, "freesbc.yaml")
 		sockPath := filepath.Join(dir, "replace.sock")
 
-		s := NewControl(config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgPath)
+		s := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgPath)
 		s.SetControlSocket(sockPath)
 		cancel, _, wait := startServerRun(t, s)
 		waitUnixStatus(t, sockPath)
@@ -980,7 +980,7 @@ func TestControlClientErrorsAndDiscovery(t *testing.T) {
 		}
 		sockPath := filepath.Join(dir, "a.sock")
 
-		s := NewControl(config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgA)
+		s := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgA)
 		s.SetControlSocket(sockPath)
 		startServerRun(t, s)
 		waitUnixStatus(t, sockPath)
@@ -1028,7 +1028,7 @@ func TestControlClientErrorsAndDiscovery(t *testing.T) {
 		}
 
 		// Start the server on candidate 2 (beside config); same client must find it.
-		s := NewControl(config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgPath)
+		s := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgPath)
 		s.SetControlSocket(cand2)
 		startServerRun(t, s)
 		waitUnixStatus(t, cand2)
@@ -1085,7 +1085,7 @@ func TestControlClientErrorsAndDiscovery(t *testing.T) {
 		}
 
 		// 2. no_response (cand1) vs permission_denied (cand2) -> permission_denied.
-		sDenied := NewControl(config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgWant)
+		sDenied := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgWant)
 		sDenied.allowUID = func(uint32) bool { return false }
 		sDenied.SetControlSocket(cand2)
 		cancelDenied, _, waitDenied := startServerRun(t, sDenied)
@@ -1103,13 +1103,13 @@ func TestControlClientErrorsAndDiscovery(t *testing.T) {
 		// Swap cand1 to a permission_denied server and cand2 to an instance_mismatch server.
 		cand1b := filepath.Join(dir, "cand1b.sock")
 		defaultControlSocket = cand1b
-		sPerm := NewControl(config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgWant)
+		sPerm := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgWant)
 		sPerm.allowUID = func(uint32) bool { return false }
 		sPerm.SetControlSocket(cand1b)
 		startServerRun(t, sPerm)
 		waitUnixStatus(t, cand1b)
 
-		sOther := NewControl(config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgOther)
+		sOther := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(), nil, cfgOther)
 		sOther.SetControlSocket(cand2)
 		startServerRun(t, sOther)
 		waitUnixStatus(t, cand2)

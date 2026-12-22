@@ -76,7 +76,6 @@ type subscription struct {
 	// subTag is the SUBSCRIBE's From tag, notTag the notifier's (the To
 	// tag of the 2xx). notTag is empty while the record is pending.
 	subTag, notTag string
-	event          string
 	// subURI and notURI are the From and To addresses of the SUBSCRIBE, as
 	// its sender wrote them: what restoreIdentity puts back on a request
 	// the other end echoed in masked form.
@@ -131,7 +130,7 @@ const (
 
 // begin adds a pending record, enforcing both caps atomically with the
 // insertion.
-func (t *subTable) begin(callID, subTag, event, token string, subscriber plane, route dialogRoute, subURI, notURI sip.Uri, now time.Time) (*subscription, subBegin) {
+func (t *subTable) begin(callID, subTag, token string, subscriber plane, route dialogRoute, subURI, notURI sip.Uri, now time.Time) (*subscription, subBegin) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch {
@@ -143,7 +142,7 @@ func (t *subTable) begin(callID, subTag, event, token string, subscriber plane, 
 		return nil, subBeginPerBindingFull
 	}
 	sub := &subscription{
-		callID: callID, subTag: subTag, event: event, token: token,
+		callID: callID, subTag: subTag, token: token,
 		subscriberPlane: subscriber, route: route, subURI: subURI, notURI: notURI,
 		deadline: now.Add(2 * subExpiryMargin),
 		state:    subPending,
@@ -361,13 +360,6 @@ func (t *subTable) closeAll() {
 	}
 }
 
-// count is the number of records.
-func (t *subTable) count() int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.total
-}
-
 // subCapWarner rate-limits the WARN of a subscription cap reject.
 type subCapWarner struct {
 	mu   sync.Mutex
@@ -532,7 +524,7 @@ func (s *Server) beginSubscription(req *sip.Request, tx sip.ServerTransaction, e
 	if t := req.To(); t != nil {
 		notURI = t.Address
 	}
-	sub, res := s.subs.begin(fsip.CallID(req), fsip.FromTag(req), event, token, subscriber, route, subURI, notURI, time.Now())
+	sub, res := s.subs.begin(fsip.CallID(req), fsip.FromTag(req), token, subscriber, route, subURI, notURI, time.Now())
 	switch res {
 	case subBeginOK:
 		if f := s.afterSubBegin.Load(); f != nil {

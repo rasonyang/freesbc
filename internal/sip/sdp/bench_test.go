@@ -114,13 +114,13 @@ func benchBuilds(b *testing.B) map[string]Build {
 	pcma := Codec{PayloadType: 8, Name: "PCMA", ClockRate: 8000}
 	te := Codec{PayloadType: 101, Name: "telephone-event", ClockRate: 8000, FMTP: "0-16"}
 	opus := Codec{PayloadType: 111, Name: "opus", ClockRate: 48000, Channels: 2, FMTP: "minptime=10;useinbandfec=1"}
-	crypto, err := OfferCrypto(SupportedSuites[0])
+	crypto, err := NewCrypto(1, SupportedSuites[0])
 	if err != nil {
 		b.Fatal(err)
 	}
 	return map[string]Build{
 		"plain": {Address: addr, Port: 20000, Codecs: []Codec{pcmu, pcma, te}, Direction: SendRecv, SessionID: 1, SessionVersion: 1},
-		"sdes":  {Address: addr, Port: 20000, Codecs: []Codec{pcmu, pcma, te}, Direction: SendRecv, SessionID: 1, SessionVersion: 1, Crypto: crypto},
+		"sdes":  {Address: addr, Port: 20000, Codecs: []Codec{pcmu, pcma, te}, Direction: SendRecv, SessionID: 1, SessionVersion: 1, Crypto: []Crypto{crypto}},
 		"webrtc": {
 			Address: addr, Port: 20000, Codecs: []Codec{opus, pcmu, te}, Direction: SendRecv, SessionID: 1, SessionVersion: 1,
 			DTLS: true, RTCPMux: true, ICEUfrag: "abcd", ICEPwd: "0123456789abcdef01234567",

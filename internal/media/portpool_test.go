@@ -432,3 +432,5 @@ func TestPoolQuarantine(t *testing.T) {
 		t.Fatalf("a port whose bind failed was quarantined: got %d", got)
 	}
 }
+
+func (p *PlanePool) allocatePair() (*portPair, error) { return p.allocatePairWith(p.params()) }

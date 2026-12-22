@@ -225,9 +225,8 @@ func addrPortOf(a net.Addr) (netip.AddrPort, bool) {
 // each line (without its terminator) and the offset of its first byte, and
 // stops at the empty line or when fn returns false. The start line is
 // passed too, as index 0. Leading CR/LF bytes before the start line are
-// skipped, as the parser skips them. It returns the offset where the body
-// starts (len(data) when there is no empty line).
-func headerLines(data []byte, fn func(i int, off int, line []byte) bool) int {
+// skipped, as the parser skips them.
+func headerLines(data []byte, fn func(i int, off int, line []byte) bool) {
 	pos := 0
 	for pos < len(data) && (data[pos] == '\r' || data[pos] == '\n') {
 		pos++
@@ -241,15 +240,11 @@ func headerLines(data []byte, fn func(i int, off int, line []byte) bool) int {
 			next = pos + end + 1
 		}
 		line = bytes.TrimSuffix(line, []byte("\r"))
-		if len(line) == 0 {
-			return next
-		}
-		if !fn(i, pos, line) {
-			return next
+		if len(line) == 0 || !fn(i, pos, line) {
+			return
 		}
 		pos = next
 	}
-	return len(data)
 }
 
 // headerName returns the trimmed header name of line, or nil when it has

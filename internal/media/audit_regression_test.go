@@ -493,7 +493,7 @@ func TestAuditMED013StatsAreSideNeutral(t *testing.T) {
 	c.recordRx(SideA, true, 100)
 	c.recordTx(SideB, true, 40)
 	st := c.snapshot()
-	if st.Side(SideA).RTPBytesRx != 100 || st.Side(SideB).RTPBytesTx != 40 || st.Total().RTPPacketsRx != 1 {
+	if st.A.RTPBytesRx != 100 || st.B.RTPBytesTx != 40 || st.Total().RTPPacketsRx != 1 {
 		t.Errorf("P2-MED-013: counters not reported per side: %+v", st)
 	}
 }

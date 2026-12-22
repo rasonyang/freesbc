@@ -187,8 +187,8 @@ func (t *streamTable) acquire(ip netip.Addr, carrier bool, lim streamLimits) (st
 	k := streamKey(ip)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if why, ok := t.acquireTotalLocked(carrier, lim); !ok {
-		return why, false
+	if !t.totalFreeLocked(carrier, lim) {
+		return refuseGlobalCap, false
 	}
 	if t.perIP[k] >= lim.maxPerIP {
 		return refuseIPCap, false
@@ -201,15 +201,11 @@ func (t *streamTable) acquire(ip netip.Addr, carrier bool, lim streamLimits) (st
 	return 0, true
 }
 
-func (t *streamTable) acquireTotalLocked(carrier bool, lim streamLimits) (streamRefusal, bool) {
+func (t *streamTable) totalFreeLocked(carrier bool, lim streamLimits) bool {
 	if carrier {
-		if t.carrier >= lim.maxCarrier {
-			return refuseGlobalCap, false
-		}
-	} else if t.total-t.carrier >= lim.maxTotal {
-		return refuseGlobalCap, false
+		return t.carrier < lim.maxCarrier
 	}
-	return 0, true
+	return t.total-t.carrier < lim.maxTotal
 }
 
 // acquireTotal takes a slot against the global cap only, for a connection
@@ -219,8 +215,8 @@ func (t *streamTable) acquireTotalLocked(carrier bool, lim streamLimits) (stream
 func (t *streamTable) acquireTotal(carrier bool, lim streamLimits) (streamRefusal, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if why, ok := t.acquireTotalLocked(carrier, lim); !ok {
-		return why, false
+	if !t.totalFreeLocked(carrier, lim) {
+		return refuseGlobalCap, false
 	}
 	t.total++
 	if carrier {
@@ -261,20 +257,6 @@ func (t *streamTable) release(ip netip.Addr, carrier bool) {
 	} else {
 		t.perIP[k]--
 	}
-}
-
-// perSource is the number of connections counted under ip's key (tests).
-func (t *streamTable) perSource(ip netip.Addr) int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.perIP[streamKey(ip)]
-}
-
-// open is the number of open stream connections (tests).
-func (t *streamTable) open() int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.total
 }
 
 // streamBusy reports whether a connection is carrying something that must
@@ -743,7 +725,7 @@ func (c *streamConn) Close() error {
 		}
 		s.streams.release(c.slotIP, c.carrier)
 		s.metrics.StreamConnClosed(c.l.transport)
-		if n := s.loc.RemoveBySourceOn(c.l.transport, c.ap); n > 0 {
+		if n := s.loc.RemoveBySource(c.l.transport, c.ap); n > 0 {
 			s.metrics.SetRegistrations(s.loc.Count())
 			s.log.Debug("stream connection closed; dropped its registration bindings",
 				"transport", c.l.transport, "public_remote", c.remote, "count", n)

@@ -368,7 +368,7 @@ func TestCryptoValueMatchesReference(t *testing.T) {
 		}
 		mat := append(append([]byte(nil), c.Key...), c.Salt...)
 		want := strconv.Itoa(c.Tag) + " " + string(c.Suite) + " inline:" + base64.StdEncoding.EncodeToString(mat)
-		if got := c.Value(); got != want {
+		if got := string(c.appendValue(nil)); got != want {
 			t.Fatalf("Value() = %q, want %q", got, want)
 		}
 	}

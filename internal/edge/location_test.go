@@ -107,21 +107,6 @@ func TestLocationExpiry(t *testing.T) {
 	}
 }
 
-// A WebSocket that closes takes its bindings with it: keeping them would
-// make FreeSBC accept inbound calls it cannot deliver.
-func TestLocationRemoveBySource(t *testing.T) {
-	l := NewLocation()
-	l.Put(binding("1001@example.com", "ws-a", "203.0.113.9:41000", time.Hour))
-	l.Put(binding("1002@example.com", "ws-b", "203.0.113.9:41000", time.Hour))
-	l.Put(binding("1003@example.com", "udp", "198.51.100.5:5060", time.Hour))
-	if n := l.RemoveBySource(netip.MustParseAddrPort("203.0.113.9:41000")); n != 2 {
-		t.Fatalf("removed %d, want 2", n)
-	}
-	if l.Count() != 1 {
-		t.Errorf("Count = %d, want 1", l.Count())
-	}
-}
-
 func TestLocationBounds(t *testing.T) {
 	l := NewLocation()
 	l.maxPerAOR = 2
@@ -234,7 +219,7 @@ func TestLocationSourceIndexConsistency(t *testing.T) {
 	if _, err := l.Put(binding("1004@example.com", "call-d", srcA.String(), time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if n := l.RemoveBySource(srcB); n != 2 {
+	if n := l.RemoveBySource("udp", srcB); n != 2 {
 		t.Fatalf("RemoveBySource removed %d, want 2", n)
 	}
 	checkSourceIndex(t, l)
@@ -312,7 +297,7 @@ func TestLocationRemoveHook(t *testing.T) {
 		a := mustPut(t, l, binding("1001@example.com", "c1", "198.51.100.5:5060", time.Hour))
 		b := mustPut(t, l, binding("1002@example.com", "c2", "198.51.100.5:5060", time.Hour))
 		mustPut(t, l, binding("1003@example.com", "c3", "198.51.100.6:5060", time.Hour))
-		l.RemoveBySource(netip.MustParseAddrPort("198.51.100.5:5060"))
+		l.RemoveBySource("udp", netip.MustParseAddrPort("198.51.100.5:5060"))
 		if len(*got) != 2 {
 			t.Fatalf("hook tokens = %v, want the two bindings of that source", *got)
 		}
@@ -352,16 +337,19 @@ func TestLocationRemoveHook(t *testing.T) {
 
 // A closing stream connection removes only the bindings made over its own
 // transport: a UDP binding from the same IP:port is another client's.
-func TestLocationRemoveBySourceOnTransport(t *testing.T) {
+func TestLocationRemoveBySource(t *testing.T) {
 	l := NewLocation()
 	tcp := binding("1001@example.com", "tcp-a", "203.0.113.9:41000", time.Hour)
 	tcp.Transport = "tcp"
+	tcp2 := binding("1003@example.com", "tcp-b", "203.0.113.9:41000", time.Hour)
+	tcp2.Transport = "tcp"
 	udp := binding("1002@example.com", "udp-a", "203.0.113.9:41000", time.Hour)
 	l.Put(tcp)
+	l.Put(tcp2)
 	l.Put(udp)
 	src := netip.MustParseAddrPort("203.0.113.9:41000")
-	if n := l.RemoveBySourceOn("TCP", src); n != 1 {
-		t.Fatalf("removed %d, want 1", n)
+	if n := l.RemoveBySource("TCP", src); n != 2 {
+		t.Fatalf("removed %d, want 2", n)
 	}
 	if !l.HasSource("udp", src) || l.HasSource("tcp", src) || l.Count() != 1 {
 		t.Errorf("udp binding kept=%v tcp binding gone=%v count=%d", l.HasSource("udp", src), !l.HasSource("tcp", src), l.Count())

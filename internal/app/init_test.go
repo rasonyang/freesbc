@@ -39,7 +39,7 @@ func fakeInit(t *testing.T, priv, route, pub string) (InitOptions, *int) {
 
 func parseFile(t *testing.T, path string) *config.Config {
 	t.Helper()
-	c, err := config.Load(path)
+	c, _, err := config.LoadSnapshot(path)
 	if err != nil {
 		data, _ := os.ReadFile(path)
 		t.Fatalf("generated config invalid: %v\n%s", err, data)

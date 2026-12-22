@@ -50,14 +50,6 @@ func rtpPayload(raw []byte) string {
 	return string(raw[rtpHeaderLen:])
 }
 
-// rtcpPayload is what follows the header of an rtcpWith packet.
-func rtcpPayload(raw []byte) string {
-	if len(raw) < rtcpHeaderLen {
-		return ""
-	}
-	return string(raw[rtcpHeaderLen:])
-}
-
 // sendProbation writes LatchProbation rtpWith(payload) packets on conn: the
 // run an unvouched source needs to take a loose latch (a vouched one takes
 // it with the first).
@@ -65,16 +57,6 @@ func sendProbation(t testing.TB, conn *net.UDPConn, payload string) {
 	t.Helper()
 	for i := 0; i < LatchProbation; i++ {
 		if _, err := conn.Write(rtpWith(payload)); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// sendProbationTo is sendProbation from an unconnected socket.
-func sendProbationTo(t testing.TB, conn *net.UDPConn, payload string, to *net.UDPAddr) {
-	t.Helper()
-	for i := 0; i < LatchProbation; i++ {
-		if _, err := conn.WriteToUDP(rtpWith(payload), to); err != nil {
 			t.Fatal(err)
 		}
 	}

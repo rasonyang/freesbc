@@ -147,7 +147,7 @@ func FuzzApply(f *testing.F) {
 			case 0: // Set scalar
 				op = Set(path, ScalarValue(scalar))
 				expectFn = func(m map[string]any) (map[string]any, bool) {
-					return treeSet(m, path, scalarToAny(scalar))
+					return treeSet(m, path, scalarToAnyVal(scalar))
 				}
 			case 1: // Delete
 				op = Delete(path)
@@ -168,19 +168,19 @@ func FuzzApply(f *testing.F) {
 				expectFn = func(m map[string]any) (map[string]any, bool) {
 					mv := make(map[string]any, len(fields))
 					for _, fld := range fields {
-						mv[fld.Key] = scalarToAny(fld.Value)
+						mv[fld.Key] = scalarToAnyVal(fld.Value)
 					}
 					return treeSet(m, path, mv)
 				}
 			case 3: // ListAppend
 				op = ListAppend(path, scalar)
 				expectFn = func(m map[string]any) (map[string]any, bool) {
-					return treeListAppend(m, path, scalarToAny(scalar))
+					return treeListAppend(m, path, scalarToAnyVal(scalar))
 				}
 			case 4: // ListRemove
 				op = ListRemove(path, scalar)
 				expectFn = func(m map[string]any) (map[string]any, bool) {
-					return treeListRemove(m, path, scalarToAny(scalar))
+					return treeListRemove(m, path, scalarToAnyVal(scalar))
 				}
 			case 5: // Set flow list
 				var items []Scalar
@@ -194,7 +194,7 @@ func FuzzApply(f *testing.F) {
 				expectFn = func(m map[string]any) (map[string]any, bool) {
 					sl := make([]any, len(items))
 					for i, it := range items {
-						sl[i] = scalarToAny(it)
+						sl[i] = scalarToAnyVal(it)
 					}
 					return treeSet(m, path, sl)
 				}
@@ -214,7 +214,7 @@ func FuzzApply(f *testing.F) {
 					}
 				}
 				expectFn = func(m map[string]any) (map[string]any, bool) {
-					return treeListRemove(m, path, scalarToAny(scalar))
+					return treeListRemove(m, path, scalarToAnyVal(scalar))
 				}
 			}
 
@@ -397,19 +397,6 @@ func fuzzScalar(sel byte, s string) Scalar {
 func fuzzFieldKey(sel byte) string {
 	keys := []string{"host", "transport", "srtp", "port", "ca_file"}
 	return keys[int(sel)%len(keys)]
-}
-
-func scalarToAny(s Scalar) any {
-	switch s.kind {
-	case scalarString:
-		return s.s
-	case scalarInt:
-		return s.i
-	case scalarBool:
-		return s.b
-	default:
-		return nil
-	}
 }
 
 func anyToScalar(v any) (Scalar, bool) {

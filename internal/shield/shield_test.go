@@ -135,8 +135,8 @@ func TestShieldStatsCountsDrops(t *testing.T) {
 	if st.DropsByReason["banned"] < 1 {
 		t.Errorf("banned drops = %d, want >=1", st.DropsByReason["banned"])
 	}
-	if st.BannedCurrent < 1 {
-		t.Errorf("banned current = %d, want >=1", st.BannedCurrent)
+	if st.BansByKind[BanKindIP] < 1 {
+		t.Errorf("current IP bans = %d, want >=1", st.BansByKind[BanKindIP])
 	}
 }
 
@@ -305,4 +305,23 @@ func TestAllowRateThenCheckScannerChargesOnce(t *testing.T) {
 		s.CheckFrom(other, "Zoiper", "udp") != Drop {
 		t.Fatal("CheckFrom must charge exactly one token per call")
 	}
+}
+
+// CheckFrom is the edge's whole path for one request: the ban check and rate
+// token of the read filter, then the guard's CheckScanner.
+func (s *Shield) CheckFrom(src netip.AddrPort, userAgent, transport string) Verdict {
+	if s.DropBanned(src, transport) || !s.AllowRate(src, transport) {
+		return Drop
+	}
+	return s.CheckScanner(src, userAgent, transport)
+}
+
+// Check is CheckFrom with no source port.
+func (s *Shield) Check(src netip.Addr, userAgent, transport string) Verdict {
+	return s.CheckFrom(netip.AddrPortFrom(src, 0), userAgent, transport)
+}
+
+// Banned reports an IP ban, which holds on every transport.
+func (s *Shield) Banned(src netip.Addr) bool {
+	return s.BannedFrom(netip.AddrPortFrom(src, 0), "")
 }

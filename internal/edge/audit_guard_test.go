@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/emiago/sipgo/sip"
+
+	"github.com/freesbc/freesbc/internal/shield"
 )
 
 // auditRecordTx is a sip.ServerTransaction that records the responses sent
@@ -57,10 +59,11 @@ func TestAuditBannedSourceGetsNoResponse(t *testing.T) {
 		"Max-Forwards: 70\r\nFrom: <sip:s@127.0.0.1>;tag=scan\r\nTo: <sip:x@127.0.0.1>\r\n"+
 		"Call-ID: audit-scan-1\r\nCSeq: 1 OPTIONS\r\nUser-Agent: friendly-scanner\r\nContent-Length: 0\r\n\r\n", port))
 	deadline := time.Now().Add(2 * time.Second)
-	for h.srv.shield.Stats().BannedCurrent == 0 && time.Now().Before(deadline) {
+	banned := func() bool { return h.srv.shield.Stats().BansByKind[shield.BanKindUDPSocket] > 0 }
+	for !banned() && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if h.srv.shield.Stats().BannedCurrent == 0 {
+	if !banned() {
 		t.Fatal("the scanner was never banned")
 	}
 	// No CSeq: sipgo rejects this with a stateless 400 on its own.

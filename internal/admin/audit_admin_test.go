@@ -65,14 +65,14 @@ func TestAuditAuthLimiterCapDoesNotResetAttacker(t *testing.T) {
 	var l authLimiter
 	now := time.Unix(1_700_000_000, 0)
 	for i := 0; i < authFailLimit; i++ {
-		l.recordFail("198.51.100.1", now)
+		l.reserve("198.51.100.1", now)
 	}
 	if !l.over("198.51.100.1", now) {
 		t.Fatal("attacker not over budget after authFailLimit failures")
 	}
 	// Distinct IPv6 /128s from one /64; each starts a new window.
 	for i := 0; i < authFailMaxIPs; i++ {
-		l.recordFail(fmt.Sprintf("2001:db8::%x", i+1), now.Add(time.Second))
+		l.reserve(fmt.Sprintf("2001:db8::%x", i+1), now.Add(time.Second))
 	}
 	if !l.over("198.51.100.1", now.Add(2*time.Second)) {
 		t.Errorf("%d fresh source IPs reset the attacker's exhausted budget", authFailMaxIPs)

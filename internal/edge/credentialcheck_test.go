@@ -282,7 +282,7 @@ func TestCredentialForgedFromVictimSocketChangesNothing(t *testing.T) {
 	if _, n := h.srv.currentShield().Offenders(100); n != offBefore {
 		t.Errorf("offender rows %d -> %d", offBefore, n)
 	}
-	if bannedLoopback(h) || h.srv.currentShield().Banned(netip.MustParseAddr("127.0.0.1")) {
+	if bannedLoopback(h) || bannedIP(h, "127.0.0.1") {
 		t.Error("the victim's IP was banned")
 	}
 	for r, n := range h.srv.metrics.Snapshot().AdmissionDrops {

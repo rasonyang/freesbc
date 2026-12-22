@@ -72,12 +72,6 @@ func StringValue(v string) Value { return ScalarValue(String(v)) }
 // IntValue returns an integer scalar Value.
 func IntValue(v int) Value { return ScalarValue(Int(v)) }
 
-// Int64Value returns an int64 scalar Value.
-func Int64Value(v int64) Value { return ScalarValue(Int64(v)) }
-
-// BoolValue returns a boolean scalar Value.
-func BoolValue(v bool) Value { return ScalarValue(Bool(v)) }
-
 // MappingValue returns a block mapping Value with fields in the given order.
 // An empty field list renders as {}.
 func MappingValue(fields ...Field) Value {

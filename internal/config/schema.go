@@ -463,12 +463,8 @@ func (c *Config) PrivateAddr() netip.AddrPort {
 // which binds the same address.
 func (c *Config) PublicPairs() int { return c.RTP.PairsExcluding(c.Edge.Listen.UDP) }
 
-// PrivatePairs is the same for the private plane: the rtp range less the pair
-// holding the private SIP socket (PrivateAddr).
-func (c *Config) PrivatePairs() int { return c.RTP.PairsExcluding(int(c.PrivateAddr().Port())) }
-
 // SessionPairs is how many calls the rtp range can anchor: a call takes one
-// pair per plane, so it is the smaller of PublicPairs and PrivatePairs, and in
+// pair per plane, so it is the smaller of the two planes' counts, and in
 // the single-IP layout (one address, one range for both planes, two pairs per
 // call) half the pairs left once the one SIP socket's pair is out.
 func (c *Config) SessionPairs() int {

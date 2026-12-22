@@ -55,14 +55,6 @@ func (l LegStats) String() string {
 // String is "A:{...} B:{...}" with named fields.
 func (s Stats) String() string { return fmt.Sprintf("A:%s B:%s", s.A, s.B) }
 
-// Side returns one side's counters.
-func (s Stats) Side(side Side) LegStats {
-	if side == SideB {
-		return s.B
-	}
-	return s.A
-}
-
 // Total sums both sides, for process-wide counters.
 func (s Stats) Total() LegStats {
 	return LegStats{

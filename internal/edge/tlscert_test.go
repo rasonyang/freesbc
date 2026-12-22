@@ -293,7 +293,7 @@ func TestTLSCertRotationTLSAndWSS(t *testing.T) {
 	// Replace the pair on disk and run a check.
 	newNotAfter := time.Now().Add(80 * 24 * time.Hour).Truncate(time.Second)
 	writeTestTLSNamed(t, dir, "new.example.test", newNotAfter, "")
-	srv.CheckTLS()
+	srv.tls.check()
 
 	// New TLS (with and without SNI) and new WSS (without SNI) connections get the new leaf.
 	if got := dialPeerCerts(t, tlsAddr, "sbc.example.test")[0].Subject.CommonName; got != "new.example.test" {
@@ -340,7 +340,7 @@ func TestTLSCertRotationTLSAndWSS(t *testing.T) {
 	}
 
 	// Checking again with the same pair leaves LoadedAt unchanged.
-	srv.CheckTLS()
+	srv.tls.check()
 	if sameInfo := srv.TLSCert(); !sameInfo.LoadedAt.Equal(afterInfo.LoadedAt) {
 		t.Fatalf("same pair check changed LoadedAt from %v to %v", afterInfo.LoadedAt, sameInfo.LoadedAt)
 	}
@@ -370,7 +370,7 @@ func TestTLSCertRotationIntermediateChainChange(t *testing.T) {
 	if err := os.WriteFile(cert, updated, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	srv.CheckTLS()
+	srv.tls.check()
 
 	certs = dialPeerCerts(t, tlsAddr, "")
 	if len(certs) != 2 || certs[0].Subject.CommonName != "chain.example.test" || certs[1].Subject.CommonName != "inter-new" {
@@ -391,7 +391,7 @@ func TestTLSCertRotationFailuresAndRecovery(t *testing.T) {
 	if err := os.WriteFile(cert, []byte("not a cert"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	srv.CheckTLS()
+	srv.tls.check()
 	if got := dialPeerCerts(t, tlsAddr, "")[0].Subject.CommonName; got != "old.example.test" {
 		t.Fatalf("after garbage cert CN = %q, want old.example.test", got)
 	}
@@ -404,7 +404,7 @@ func TestTLSCertRotationFailuresAndRecovery(t *testing.T) {
 		t.Fatalf("warn count = %d, want 1", warns1)
 	}
 	// Repeating the same failure logs no duplicate Warn.
-	srv.CheckTLS()
+	srv.tls.check()
 	if warns2 := strings.Count(logs.String(), "TLS certificate reload failed"); warns2 != 1 {
 		t.Fatalf("duplicate warn logged: count = %d, want 1", warns2)
 	}
@@ -413,7 +413,7 @@ func TestTLSCertRotationFailuresAndRecovery(t *testing.T) {
 	if err := os.Remove(cert); err != nil {
 		t.Fatal(err)
 	}
-	srv.CheckTLS()
+	srv.tls.check()
 	info = srv.TLSCert()
 	if info.DiskDiffers || info.DiskError == "" {
 		t.Fatalf("after missing cert status = %+v, want differs=false err!=empty", info)
@@ -433,7 +433,7 @@ func TestTLSCertRotationFailuresAndRecovery(t *testing.T) {
 	if err := os.WriteFile(cert, newCertBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	srv.CheckTLS()
+	srv.tls.check()
 	if got := dialPeerCerts(t, tlsAddr, "")[0].Subject.CommonName; got != "old.example.test" {
 		t.Fatalf("after mismatched pair CN = %q, want old.example.test", got)
 	}
@@ -450,7 +450,7 @@ func TestTLSCertRotationFailuresAndRecovery(t *testing.T) {
 	if err := os.WriteFile(key, newKeyBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	srv.CheckTLS()
+	srv.tls.check()
 	if got := dialPeerCerts(t, tlsAddr, "")[0].Subject.CommonName; got != "new.example.test" {
 		t.Fatalf("after recovery CN = %q, want new.example.test", got)
 	}

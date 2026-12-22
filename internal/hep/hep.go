@@ -38,11 +38,7 @@ const MaxPacketSize = 65507
 // PayloadType is the HEP payload type chunk (0x0b).
 type PayloadType uint8
 
-const (
-	PayloadSIP      PayloadType = 1
-	PayloadRTCPJSON PayloadType = 5
-	PayloadLog      PayloadType = 100
-)
+const PayloadSIP PayloadType = 1
 
 // Generic chunk types (vendor 0x0000).
 const (

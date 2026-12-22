@@ -33,7 +33,7 @@ func setAuthStatus(h *harness, code int) {
 
 func authFailures(h *harness) uint64 { return h.srv.metrics.Snapshot().RegisterAuthFailures }
 
-func bannedLoopback(h *harness) bool { return h.srv.currentShield().Banned(guardSrc) }
+func bannedLoopback(h *harness) bool { return bannedIP(h, guardSrc.String()) }
 
 // digest is an Authorization value answering the fake switch's challenge
 // (nonce "abc123nonce") with a guessed response.
@@ -372,4 +372,10 @@ func TestRegGuardCapped(t *testing.T) {
 	if n := g.size(); n != 128 {
 		t.Errorf("guard holds %d sources, want the cap 128", n)
 	}
+}
+
+func (g *regGuard) size() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.entries)
 }

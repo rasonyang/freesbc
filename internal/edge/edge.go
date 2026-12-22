@@ -639,15 +639,6 @@ func (s *Server) TLSCert() TLSCertInfo {
 	return s.tls.info()
 }
 
-// CheckTLS runs one check of the top-level tls files on disk and swaps the
-// served pair if the certificate chain changed and loaded cleanly. Safe to
-// call directly in tests without waiting for tlsCheckInterval.
-func (s *Server) CheckTLS() {
-	if s.tls != nil {
-		s.tls.check()
-	}
-}
-
 // ListenerInfo is one bound socket and the address FreeSBC advertises for
 // it. They differ on a public listener behind NAT (public.bind against
 // public.ip, the edge.listen port against edge.advertise's); the private

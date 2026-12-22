@@ -171,7 +171,7 @@ func run(c config) int {
 	logf(c, "registered %d/%d users in %s", len(st.regLat), c.users, regElapsed.Round(time.Millisecond))
 	if len(st.regLat) == 0 {
 		fmt.Fprintln(os.Stderr, "webrtcload: no user registered")
-		printSummary(c, st, regElapsed, 0)
+		printSummary(c, st)
 		return 1
 	}
 
@@ -242,11 +242,10 @@ func run(c config) int {
 			st.mu.Unlock()
 		}(idx)
 	}
-	launchElapsed := time.Since(launchStart)
 	wg.Wait()
 	close(stopProgress)
 
-	printSummary(c, st, regElapsed, launchElapsed)
+	printSummary(c, st)
 	if c.out != "" {
 		if err := writeCSV(c.out, st.results); err != nil {
 			fmt.Fprintln(os.Stderr, "webrtcload:", err)
@@ -280,7 +279,7 @@ func quantiles(d []time.Duration) string {
 		ms(percentile(d, 50)), ms(percentile(d, 95)), ms(percentile(d, 99)), ms(percentile(d, 100)))
 }
 
-func printSummary(c config, st *stats, regElapsed, launch time.Duration) {
+func printSummary(c config, st *stats) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	var okRes []result

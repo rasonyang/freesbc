@@ -188,18 +188,14 @@ func (p *PlanePool) isExcluded(port int) bool {
 	return ok
 }
 
-// allocatePair binds a free RTP/RTCP pair, starting the search at a random
-// pair (see sweep). Ports occupied by other processes are skipped; a full
-// sweep with no free pair returns an ErrPortsExhausted error naming the
-// configured range. The sweep walks only even ports inside [lo, hi] and
-// wraps before hi, so a pair (port, port+1) can never be bound outside the
-// configured range — even when hi is odd or lo is odd.
-func (p *PlanePool) allocatePair() (*portPair, error) {
-	return p.allocatePairWith(p.params())
-}
-
-// allocatePairWith is allocatePair from params the caller already read, so
-// one allocation acts on one snapshot of the pool's configuration.
+// allocatePairWith binds a free RTP/RTCP pair, starting the search at a random
+// pair (see sweep), from params the caller already read, so one allocation
+// acts on one snapshot of the pool's configuration. Ports occupied by other
+// processes are skipped; a full sweep with no free pair returns an
+// ErrPortsExhausted error naming the configured range. The sweep walks only
+// even ports inside [lo, hi] and wraps before hi, so a pair (port, port+1)
+// can never be bound outside the configured range, even when hi is odd or lo
+// is odd.
 func (p *PlanePool) allocatePairWith(par PlaneParams) (*portPair, error) {
 	pair, err := sweep(p, par, func(port int) (*portPair, error) { return bindPair(port, par.BindIP) })
 	if err != nil {

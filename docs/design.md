@@ -1279,7 +1279,7 @@ own listener (`streamListener`) and bounds every stream transport the same way.
   the ping (`wsPing`, `wsping.go`) is empty. `TestSipgoWSFrameContract`
   guards both behaviours.
 - **Close.** `streamConn.Close` runs once: it frees the connection's slot and
-  calls `Location.RemoveBySourceOn(transport, remote)`, which drops the
+  calls `Location.RemoveBySource(transport, remote)`, which drops the
   bindings made over it, and not a UDP binding with the same IP:port (and their subscriptions, through the `Location` removal hook). A
   REGISTER over a new connection from the same device (same AoR and Call-ID)
   re-indexes the existing binding under the new source, so the old
@@ -1718,7 +1718,7 @@ names a `.invalid` host, which is exactly why it is replaced; a TCP or TLS
 phone's Contact is likewise never dialed.
 
 On the close of a stream connection, `streamConn.Close` calls
-`Location.RemoveBySource(ap)` and updates the registration gauge: a stream
+`Location.RemoveBySource(transport, ap)` and updates the registration gauge: a stream
 registration is reachable only through its own connection (RFC 5626 flow
 semantics), so keeping the binding would make FreeSBC accept calls it cannot
 deliver.
@@ -3042,20 +3042,15 @@ stack and calls `Close` — a panic kills one session, never the process.
 ```mermaid
 stateDiagram-v2
     [*] --> Unarmed: latch created with mode strict or loose
-    Unarmed --> Armed: setExpected (SetExpectedRemote)
     Unarmed --> Seeded: seed (SetRemote, from SDP)
-    Armed --> Seeded: seed
     Seeded --> Latched: decide(src, pkt) succeeds
-    Armed --> Latched: decide(src, pkt) succeeds
     Unarmed --> Latched: decide(src, pkt) succeeds (loose mode only)
     Latched --> Latched: decide(src, pkt) from a better-ranked source
     Latched --> Seeded: relatch (re-INVITE / new answer authorised)
     Seeded --> Seeded: relatch
-    Armed --> Seeded: relatch
 ```
 
-Transitions: `latch.setExpected` (`media/session.go`) records the expected source
-IP; `latch.seed` (`media/session.go`) records the expected IP, the exact
+Transitions: `latch.seed` (`media/session.go`) records the expected IP, the exact
 signalled address **and** a provisional send-to destination (`dst`) from
 SDP, never touching the latched `remote`; `latch.decide` (`media/session.go`) is
 the gate the relay calls per packet and is what sets `remote` and its `rank`;
@@ -4048,7 +4043,7 @@ If the forward fails, FreeSBC makes one stateless re-send attempt and answers
 | **edge inviteAttempt** | the dialog's `inFlight` slot | `d.track(...)` per attempt, **before** the INVITE is sent | tracked → `markSent` → overwritten by the next attempt → taken by `cancelSeries` or cleared by `untrack` | holds the request **as forwarded**, the **series** cancel, and `sent`/`cancelled`; a CANCEL finds the record by Call-ID + From tag; `cancelSeries` guarantees exactly one canceller and never lets a CANCEL overtake its INVITE | handler goroutines through `track`/`markSent`/`untrack`; the OnCancel hook and the backstop through `cancelSeries` | `defer d.untrack()` on handler return; `cancelSeries` on CANCEL or backstop | `dialogTable.mu` |
 | **switch cooldown** | one `cooldownTable` (`cooldown.go`) on `Server`, which also holds the per-node REGISTER breaker `reg[name]` (closed ⇄ open ⇄ half-open probe) | `edge.New` | absent ⇄ `until[name]` | keyed by the node's `IP:port` name, never by anything a client supplies; all-cooling falls back to dialling everything; `switchCooldown` (`edge.go`) = 30 s | handler goroutines only | `Recover` on any final response; lazy expiry otherwise; `forget` when a retiring node is dropped (§7.6) | `cooldownTable.mu` |
 | **media Session** | the dialog that allocated it | `media.AllocateAcross` (`media/session.go`) with `(pubPool, privPool, …)` | `sessAllocated` (`media/session.go`) → `sessRunning` → `sessClosed` | forward-only; `Start` starts the relay at most once; `Close` is idempotent and safe from any goroutine; an unstarted session has **no watchdog** | `SetRemote`, `SetExpectedRemote`, `SetSignallingSource`, `Relatch` from the signalling goroutine; `Close` from anywhere | `dialog.end()`, the watchdog, `recoverRelayPanic` | `state atomic.Int32` (CAS/Swap), `lastRx [2]atomic.Int64` (one per sending side), per-latch `mu` |
-| **port allocation** | `PlanePool.inUse` (`media/portpool.go`) | `allocatePair` / `allocateSingle` | reserved → released | RTP even, RTCP = RTP+1; a muxed WebRTC socket still reserves the odd port; a partial `AllocateAcross` releases side A; the public and private pools share the `rtp` range; in the two-address layout they bind different IPs and never collide, in the single-IP layout they share one address and learn of each other's ports through EADDRINUSE; the pair holding a SIP socket is excluded from each pool at construction (`NewPlanePool`) | the pool only | `Session.Close`, `WebRTCSession.Close`, `WebRTCLeg.Close`, the `AllocateAcross` failure path | `PlanePool.mu`, held only to reserve a candidate; binds run outside it |
+| **port allocation** | `PlanePool.inUse` (`media/portpool.go`) | `allocatePairWith` / `allocateSingle` | reserved → released | RTP even, RTCP = RTP+1; a muxed WebRTC socket still reserves the odd port; a partial `AllocateAcross` releases side A; the public and private pools share the `rtp` range; in the two-address layout they bind different IPs and never collide, in the single-IP layout they share one address and learn of each other's ports through EADDRINUSE; the pair holding a SIP socket is excluded from each pool at construction (`NewPlanePool`) | the pool only | `Session.Close`, `WebRTCSession.Close`, `WebRTCLeg.Close`, the `AllocateAcross` failure path | `PlanePool.mu`, held only to reserve a candidate; binds run outside it |
 | **SRTP context** | one direction of one browser leg | `newSRTPContextFromKeys` (`media/srtp.go`) after the DTLS handshake (`WebRTCLeg.deriveSRTP`, `webrtcleg.go`) | installed once → dropped with the leg | keys come only from DTLS-SRTP key export and are never copied across legs; replay windows 64 (SRTP) / 128 (SRTCP) per context | the leg's `deriveSRTP`, exactly once | dropped with the leg | `SRTPContext.mu` serialising pion's lockless context; the leg holds the pair under `WebRTCLeg.mu` |
 | **WebRTC leg** | `WebRTCSession` (which closes it) | `NewWebRTCLeg` in `allocateWebRTC` (`edge/media.go`) or (offerer leg) `allocateOfferedWebRTC` (`edge/media.go`) | `legAllocated → legEstablishing → legEstablished \| legFailed → legClosed` | forward-only, `legClosed` terminal; first error wins; keys set exactly once — no re-keying, no ICE restart; the Failed handler fires once, and only on an established leg | `setState`/`set` and the ICE-failure fields under `mu` (`onICEStateChange`, `setICEFailedHandler`, `reportICEFailed`) | `Close` from `WebRTCSession.Close`, the failure path in `Start`, a fingerprint mismatch, or an established leg's ICE Failed (`CloseICEFailed` through `WebRTCSession.closeWith`) | `WebRTCLeg.mu` for agent/mux/demux/contexts/state/ICE-failure callback; `readyOnce`; handles snapshotted under the lock and closed outside it; the ICE callback closes with `agent.Close`, never `GracefulClose` |
 | **shield ban entry** | `banList` (`shield/banlist.go`), three per `Shield`: `Shield.bans` (`shield/shield.go`) (bucketKey: IPv4 address or IPv6 /64, every transport), `Shield.socketBans` (`shield/shield.go`) (UDP IP:port) and `Shield.udpBans` (`shield/shield.go`) (bucketKey, UDP only) | `ban(key, dur, reason)` from `CheckScanner`'s scanner branch (`bans`, or `socketBans` for a UDP verdict), and from `Shield.Strike` and `Shield.StrikeOn` (`shield/offenders.go`), which ban into `bans` or, for a UDP strike, `udpBans` with reason `register`, `admission` or `malformed` | absent → banned (extendable) → expired (lazy) → removed | hard cap **65536** per table (`banCap`) with an overflow counter; a socket ban lasts at most 1 min (`socketBanMax`); carrier sources are never scanner-banned or struck | `ban`, `banned` (lazy delete), `prune` | lazy expiry on lookup, the 1-minute prune tick, or process exit | `banList.mu` |
@@ -4816,8 +4811,7 @@ control door exposes only the 16 read-only and drain routes:
 
 Every other path answers **404** on the control door, including `/`, `/login`,
 `/assets/`, `/api/login`, `/api/logout`, `/api/config/raw`,
-`/api/config/validate` and `/debug/pprof/`. `NewControl` (`server.go`) builds a
-control-only server from `Deps`, a store and a config path.
+`/api/config/validate` and `/debug/pprof/`.
 
 **Peer credential check.** `credListener` (`controlsocket.go`) reads the
 connecting peer's effective uid once at accept via `readPeerCred`
@@ -5110,8 +5104,7 @@ port, so unauthenticated carrier traffic cannot reach the switch's
 authenticated profile (§6).
 
 **Shield.** Every read on a public socket is charged in the read filter
-(`Shield.AllowRate`, `shield.go`, steps 1-2 below as `Shield.CheckFrom`, `shield.go`,
-composes them), and every parsed request then runs through `Shield.CheckScanner`
+(`Shield.DropBanned` and `Shield.AllowRate`, `shield.go`, steps 1-2 below), and every parsed request then runs through `Shield.CheckScanner`
 (`shield.go`) in `guard`, which knows the source port: the ban re-check
 and step 3. The private socket is trusted and bypasses the shield. In order:
 
@@ -5179,7 +5172,7 @@ shield's in-memory table, which is capped at **65536** entries (`banCap`,
 the later of the two expiries and never shortens it (P2-SHD-008). Ban keys are
 `bucketKey`s (an unmapped IPv4 address, an IPv6 /64), and every lookup unmaps
 its argument, so `::ffff:192.0.2.1` is seen as `192.0.2.1` (P2-SHD-009).
-A carrier source is never blocked by a ban hit (`BannedFrom`, `Banned`), so a
+A carrier source is never blocked by a ban hit (`BannedFrom`), so a
 carrier address inside a banned /64 stays reachable. A ban also closes the banned source's
 tcp/tls/ws/wss connection: `guard` closes the one the banning request came on,
 and the read filter closes any other on its next read (`Server.closeStream`,

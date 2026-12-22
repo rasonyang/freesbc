@@ -1393,3 +1393,17 @@ func (h *recHandler) Handle(_ context.Context, r slog.Record) error {
 }
 func (h *recHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *recHandler) WithGroup(string) slog.Handler      { return h }
+
+// perSource is the number of connections counted under ip's key (tests).
+func (t *streamTable) perSource(ip netip.Addr) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.perIP[streamKey(ip)]
+}
+
+// open is the number of open stream connections (tests).
+func (t *streamTable) open() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.total
+}

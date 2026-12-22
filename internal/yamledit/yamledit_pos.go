@@ -28,7 +28,7 @@ func parseSource(src []byte) (file *ast.File, li *lineIndex, err error) {
 	}
 	li = newLineIndex(src)
 	norm := src
-	if bytes.Index(src, []byte("\r\n")) >= 0 {
+	if bytes.Contains(src, []byte("\r\n")) {
 		norm = bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n"))
 	}
 	f, perr := parseBytesSafe(norm)

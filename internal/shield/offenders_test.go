@@ -221,3 +221,15 @@ func TestStrikeAdmissionOwnThreshold(t *testing.T) {
 		t.Error("register strikes were counted against the admission threshold")
 	}
 }
+
+func (t *offenderTable) size() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.entries)
+}
+
+func (t *aorTable) size() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.entries)
+}
