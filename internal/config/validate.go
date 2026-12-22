@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,10 @@ import (
 // failFunc collects an error, so every problem in the file is reported in one
 // pass.
 type failFunc func(format string, args ...any)
+
+// withheld ends a message that prints no address because one of the values it
+// is about came from ${VAR} (envRedaction.refs).
+const withheld = " (addresses withheld: they would echo %s)"
 
 // validate checks value constraints and cross-references, and compiles derived
 // state (switch nodes, carrier list, carrier source prefixes). It does no
@@ -78,7 +83,11 @@ func (c *Config) validateTopology(fail failFunc) {
 	// and the carrier lists are compiled.
 	if bindOK && privOK && bind == priv {
 		if pub, err := netip.ParseAddr(c.Public.IP); err != nil || pub.Unmap() == bind {
-			fail("private.ip: %q must differ from public.bind; the two sides need separate sockets", c.Private.IP)
+			if from := c.envRedact.refs(c.Private.IP, c.Public.Bind, c.Public.IP); from != "" {
+				fail("private.ip: must differ from public.bind; the two sides need separate sockets"+withheld, from)
+			} else {
+				fail("private.ip: %q must differ from public.bind; the two sides need separate sockets", c.Private.IP)
+			}
 		}
 	}
 }
@@ -113,7 +122,12 @@ func (c *Config) validateSharedSocket(fail failFunc) {
 	}
 	shared := c.PublicBind()
 	if !PrivateOrCGNAT(shared) {
-		fail("private.ip: %q is shared with public.bind but is not a private or CGNAT address; one socket for both sides is allowed only behind 1:1 NAT on a private address", c.Private.IP)
+		const msg = "is shared with public.bind but is not a private or CGNAT address; one socket for both sides is allowed only behind 1:1 NAT on a private address"
+		if from := c.envRedact.refs(c.Private.IP, c.Public.Bind); from != "" {
+			fail("private.ip: "+msg+withheld, from)
+		} else {
+			fail("private.ip: %q "+msg, c.Private.IP)
+		}
 	}
 	if c.Edge.Listen.UDP == 0 {
 		fail("edge.listen.udp: required when private.ip equals public.bind (the one socket that serves both sides is the udp listener)")
@@ -133,14 +147,31 @@ func (c *Config) validateSharedSocket(fail failFunc) {
 		if !PrivateOrCGNAT(ap.Addr()) {
 			fail("%s: %q is not a private or CGNAT address; the switch is trusted by its source IP when private.ip equals public.bind", label, s)
 		}
-		for _, pfx := range c.Edge.carrierNets {
-			if pfx.Contains(ap.Addr()) {
-				fail("edge.carrier_sources: %s covers %s (%s); the switch is trusted by its source IP when private.ip equals public.bind, so no carrier source may include it", pfx, ap.Addr(), label)
+		for j, src := range c.Edge.CarrierSources {
+			pfx, ok := allowedPrefix(func(string, ...any) {}, "", src)
+			if !ok || !pfx.Contains(ap.Addr()) {
+				continue // a bad entry is already reported by validateEdge
+			}
+			const why = "; the switch is trusted by its source IP when private.ip equals public.bind, so no carrier source may include it"
+			switch from := c.envRedact.refs(src, s); {
+			case from == "":
+				fail("edge.carrier_sources: %s covers %s (%s)"+why, pfx, ap.Addr(), label)
+			// A literal prefix may stand next to a ${VAR} node, unless it
+			// spells the node's address.
+			case c.envRedact.refs(src) == "" && pfx.Addr() != ap.Addr():
+				fail("edge.carrier_sources: %s covers %s (%s)"+why, pfx, s, label)
+			default:
+				fail("edge.carrier_sources: edge.carrier_sources[%d] covers %s"+why+withheld, j, label, from)
 			}
 		}
 		for _, k := range c.Edge.carriers {
 			if k.Literal() && k.Addr.Unmap() == ap.Addr() {
-				fail("edge.carriers.%s: %s is also %s; the switch is trusted by its source IP when private.ip equals public.bind, so no carrier may be at its address", k.Name, k.Addr, label)
+				const why = "; the switch is trusted by its source IP when private.ip equals public.bind, so no carrier may be at its address"
+				if from := c.envRedact.refs(c.Edge.Carriers[k.Name].Host, s); from != "" {
+					fail("edge.carriers.%s: is also %s"+why+withheld, k.Name, label, from)
+				} else {
+					fail("edge.carriers.%s: %s is also %s"+why, k.Name, k.Addr, label)
+				}
 			}
 		}
 	}
@@ -186,20 +217,28 @@ func (c *Config) validateEdge(fail failFunc) {
 	if len(e.Switch) == 0 {
 		fail("edge.switch: at least one switch node (literal IP:port) required")
 	}
-	seen := map[netip.AddrPort]bool{}
+	seen := map[netip.AddrPort]int{} // node -> its first entry
 	for i, s := range e.Switch {
 		label := fmt.Sprintf("edge.switch[%d]", i)
-		ap, ok := parseIPPort(fail, label, s)
+		ap, ok := parseIPPort(fail, label, s, c.envRedact.refs(s) != "")
 		if !ok {
 			continue
 		}
-		if seen[ap] {
-			fail("%s: %q is listed twice", label, s)
+		if first, dup := seen[ap]; dup {
+			if from := c.envRedact.refs(e.Switch[first], s); from != "" {
+				fail("%s: is listed twice, first as edge.switch[%d]"+withheld, label, first, from)
+			} else {
+				fail("%s: %q is listed twice", label, s)
+			}
 			continue
 		}
-		seen[ap] = true
+		seen[ap] = i
 		if c.Private.IP != "" && ap == priv {
-			fail("%s: %q is FreeSBC's own private socket", label, s)
+			if from := c.envRedact.refs(s, c.Private.IP); from != "" {
+				fail("%s: is FreeSBC's own private socket, at private.ip"+withheld, label, from)
+			} else {
+				fail("%s: %q is FreeSBC's own private socket", label, s)
+			}
 			continue
 		}
 		e.switches = append(e.switches, ap)
@@ -411,21 +450,46 @@ func (c *Config) validateCarriers(fail failFunc) {
 		}
 		key := net.JoinHostPort(host, strconv.Itoa(port))
 		if prev, dup := taken[key]; dup {
-			fail("%s: %s is already used by edge.carriers.%s", label, key, prev)
+			if from := c.envRedact.refs(e.Carriers[prev].Host, cc.Host); from != "" {
+				fail("%s: is already used by edge.carriers.%s"+withheld, label, prev, from)
+			} else {
+				fail("%s: %s is already used by edge.carriers.%s", label, key, prev)
+			}
 			continue
 		}
 		taken[key] = name
 		if addr.IsValid() {
 			ap := netip.AddrPortFrom(addr, uint16(port))
-			if lp := listen[tr]; lp != 0 && (ap == netip.AddrPortFrom(c.PublicBind(), uint16(lp)) ||
-				ap == netip.AddrPortFrom(c.PublicIP(), uint16(c.AdvertisedPort(tr)))) {
-				fail("%s: %s is FreeSBC's own public %s socket", label, key, strings.ToUpper(tr))
+			var own []string // the public addresses this entry is at
+			if lp := listen[tr]; lp != 0 {
+				if ap == netip.AddrPortFrom(c.PublicBind(), uint16(lp)) {
+					own = append(own, c.Public.Bind)
+				}
+				if ap == netip.AddrPortFrom(c.PublicIP(), uint16(c.AdvertisedPort(tr))) {
+					own = append(own, c.Public.IP)
+				}
+			}
+			if own != nil {
+				socket := strings.ToUpper(tr)
+				if c.envRedact.refs(cc.Transport) != "" {
+					socket = cc.Transport // as written: redaction misses it upper-cased
+				}
+				if from := c.envRedact.refs(append(own, cc.Host)...); from != "" {
+					fail("%s: is FreeSBC's own public %s socket, at public.ip or public.bind"+withheld, label, socket, from)
+				} else {
+					fail("%s: %s is FreeSBC's own public %s socket", label, key, socket)
+				}
 				continue
 			}
-			for _, sw := range e.switches {
-				if sw == ap {
+			if slices.Contains(e.switches, ap) {
+				i := slices.IndexFunc(e.Switch, func(s string) bool {
+					n, ok := ParseSwitchNode(s)
+					return ok && n == ap
+				})
+				if from := c.envRedact.refs(e.Switch[i], cc.Host); from != "" {
+					fail("%s: is the node of edge.switch[%d], not a carrier"+withheld, label, i, from)
+				} else {
 					fail("%s: %s is an edge.switch node, not a carrier", label, key)
-					break
 				}
 			}
 		}
@@ -495,17 +559,21 @@ func (c *Config) validateAdmin(fail failFunc) {
 		// password, so a non-loopback bind must be an explicit opt-in.
 		fail("admin.listen: %q is not loopback; set admin.allow_remote: true (requires tls) to bind it", c.Admin.Listen)
 	}
-	seen := make(map[string]bool, len(c.Admin.AllowedHosts))
+	seen := make(map[string]int, len(c.Admin.AllowedHosts)) // host -> its first entry
 	for i, h := range c.Admin.AllowedHosts {
 		if msg := checkAllowedHost(h); msg != "" {
 			fail("admin.allowed_hosts[%d]: %q %s", i, h, msg)
 			continue
 		}
 		k := CanonicalHost(h)
-		if seen[k] {
+		first, dup := seen[k]
+		if !dup {
+			seen[k] = i
+		} else if from := c.envRedact.refs(c.Admin.AllowedHosts[first], h); from != "" {
+			fail("admin.allowed_hosts[%d]: is a duplicate of admin.allowed_hosts[%d]"+withheld, i, first, from)
+		} else {
 			fail("admin.allowed_hosts[%d]: %q is a duplicate", i, h)
 		}
-		seen[k] = true
 	}
 	cost, cerr := bcrypt.Cost([]byte(c.Admin.PasswordHash))
 	if cerr != nil {
@@ -513,7 +581,12 @@ func (c *Config) validateAdmin(fail failFunc) {
 	} else if cost < MinBcryptCost {
 		// Cost 4 (min) makes offline cracking ~50x cheaper; the hash
 		// travels in backups, logs and the config itself.
-		fail("admin.password_hash: bcrypt cost %d is below the minimum of %d; regenerate the hash with `freesbc hash-password`", cost, MinBcryptCost)
+		const then = " is below the minimum of %d; regenerate the hash with `freesbc hash-password`"
+		if from := c.envRedact.refs(c.Admin.PasswordHash); from != "" {
+			fail("admin.password_hash: the bcrypt cost of %s"+then, from, MinBcryptCost)
+		} else {
+			fail("admin.password_hash: bcrypt cost %d"+then, cost, MinBcryptCost)
+		}
 	}
 }
 
@@ -569,7 +642,11 @@ func (c *Config) validateSockets(fail failFunc) {
 	}{{"edge.listen.tcp", c.Edge.Listen.TCP}, {"edge.listen.tls", c.Edge.Listen.TLS},
 		{"edge.listen.ws", c.Edge.Listen.WS}, {"edge.listen.wss", c.Edge.Listen.WSS}} {
 		if l.port != 0 && l.port == int(ap.Port()) && hostsCollide(bind, ap.Addr().String()) {
-			fail("admin.listen: tcp/%s already bound by %s", c.Admin.Listen, l.key)
+			if from := c.envRedact.refs(c.Admin.Listen, bind); from != "" {
+				fail("admin.listen: tcp port already bound by %s on public.bind"+withheld, l.key, from)
+			} else {
+				fail("admin.listen: tcp/%s already bound by %s", c.Admin.Listen, l.key)
+			}
 		}
 	}
 }
@@ -604,12 +681,13 @@ func sortedKeys[V any](m map[string]V) []string {
 // ParseSwitchNode parses one edge.switch entry the way validation does. Equal
 // results are the same node, however each entry is spelled.
 func ParseSwitchNode(s string) (netip.AddrPort, bool) {
-	return parseIPPort(func(string, ...any) {}, "", s)
+	return parseIPPort(func(string, ...any) {}, "", s, false)
 }
 
 // parseIPPort parses a literal "IP:port" with a port in 1-65535. The edge
-// does no DNS for its switch nodes, so a hostname is refused.
-func parseIPPort(fail failFunc, label, address string) (netip.AddrPort, bool) {
+// does no DNS for its switch nodes, so a hostname is refused. fromEnv is
+// whether address came from ${VAR} expansion.
+func parseIPPort(fail failFunc, label, address string, fromEnv bool) (netip.AddrPort, bool) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		fail("%s: %q is not \"IP:port\"", label, address)
@@ -617,7 +695,11 @@ func parseIPPort(fail failFunc, label, address string) (netip.AddrPort, bool) {
 	}
 	ip, err := netip.ParseAddr(host)
 	if err != nil {
-		fail("%s: %q is not a literal IP — the switch is addressed by IP, no DNS", label, host)
+		named := host
+		if fromEnv {
+			named = address // redaction recognises the value, not its host
+		}
+		fail("%s: %q is not a literal IP — the switch is addressed by IP, no DNS", label, named)
 		return netip.AddrPort{}, false
 	}
 	p, err := strconv.Atoi(port)

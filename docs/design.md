@@ -449,6 +449,9 @@ class. This section is the mechanism.
    after the unmarshal, so parse errors never echo a secret, and expanded values
    are never written back to disk. It records what it substituted
    (`envRedaction`) so `validate` can keep those values out of its messages.
+   It replaces whole values only, so a message that cuts down, normalises or
+   compares a value asks `envRedaction.refs` first, and for a `${VAR}` names it
+   and prints no address that could be its value.
 3. `withDefaults` (`schema.go`).
 4. `validate` (`validate.go`): collects every problem instead of stopping at the
    first. It does no locality check and opens no file; `edge.Run` does (§4.3).

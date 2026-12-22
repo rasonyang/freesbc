@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -124,6 +125,22 @@ func (r envRedaction) detail(value string, err error) error {
 		return fmt.Errorf("invalid value from %s (details withheld: it would echo the expanded environment value)", r.fields[value])
 	}
 	return err
+}
+
+// refs returns what the operator wrote for those of values that came from
+// ${VAR} expansion, or "" when all are literal. A message that cuts down,
+// normalises or compares values must then print no address: apply recognises a
+// value only as expanded, and another entry's address can be the same one in
+// another spelling.
+func (r envRedaction) refs(values ...string) string {
+	var out []string
+	for _, v := range values {
+		// "" is every unset key, whatever a ${VAR} that is empty expanded to.
+		if t, ok := r.fields[v]; ok && v != "" && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 // apply rewrites msg so it no longer contains any expanded value: each
