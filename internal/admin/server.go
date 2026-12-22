@@ -171,6 +171,7 @@ type ProxyStats struct {
 	RTPRejectedPublic  uint64 `json:"rtp_packets_rejected_public_total"`
 	RTPRejectedPrivate uint64 `json:"rtp_packets_rejected_private_total"`
 
+	MediaNeverLatched      uint64 `json:"media_never_latched_total"`
 	PortAllocationFailures uint64 `json:"media_port_allocation_failure_total"`
 	ICEFailures            uint64 `json:"webrtc_ice_failure_total"`
 	DTLSFailures           uint64 `json:"webrtc_dtls_failure_total"`

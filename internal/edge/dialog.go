@@ -223,6 +223,8 @@ type earlyFork struct {
 	// when the media follows the fork (followFork); the zero plan changes
 	// nothing.
 	sdes sdesPlan
+
+	expectsRTP bool
 }
 
 // dialog is one proxied call, from the first forwarded INVITE to the
@@ -928,6 +930,18 @@ func (d *dialog) setForkAnswer(f *earlyFork, body []byte, codecs []sdp.Codec, re
 	f.answer, f.codecs, f.remote, f.rtcp = body, codecs, remote, rtcp
 }
 
+func (d *dialog) setForkMediaDirection(f *earlyFork, active bool) {
+	d.tab.mu.Lock()
+	defer d.tab.mu.Unlock()
+	f.expectsRTP = active
+}
+
+func (d *dialog) forkMediaDirection(f *earlyFork) bool {
+	d.tab.mu.Lock()
+	defer d.tab.mu.Unlock()
+	return f.expectsRTP
+}
+
 func (d *dialog) forkMedia(f *earlyFork) (remote, rtcp netip.AddrPort, codecs []sdp.Codec) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -1205,7 +1219,18 @@ func (d *dialog) confirm(calleeTag string, r dialogRoute) bool {
 	// It exits on the session's Done channel (closed by Close or by the
 	// silence watchdog), so it cannot outlive the call.
 	go func() {
-		<-sess.Done()
+		if sess.rtp != nil {
+			timer := time.NewTimer(mediaLatchWarningDelay)
+			defer timer.Stop()
+			select {
+			case <-sess.Done():
+			case <-timer.C:
+				d.warnNeverLatched()
+				<-sess.Done()
+			}
+		} else {
+			<-sess.Done()
+		}
 		// Whoever ended the dialog first closed the session; only when the
 		// media ended it are the endpoints still to be told.
 		why := endReasonOf(sess.Cause())
@@ -1214,6 +1239,30 @@ func (d *dialog) confirm(calleeTag string, r dialogRoute) bool {
 		}
 	}()
 	return true
+}
+
+const mediaLatchWarningDelay = 10 * time.Second
+
+// warnNeverLatched is called once, after the confirmed dialog's grace period.
+func (d *dialog) warnNeverLatched() {
+	t := d.tab
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if d.state != dialogConfirmed || d.media.rtp == nil {
+		return
+	}
+	sess := d.media
+	sess.mu.Lock()
+	active := sess.expectsRTP
+	sess.mu.Unlock()
+	st := sess.Stats().A
+	if !active || st.RTPPacketsRx != 0 {
+		return
+	}
+	seed, _, _ := sess.mediaAddress(planePublic)
+	t.metrics.mediaNeverLatched.Add(1)
+	t.log.Warn("public media never latched", "sip_call_id", d.callID,
+		"seed", seed, "rtp_rejected", st.RTPRejected)
 }
 
 // endUnlessUp ends a dialog whose INVITE never connected. Every INVITE path

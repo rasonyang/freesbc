@@ -31,7 +31,7 @@ type mediaSession struct {
 	publicPort  int
 	privatePort int
 
-	// mu guards codecs and applied.
+	// mu guards codecs, applied and expectsRTP.
 	mu sync.Mutex
 	// codecs is the list negotiated for this call.
 	codecs []sdp.Codec
@@ -40,6 +40,8 @@ type mediaSession struct {
 	// a side's media (which re-arms the latch) from one that restates it
 	// (which must not: re-latching mid-call drops audio).
 	applied [2]netip.AddrPort
+	// expectsRTP is true after a bidirectional, non-held offer/answer.
+	expectsRTP bool
 
 	closeOnce sync.Once
 }
@@ -71,6 +73,20 @@ func (m *mediaSession) mediaAddress(p plane) (seed, target string, port int) {
 		target = dest.String()
 	}
 	return
+}
+
+// setMediaDirection records whether both negotiated legs are active.
+func (m *mediaSession) setMediaDirection(active bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expectsRTP = active
+}
+
+func bidirectional(offer, answer *sdp.Session) bool {
+	active := func(a *sdp.Audio) bool {
+		return !a.Hold && a.Port > 0 && (a.Direction == "" || a.Direction == sdp.SendRecv)
+	}
+	return active(offer.Audio) && active(answer.Audio)
 }
 
 // negotiated is the codec list currently agreed for the call.
@@ -594,6 +610,7 @@ func (s *Server) negotiateFork(l *inviteLeg, f *earlyFork, answerBody []byte) ([
 	}
 	d.setForkAnswer(f, body, agreed, remote, rtcp)
 	d.setForkSDES(f, forkSDES)
+	d.setForkMediaDirection(f, bidirectional(l.offer.offer, answer))
 	if l.callee.calleePlane() == planePublic && sess.rtp != nil {
 		// The answering phone or gateway: rank its media by the address
 		// FreeSBC sent the INVITE to, as allocateRTP does for a caller.
@@ -621,6 +638,7 @@ func (s *Server) followFork(l *inviteLeg, f *earlyFork) {
 	}
 	s.pointMedia(sess, l.callee.calleePlane(), remote, rtcp)
 	sess.setNegotiated(codecs)
+	sess.setMediaDirection(d.forkMediaDirection(f))
 	d.setApplied(f)
 }
 

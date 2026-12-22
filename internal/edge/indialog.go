@@ -271,6 +271,9 @@ func (s *Server) abandonReInvite(req *sip.Request, tx sip.ServerTransaction, out
 // 0.0.0.0) keeps the one it had.
 func (s *Server) applyReInvite(d *dialog, offerer plane, offer *sdp.Session, answerer plane, answer *sdp.Session) {
 	sess := d.session()
+	if offer != nil && answer != nil {
+		sess.setMediaDirection(bidirectional(offer, answer))
+	}
 	for _, x := range []struct {
 		p    plane
 		body *sdp.Session

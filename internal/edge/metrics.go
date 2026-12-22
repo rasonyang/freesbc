@@ -42,10 +42,11 @@ type Metrics struct {
 	mediaSessions  atomic.Int64 // gauge
 	webrtcSessions atomic.Int64 // gauge
 
-	portFailures  atomic.Uint64
-	iceFailures   atomic.Uint64
-	dtlsFailures  atomic.Uint64
-	handlerPanics atomic.Uint64
+	portFailures      atomic.Uint64
+	mediaNeverLatched atomic.Uint64
+	iceFailures       atomic.Uint64
+	dtlsFailures      atomic.Uint64
+	handlerPanics     atomic.Uint64
 
 	// parseFailures counts messages sipgo's parser rejected on a read, by
 	// transport (sipgolog.go).
@@ -423,6 +424,7 @@ type Snapshot struct {
 	RTPRejectedPublic  uint64
 	RTPRejectedPrivate uint64
 
+	MediaNeverLatched           uint64
 	MediaPortAllocationFailures uint64
 	WebRTCICEFailures           uint64
 	WebRTCDTLSFailures          uint64
@@ -498,6 +500,7 @@ func (m *Metrics) Snapshot() Snapshot {
 		RTPRejectedPublic:      rejPub,
 		RTPRejectedPrivate:     rejPriv,
 
+		MediaNeverLatched:           m.mediaNeverLatched.Load(),
 		MediaPortAllocationFailures: m.portFailures.Load(),
 		HandlerPanics:               m.handlerPanics.Load(),
 		WebRTCICEFailures:           m.iceFailures.Load(),

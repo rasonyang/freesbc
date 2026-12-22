@@ -331,6 +331,7 @@ func adminDeps(edgeSrv *edge.Server, version string, running *config.Config, sto
 				RTPBytesTx:             s.RTPBytesTx,
 				RTPRejectedPublic:      s.RTPRejectedPublic,
 				RTPRejectedPrivate:     s.RTPRejectedPrivate,
+				MediaNeverLatched:      s.MediaNeverLatched,
 				PortAllocationFailures: s.MediaPortAllocationFailures,
 				ICEFailures:            s.WebRTCICEFailures,
 				DTLSFailures:           s.WebRTCDTLSFailures,
