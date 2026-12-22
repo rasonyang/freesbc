@@ -116,10 +116,11 @@ func (h *healthSource) derive(in healthInputs) []admin.HealthCondition {
 	// A retiring node (removed from edge.switch, still used by a call, a
 	// subscription or a carrier registration) is reported, marked, but is
 	// not one of the nodes new requests are hashed over, so it never makes
-	// "every node" cooling.
+	// "every node" cooling. Draining nodes are excluded from both that
+	// count and the cooldown conditions.
 	cooling, live := 0, 0
 	for _, n := range in.Switch {
-		if n.Retiring {
+		if n.Retiring || n.Draining {
 			continue
 		}
 		live++
@@ -128,7 +129,7 @@ func (h *healthSource) derive(in healthInputs) []admin.HealthCondition {
 		}
 	}
 	for _, n := range in.Switch {
-		if n.State != edge.NodeCoolingDown {
+		if n.Draining || n.State != edge.NodeCoolingDown {
 			continue
 		}
 		c := admin.HealthCondition{

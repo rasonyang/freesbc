@@ -360,3 +360,17 @@ func TestHealthAckMissed(t *testing.T) {
 		t.Error("not cleared when the window holds none")
 	}
 }
+
+func TestHealthDrainingSwitch(t *testing.T) {
+	h, _ := newTestHealth()
+	drained := nodeInfo("10.0.0.1:5060", true)
+	drained.Draining = true
+	in := healthInputs{Switch: []edge.SwitchNodeInfo{drained, nodeInfo("10.0.0.2:5060", false)}}
+	if got := h.derive(in); len(got) != 0 {
+		t.Fatalf("drained node cooling: %+v", got)
+	}
+	in.Switch[1] = nodeInfo("10.0.0.2:5060", true)
+	if got := h.derive(in); len(got) != 1 || got[0].Severity != admin.HealthCritical {
+		t.Fatalf("only undrained node cooling: %+v", got)
+	}
+}

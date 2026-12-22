@@ -62,6 +62,7 @@ type SwitchNode struct {
 	// Retiring marks a node a reload removed from edge.switch that a call, a
 	// subscription or a carrier registration still uses.
 	Retiring bool
+	Draining bool
 }
 
 // CarrierAddress is one resolved carrier destination.
@@ -275,6 +276,7 @@ func (s *Server) handleSwitchNodes(w http.ResponseWriter, r *http.Request) {
 			"cooldown_remaining": int(n.CooldownRemaining.Seconds()),
 			"last_failure":       rfc3339(n.LastFailure),
 			"retiring":           n.Retiring,
+			"draining":           n.Draining,
 		})
 	}
 	writeJSON(w, out)

@@ -107,7 +107,7 @@ func Run(ctx context.Context, opts Options) error {
 	g, gctx := errgroup.WithContext(ctx)
 
 	g.Go(func() error {
-		// The edge applies edge.switch, edge.switch_carrier_port,
+		// The edge applies edge.switch, edge.switch_drain, edge.switch_carrier_port,
 		// edge.carriers and edge.carrier_sources itself: its hook can fail a
 		// reload, and is told when one is published.
 		if err := config.Watch(gctx, opts.ConfigPath, store, log, edgeSrv.PrepareReload); err != nil && gctx.Err() == nil {
@@ -289,7 +289,7 @@ func adminDeps(edgeSrv *edge.Server, version string, running *config.Config, sto
 			out := []admin.SwitchNode{}
 			for _, n := range edgeSrv.SwitchNodes() {
 				out = append(out, admin.SwitchNode{Address: n.Address, State: n.State,
-					CooldownRemaining: n.CooldownRemaining, LastFailure: n.LastFailure, Retiring: n.Retiring})
+					CooldownRemaining: n.CooldownRemaining, LastFailure: n.LastFailure, Retiring: n.Retiring, Draining: n.Draining})
 			}
 			return out
 		},
