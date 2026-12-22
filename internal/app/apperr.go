@@ -182,9 +182,12 @@ func labelLine(src []byte, key string) int {
 	return 0
 }
 
+// envLookup returns the value of an environment variable and whether it is set.
+type envLookup = func(name string) (string, bool)
+
 // LoadEnvLookup returns the ${VAR} lookup function for config loading. Entries
 // of envFile win over the environment, and os.Setenv is never called.
-func LoadEnvLookup(envFile string) (func(string) (string, bool), error) {
+func LoadEnvLookup(envFile string) (envLookup, error) {
 	if envFile == "" {
 		return os.LookupEnv, nil
 	}

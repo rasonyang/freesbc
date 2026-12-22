@@ -14,6 +14,13 @@ type reloadJSON struct {
 	Keys  []string `json:"keys"`
 }
 
+// configFileFlags are the flags of a command that reads the config file and
+// does not change it.
+func configFileFlags(fs *flag.FlagSet) (path, envFile *string) {
+	return fs.String("c", "freesbc.yaml", "path to config file"),
+		fs.String("env-file", "", "load KEY=VALUE variables for ${VAR} expansion from FILE")
+}
+
 func mutationFlags(fs *flag.FlagSet) *app.EditOptions {
 	opts := &app.EditOptions{}
 	fs.StringVar(&opts.Path, "c", "freesbc.yaml", "path to config file")

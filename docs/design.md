@@ -222,7 +222,8 @@ to the design:
   through the same helpers (`edge.LoadTLSPair`, `edge.LoadCAPool`,
   `hep.TLSConfig`); it still binds no configured port, resolves no name and
   dials nothing.
-- `config set` and `config unset` edit the file in one locked, validated,
+- `config set`, `config unset` and the `switch` commands that change the pool
+  (`editPool`, `switchpool.go`) edit the file in one locked, validated,
   atomic transaction (`editConfig`, `internal/app/configedit.go`). The running
   process takes no part: its watcher sees one rename.
 - A positional argument on `run`, `check` or `init` is a usage error: an
