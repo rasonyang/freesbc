@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -961,5 +962,235 @@ func TestSwitchAddApply(t *testing.T) {
 	p := startApplyStub(t, "")
 	onWrite(t, p.cfg, func(sum string) { p.set(func() { p.reload.SHA256 = sum }) })
 	code, env := p.run(t, "switch", "add", "10.77.0.11:5060", "--apply")
+	wantApply(t, code, env, ExitOK, "", true, true)
+}
+
+// startWatchedControl runs a real config.Watch (with ValidateReload and
+// ValidateSwitchSocket as its pre-publish hook) behind a control server.
+func startWatchedControl(t *testing.T, initial string) (sock, cfg string, store *config.Store) {
+	t.Helper()
+	sock = shortSocket(t)
+	cfg = writeFile(t, t.TempDir(), "freesbc.yaml", initial)
+	boot, sum, err := config.LoadSnapshot(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store = config.NewFileStore(boot, sum)
+	ctx, cancel := context.WithCancel(context.Background())
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		_ = config.Watch(ctx, cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), func(next *config.Config) (func(), error) {
+			if config.SameSwitches(store.Current(), next) {
+				return nil, nil
+			}
+			if err := config.ValidateReload(boot, next); err != nil {
+				return nil, err
+			}
+			return nil, config.ValidateSwitchSocket(boot, next)
+		})
+	}()
+	t.Cleanup(func() { cancel(); <-watched })
+	serveControl(t, cfg, sock, store, admin.Deps{
+		Version:       version,
+		Ready:         func() bool { return true },
+		Reload:        store.ReloadStatus,
+		DrainState:    func() (bool, time.Time) { return false, time.Time{} },
+		SetDraining:   func(bool) bool { return false },
+		Registrations: func(string, int, int) ([]admin.Registration, int) { return nil, 0 },
+	})
+	for deadline := time.Now().Add(5 * time.Second); !store.ReloadStatus().Watching; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("watcher never started")
+		}
+	}
+	return sock, cfg, store
+}
+
+// Issue #466: staging a move of the private SIP socket blocks --apply switch
+// edits before the write, leaves hot non-switch edits working, and still lets
+// an undo of a refused switch change go through.
+func TestApplySwitchBlockedByPrivateSocketMove(t *testing.T) {
+	sock, cfg, _ := startWatchedControl(t, edgeConfig)
+	run := func(args ...string) (int, jsonEnvelope) {
+		t.Helper()
+		return runRuntime(t, sock, cfg, args...)
+	}
+
+	if code, env := runJSONCode(t, "config", "set", "private.ip=10.77.0.3", "-c", cfg); code != ExitOK {
+		t.Fatalf("stage private.ip: exit %d, %+v", code, env)
+	}
+	if code, env := run("reload", "--wait", "5s"); code != ExitOK {
+		t.Fatalf("reload after stage: exit %d, %+v", code, env)
+	}
+
+	// A hot non-switch edit with private staged still applies.
+	code, env := run("config", "set", "shield.ban=2h", "--apply")
+	wantApply(t, code, env, ExitOK, "", true, true)
+
+	// Switch edits are refused before the write with exit 4 and the staged key.
+	before := fileText(t, cfg)
+	for _, args := range [][]string{
+		{"config", "set", "edge.switch_carrier_port=5090", "--apply"},
+		{"switch", "add", "10.77.0.11:5060", "--apply"},
+	} {
+		code, env = run(args...)
+		m := wantApply(t, code, env, ExitBlocked, "apply_needs_restart", false, false)
+		if m["changed"] != true || m["diff"] == nil {
+			t.Errorf("%v: result = %s, want changed and diff", args, env.Result)
+		}
+		if len(env.Errors) != 1 || env.Errors[0].Key != "private" || env.Errors[0].Line == 0 || env.Errors[0].Confirm != "" ||
+			!strings.Contains(env.Errors[0].Hint, "restart") || !strings.Contains(env.Errors[0].Hint, "take back") {
+			t.Errorf("%v: errors = %+v", args, env.Errors)
+		}
+		if fileText(t, cfg) != before {
+			t.Fatalf("%v modified the file", args)
+		}
+	}
+
+	// Because the switch edit was not written, a later hot edit still applies.
+	code, env = run("config", "set", "shield.ban=3h", "--apply")
+	wantApply(t, code, env, ExitOK, "", true, true)
+
+	// Without --apply a switch edit is written and refused by the process;
+	// another switch edit is still refused before the write, while undoing the
+	// refused switch change applies.
+	for _, tc := range []struct {
+		stage []string
+		other []string
+		undo  []string
+	}{
+		{
+			stage: []string{"config", "set", "edge.switch_carrier_port=5090"},
+			other: []string{"config", "set", "edge.switch_carrier_port=5091"},
+			undo:  []string{"config", "unset", "edge.switch_carrier_port"},
+		},
+		{
+			stage: []string{"switch", "add", "10.77.0.11:5060"},
+			other: []string{"switch", "add", "10.77.0.12:5060"},
+			undo:  []string{"switch", "delete", "10.77.0.11:5060"},
+		},
+	} {
+		if code, env := runJSONCode(t, append(tc.stage, "-c", cfg)...); code != ExitOK {
+			t.Fatalf("%v: exit %d, %+v", tc.stage, code, env)
+		}
+		code, env = run("reload", "--wait", "5s")
+		wantError(t, code, env, ExitNotApplied, "reload_failed")
+
+		refused := fileText(t, cfg)
+		code, env = run(append(tc.other, "--apply")...)
+		wantApply(t, code, env, ExitBlocked, "apply_needs_restart", false, false)
+		if fileText(t, cfg) != refused {
+			t.Fatalf("%v modified the file while a refused switch change was on disk", tc.other)
+		}
+
+		code, env = run(append(tc.undo, "--apply")...)
+		wantApply(t, code, env, ExitOK, "", true, true)
+	}
+}
+
+// Staged restart-only changes that do not move the private socket — including
+// changes in public and edge.listen — do not block --apply switch edits.
+func TestApplySwitchWithNonMovingRestartOnlyStaged(t *testing.T) {
+	const natYAML = "public:\n  ip: 203.0.113.7\n  bind: 172.20.0.4\nprivate:\n  ip: 10.77.0.2\nrtp: 20000-20999\nedge:\n  switch: [10.77.0.10:5060]\n  listen: { udp: 5060 }\n"
+	sock, cfg, store := startWatchedControl(t, natYAML)
+	if code, env := runJSONCode(t, "config", "set", "public.ip=203.0.113.8", "edge.listen.udp=5070", "rtp=30000-30999", "-c", cfg); code != ExitOK {
+		t.Fatalf("stage non-moving keys: exit %d, %+v", code, env)
+	}
+	if code, env := runRuntime(t, sock, cfg, "reload", "--wait", "5s"); code != ExitOK {
+		t.Fatalf("reload: exit %d, %+v", code, env)
+	}
+	if st := store.ReloadStatus(); !slices.Equal(st.RestartRequired, []string{"edge.listen", "public", "rtp"}) || len(st.PrivateSocketRestart) != 0 {
+		t.Fatalf("reload status = %+v", st)
+	}
+	for _, args := range [][]string{
+		{"config", "set", "edge.switch_carrier_port=5090", "--apply"},
+		{"switch", "add", "10.77.0.11:5060", "--apply"},
+	} {
+		code, env := runRuntime(t, sock, cfg, args...)
+		wantApply(t, code, env, ExitOK, "", true, true)
+	}
+}
+
+// In the single-IP layout, edge.listen.udp and public.bind can move the
+// private SIP socket and therefore block --apply switch edits, naming the key.
+func TestApplySwitchBlockedInSingleIPLayout(t *testing.T) {
+	const sharedYAML = "public:\n  ip: 203.0.113.7\n  bind: 10.77.0.2\nprivate:\n  ip: 10.77.0.2\nrtp: 10000-19999\nedge:\n  switch: [10.77.0.3:5080]\n  listen: { udp: 16060 }\n"
+	sock, cfg, _ := startWatchedControl(t, sharedYAML)
+	run := func(args ...string) (int, jsonEnvelope) {
+		t.Helper()
+		return runRuntime(t, sock, cfg, args...)
+	}
+
+	// Moving edge.listen.udp moves the shared socket's port.
+	if code, env := runJSONCode(t, "config", "set", "edge.listen.udp=16070", "-c", cfg); code != ExitOK {
+		t.Fatalf("stage edge.listen.udp: exit %d, %+v", code, env)
+	}
+	if code, env := run("reload", "--wait", "5s"); code != ExitOK {
+		t.Fatalf("reload: exit %d, %+v", code, env)
+	}
+	before := fileText(t, cfg)
+	code, env := run("config", "set", "edge.switch_carrier_port=5090", "--apply")
+	wantApply(t, code, env, ExitBlocked, "apply_needs_restart", false, false)
+	if len(env.Errors) != 1 || env.Errors[0].Key != "edge.listen" || fileText(t, cfg) != before {
+		t.Errorf("edge.listen refusal: errors=%+v", env.Errors)
+	}
+
+	// Taking back the staged change lets the switch edit apply.
+	if code, env := runJSONCode(t, "config", "set", "edge.listen.udp=16060", "-c", cfg); code != ExitOK {
+		t.Fatalf("revert edge.listen.udp: exit %d, %+v", code, env)
+	}
+	if code, env := run("reload", "--wait", "5s"); code != ExitOK {
+		t.Fatalf("reload after revert: exit %d, %+v", code, env)
+	}
+	code, env = run("config", "set", "edge.switch_carrier_port=5090", "--apply")
+	wantApply(t, code, env, ExitOK, "", true, true)
+
+	// Leaving the single-IP layout via public.bind moves the private port from 16060 to 5060.
+	if code, env := runJSONCode(t, "config", "set", "public.bind=10.77.0.4", "-c", cfg); code != ExitOK {
+		t.Fatalf("stage public.bind: exit %d, %+v", code, env)
+	}
+	if code, env := run("reload", "--wait", "5s"); code != ExitOK {
+		t.Fatalf("reload: exit %d, %+v", code, env)
+	}
+	before = fileText(t, cfg)
+	code, env = run("switch", "add", "10.77.0.5:5080", "--apply")
+	wantApply(t, code, env, ExitBlocked, "apply_needs_restart", false, false)
+	if len(env.Errors) != 1 || env.Errors[0].Key != "public" || fileText(t, cfg) != before {
+		t.Errorf("public refusal: errors=%+v", env.Errors)
+	}
+}
+
+// If a staged private-socket move was reverted on disk before the watcher
+// caught up, precheck sees that the file's private socket no longer matches
+// the process's stale snapshot and does not falsely refuse a switch edit.
+func TestApplySwitchAfterUnloadedRevert(t *testing.T) {
+	sock := shortSocket(t)
+	movedYAML := strings.Replace(edgeConfig, "10.77.0.2", "10.77.0.3", 1)
+	movedCfg, err := config.Parse([]byte(movedYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Disk already holds edgeConfig (reverted), while the process still holds movedYAML.
+	cfg := writeFile(t, t.TempDir(), "freesbc.yaml", edgeConfig)
+	store := config.NewStore(movedCfg)
+	var mu sync.Mutex
+	rl := config.ReloadStatus{
+		SHA256:               config.Sum([]byte(movedYAML)),
+		RestartRequired:      []string{"private"},
+		PrivateSocketRestart: []string{"private"},
+		Watching:             true,
+	}
+	serveControl(t, cfg, sock, store, admin.Deps{
+		Version: version,
+		Ready:   func() bool { return true },
+		Reload:  func() config.ReloadStatus { mu.Lock(); defer mu.Unlock(); return rl },
+	})
+	onWrite(t, cfg, func(sum string) {
+		mu.Lock()
+		rl = config.ReloadStatus{SHA256: sum, Watching: true}
+		mu.Unlock()
+	})
+	code, env := runRuntime(t, sock, cfg, "config", "set", "edge.switch_carrier_port=5090", "--apply")
 	wantApply(t, code, env, ExitOK, "", true, true)
 }
