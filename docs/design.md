@@ -1337,6 +1337,13 @@ winning close stores a `media.CloseCause` before `Done` fires, so a later
 `Close` cannot rewrite it. `terminated_by` in the `call ended` line is the side
 that sent the BYE, or `proxy` for every timer, media, refusal and shutdown
 reason. An early dialog that `endUnlessUp` ends is neither logged nor counted.
+The Info line also includes `public_rtp_seed`, `public_rtp_target`,
+`public_rtp_port` and the corresponding `private_rtp_*` fields
+(`mediaSession.mediaAddress`, `edge/media.go`). The seed is the last
+signalled RTP address, the target is the relay's final send destination, and
+the port is the SBC's own RTP port. An unavailable address is an empty
+string. The browser-facing leg uses ICE in place of an RTP latch, so its
+latch target is empty.
 
 **Why an INVITE was refused.** A final response the edge itself sends to an
 out-of-dialog INVITE is counted by `rejectInvite` or `rejectBusy` (`invite.go`)
@@ -1989,6 +1996,14 @@ Plane defaults:
 | Public leg (side A): phone or carrier | **loose**, with the far end's SIP source IP as a signalled source (for an outbound carrier call, the carrier's resolved address) | a phone behind a hard NAT cannot be trusted to signal the source its RTP comes from |
 | Private leg (side B): the switch, on plain and WebRTC sessions | **strict** | the switch's signalled address is trustworthy, and strict already tolerates a rewritten port |
 | WebRTC public leg | none | the DTLS fingerprint fixes the peer's identity and SRTP authenticates every packet; the ICE-nominated pair is only the current destination (§8.7) |
+
+**Missing public RTP.** Ten seconds after confirmation, `dialog.confirm`
+(`edge/dialog.go`) checks a plain RTP session once. If the latest negotiated
+offer and answer are both sendrecv and neither is held, and no public RTP
+packet has been accepted, `dialog.warnNeverLatched` emits one Warn
+`public media never latched` with `sip_call_id`, `seed` and `rtp_rejected`,
+and increments `freesbc_edge_media_never_latched_total`. This is diagnostic;
+the silence watchdog still owns media timeout teardown.
 
 **Reporting.** The latch logs nothing itself, because it holds `latch.mu`;
 `latchReporter.observe` (`media/latchlog.go`) acts on the verdict after the lock is
@@ -2762,6 +2777,7 @@ Every value of a listed set is exported from zero, unless noted.
 | `freesbc_edge_register_auth_failures_total` | Counter | — | failed REGISTER credential attempts struck against their source (§7.4), replays counted in the read filter included. The sources are in `/api/shield/offenders`, not in a label |
 | `freesbc_edge_admission_drops_total` | Counter | `reason` ∈ {`invite_not_admitted`, `register_enumeration`, `subscribe_not_admitted`, `message_not_admitted`, `dialogless_not_admitted`, `options_not_admitted`, `method_not_admitted`, `register_aor_locked`} | public requests refused by admission (§7.3–§7.5, §7.8a). `dialogless_not_admitted` is a BYE or INFO naming no dialog, the one reason that is answered (481) |
 | `freesbc_edge_structure_drops_total` | Counter | `limit` ∈ {`via`, `route`, `record_route`, `header_line`, `headers`} | public requests, and public parties' responses to the switch, dropped over a structural cap (§14.1), carrier sources included |
+| `freesbc_edge_media_never_latched_total` | Counter | — | confirmed bidirectional RTP calls with no accepted public RTP after ten seconds (§8.4) |
 | `freesbc_edge_calls_ended_total` | Counter | `reason` ∈ {`bye_caller`, `bye_callee`, `bye_unanswered`, `rtp_silence`, `dtls_failure`, `ice_failed`, `reinvite_refused`, `answer_timeout`, `answer_unusable`, `media_fault`, `shutdown`, `ack_timeout`} | confirmed calls that ended, by the reason of the `end` that won (§7.7) |
 | `freesbc_edge_ack_missed_total` | Counter | `plane` ∈ {`public`, `private`}: the side that failed to ACK a 2xx | missed ACKs (§7.7) |
 | `freesbc_edge_invite_rejects_total` | Counter | `reason` ∈ {`early_cap`, `shutting_down`, `loop_detected`, `no_public_side`, `webrtc_disabled`, `no_target`, `too_many_hops`, `media_failed`, `port_exhausted`, `upstream_failed`, `timeout`, `session_cap`, `invite_rate`, `draining`, `credential_mismatch`} | final responses the edge itself sends to an out-of-dialog INVITE (§7.7) |
@@ -2824,7 +2840,7 @@ array, never `null`.
 | `/api/logout` (**no auth**; POST) | idempotent: deletes the session the cookie names, if any, and clears the cookie; always **204** |
 | `/metrics` (any method) | Prometheus text |
 | `/api/status` (any method) | `{"pid","config_path","version","started","ready","uptime_seconds","active_calls","ports":{"in_use","total"},"listeners":[…],"listener_info":[{"transport","bind","advertised","private","shared"}],"reload":{…}}`. `config_path` is absolute, symlinks not resolved; `ready` is true once the edge serves every socket (§4.3); the listeners are the sockets the edge bound, not the reloaded config's. In the single-IP layout the udp listener has `shared: true` and there is no private entry. `reload` is `{"last_ok","restart_required","last_error","last_error_at","sha256","failed_sha256","problems":[{"code","key","message","line"}],"watching"}` (§4.4): the times and `last_error` are null until they apply, and `sha256`, `failed_sha256` and a problem's `key` and `line` are left out without a value |
-| `/api/calls` (any method) | array of `{"id","call_id","from","to","started","duration_seconds"}`, the confirmed dialogs `active_calls` counts. `from`/`to`, caller first, are `edge:public` / `edge:private` for a client call and `carrier:<name>` / `switch:<ip:port>` for a carrier call |
+| `/api/calls` (any method) | array of `{"id","call_id","from","to","started","duration_seconds","public_rtp_target","private_rtp_target","public_rtp_port","private_rtp_port"}`, the confirmed dialogs `active_calls` counts. `from`/`to`, caller first, are `edge:public` / `edge:private` for a client call and `carrier:<name>` / `switch:<ip:port>` for a carrier call. The RTP targets are the current send destinations (empty when unavailable or ICE-managed), and the ports are the SBC's local RTP ports. |
 | `/api/tls` | `{"loaded": false}` when no listener loaded the `tls` pair; else `{"loaded": true,"subject","sans","issuer","not_before","not_after","key_type","key_size","key_curve","fingerprint_sha256","cert_file","key_file","loaded_at","listeners" (`tls`, `wss`, `admin`),"days_to_expiry" (truncated toward zero, negative once expired),"expired","expiring_soon" (under 30 days, not expired),"disk_differs","disk_error"}`. The two disk fields are the cached outcome of the edge's 10-minute check. Never the key or PEM |
 | `/api/registrations` | `?user=&limit=&offset=`: `{"items":[{"aor","user","transport","source","client"?,"expires_in" (seconds)}],"total","limit","offset"}`, sorted by AoR, source, transport. `client` is present only for a client address a same-host proxy reported. `user` is a case-insensitive substring of the user part (at most 256 bytes); `limit` defaults to 100 and is clamped to 1000; a bad value is 400; `total` counts the matches. No Contact, token or Call-ID |
 | `/api/carrier-registrations` | array of `{"carrier","user","token","node","expires_in"}`: the switch's live registrations at carriers. `token` is the opaque `fsbc` value in the carrier Contact |
