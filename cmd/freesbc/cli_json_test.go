@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -235,6 +236,64 @@ bogus_key: 1
 	e := env.Errors[0]
 	if e.Code != app.CodeUnknownKey || e.Line != 6 || e.Column != 1 || !strings.Contains(e.Message, "bogus_key") {
 		t.Fatalf("unexpected error entry: %+v", e)
+	}
+}
+
+func TestCheckCarrierEntryErrors(t *testing.T) {
+	posRe := regexp.MustCompile(`\[\d+:\d+\]`)
+	const base = "public: { ip: 203.0.113.7 }\n" +
+		"private: { ip: 10.77.0.2 }\n" +
+		"edge:\n" +
+		"  switch: [10.77.0.10:5060]\n" +
+		"  listen: { udp: 5060 }\n" +
+		"  carriers:\n" +
+		"    first: sip.example.com\n"
+
+	cases := []struct {
+		name    string
+		tail    string
+		key     string
+		line    int
+		wantMsg string
+	}{
+		{"unknown field", "    second:\n      host: sip.example.net\n      prot: tcp\n", "edge.carriers.second", 10, `unknown field "prot"`},
+		{"wrong type", "    second:\n      host: sip.example.net\n      transport: [1]\n", "edge.carriers.second.transport", 10, "want a string"},
+		{"sequence entry", "    second: [1, 2]\n", "edge.carriers.second", 8, `want "host[:port]" or a mapping`},
+	}
+
+	dir := t.TempDir()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := writeFile(t, dir, strings.ReplaceAll(tc.name, " ", "_")+".yaml", base+tc.tail)
+
+			code, _, errOut := runCLI("check", "-c", p)
+			if code != 1 {
+				t.Fatalf("text exit %d, want 1; stderr=%s", code, errOut)
+			}
+			wantText := fmt.Sprintf("line %d: %s:", tc.line, tc.key)
+			if !strings.Contains(errOut, wantText) || !strings.Contains(errOut, tc.wantMsg) {
+				t.Errorf("text stderr = %q, want %q and %q", errOut, wantText, tc.wantMsg)
+			}
+			if posRe.MatchString(errOut) {
+				t.Errorf("text stderr contains relative position: %q", errOut)
+			}
+
+			code, out, _ := runCLI("check", "-c", p, "--json")
+			if code != 1 {
+				t.Fatalf("json exit %d, want 1; stdout=%s", code, out)
+			}
+			env := parseJSONLine(t, out)
+			if env.OK || env.Command != "check" || env.Exit != 1 || len(env.Errors) != 1 {
+				t.Fatalf("unexpected envelope: %+v", env)
+			}
+			e := env.Errors[0]
+			if e.Code != app.CodeInvalidConfig || e.Key != tc.key || e.Line != tc.line || e.Column != 0 || !strings.Contains(e.Message, tc.wantMsg) {
+				t.Errorf("got %+v, want code=%q key=%q line=%d col=0 msg containing %q", e, app.CodeInvalidConfig, tc.key, tc.line, tc.wantMsg)
+			}
+			if posRe.MatchString(e.Message) {
+				t.Errorf("json message contains relative position: %q", e.Message)
+			}
+		})
 	}
 }
 
