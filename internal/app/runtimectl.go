@@ -183,7 +183,7 @@ func Reload(ctx context.Context, o RuntimeOptions) (ReloadSummary, []Warning, er
 		case !a.rl.Watching:
 			e.Hint = "its file watcher is not running: only a restart loads the file"
 		case o.Wait <= 0:
-			e.Hint = "freesbc reload --wait 5s waits for the watcher"
+			e.Hint = "freesbc reload with the same -c and --wait 5s waits for the watcher"
 		}
 		return ReloadSummary{}, nil, e
 	case a.rl.FailedSHA256 == a.sum:
@@ -266,7 +266,7 @@ func DrainOn(ctx context.Context, o RuntimeOptions) (DrainResult, error) {
 	case !done:
 		return DrainResult{}, &Error{Code: CodeWaitTimeout,
 			Message: fmt.Sprintf("%d call(s) still active after %s", d.ActiveCalls, o.Wait),
-			Hint:    "the drain stays on; freesbc drain off leaves it"}
+			Hint:    "the drain stays on; freesbc drain off, with the same -c, leaves it"}
 	}
 	return drainResult(d), nil
 }

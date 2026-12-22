@@ -131,11 +131,11 @@ While an upgrade is in progress, one node may run the old version and the other 
 
 The commands run on the node they act on, as root or as the service user ([cli.md](cli.md#commands-that-ask-the-running-process)). **Upgrading from v0.9.7 or older:** that process has no control socket, so `freesbc drain` cannot reach it; follow the procedure in the `docs/two-node.md` of the running version's tag.
 
-1. Make sure node B is up and healthy (`freesbc status` on B: `ready`, health `ok`).
-2. `freesbc drain on --wait 5m` on A. New carrier calls move to B (`503` to the carrier and to the switch's gateway; FreeSWITCH also takes the gateway DOWN through its ping). Agents attached to A keep taking and placing calls, and registrations keep refreshing.
-3. The command returns once `active_calls` on A is 0. At the deadline it exits 6 and A stays draining: restart anyway, or `freesbc drain off`. The metrics are `freesbc_active_calls` and `freesbc_edge_draining` (1 while draining).
+1. Make sure node B is up and healthy (`freesbc status -c /etc/freesbc/freesbc.yaml` on B: `ready`, health `ok`).
+2. `freesbc drain on -c /etc/freesbc/freesbc.yaml --wait 5m` on A. New carrier calls move to B (`503` to the carrier and to the switch's gateway; FreeSWITCH also takes the gateway DOWN through its ping). Agents attached to A keep taking and placing calls, and registrations keep refreshing.
+3. The command returns once `active_calls` on A is 0. At the deadline it exits 6 and A stays draining: restart anyway, or `freesbc drain off -c /etc/freesbc/freesbc.yaml`. The metrics are `freesbc_active_calls` and `freesbc_edge_draining` (1 while draining).
 4. Restart A. A call still up on A at the restart (when the wait ran out) gets a BYE at both ends (see "Media timeout"). A starts not draining. Its clients reconnect and register again; the switch's stale Contacts on A fail until they do (see "Agents").
-5. Wait until A is back (`freesbc status --wait 60s`, health `ok`; on FreeSWITCH the next ping brings the gateways UP, about 40 s; on Asterisk the next INVITE to A succeeds). Repeat from step 2 for B.
+5. Wait until A is back (`freesbc status -c /etc/freesbc/freesbc.yaml --wait 60s`, health `ok`; on FreeSWITCH the next ping brings the gateways UP, about 40 s; on Asterisk the next INVITE to A succeeds). Repeat from step 2 for B.
 
 ```sh
 # On A, as root. Stops before the restart if calls are still up after 5 minutes.

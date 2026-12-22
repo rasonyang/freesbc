@@ -96,7 +96,7 @@ func statusCmd(ctx *cliCtx) int {
 		fmt.Fprintf(stdout, "freesbc %s: %s, pid %d, up %s\n", res.Version, ready, res.PID, time.Duration(res.UptimeSeconds)*time.Second)
 		file := "in sync"
 		if !res.Reload.InSync {
-			file = "NOT in sync (freesbc reload says why)"
+			file = "NOT in sync (freesbc reload, with the same -c, says why)"
 		}
 		if !res.Reload.Watching {
 			file += ", not watched"
