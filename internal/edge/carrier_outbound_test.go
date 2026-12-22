@@ -238,12 +238,18 @@ func TestOutboundCallProxiedHiddenAndAnchored(t *testing.T) {
 	waitForRelease(t, o.harness)
 }
 
-// A BYE from the carrier reaches the switch at its Contact, ends the
-// dialog, and the carrier's own response carries no private address.
+// A BYE from the carrier reaches the switch and ends the dialog, and a
+// re-INVITE is answered. The switch wrote its own address in From, so both
+// responses give the carrier the From and To it sent, masked, while the
+// switch gets its own pair.
 func TestOutboundByeFromCarrier(t *testing.T) {
 	o := startOutboundRig(t)
 	tags := answerWithTag(o.carrier)
-	res := o.fs.call(t, o.ruri("+442071234567"), o.privateSIP, phoneOfferSDP(o.fs.rtpPort))
+	req := o.fs.callRequest(o.ruri("+442071234567"), o.privateSIP, phoneOfferSDP(o.fs.rtpPort))
+	origFrom := sip.Uri{User: "1000", Host: "127.0.0.1", Port: portOf(o.fs.addr)}
+	req.From().Address = origFrom
+	origTo := req.To().Address
+	res := sendFromSwitch(t, o.fs, req)
 	if res.StatusCode != 200 {
 		t.Fatalf("INVITE: %d", res.StatusCode)
 	}
@@ -253,19 +259,41 @@ func TestOutboundByeFromCarrier(t *testing.T) {
 	if len(invs) != 1 {
 		t.Fatalf("carrier saw %d INVITEs", len(invs))
 	}
-	waitForDialog(t, o.harness, invs[0].CallID().Value())
+	inv := invs[0]
+	waitForDialog(t, o.harness, inv.CallID().Value())
 
-	bye := o.carrier.inDialog(t, sip.BYE, invs[0], tag)
-	if bye.StatusCode != 200 {
-		t.Fatalf("BYE from the carrier: got %d, want 200", bye.StatusCode)
+	// The carrier was the UAS: its From is the To it was given, and back.
+	check := func(method sip.RequestMethod, r *sip.Response) {
+		t.Helper()
+		if r.StatusCode != 200 {
+			t.Fatalf("%s from the carrier: got %d, want 200", method, r.StatusCode)
+		}
+		if got, want := r.From().Address.String(), inv.To().Address.String(); got != want {
+			t.Errorf("%s response: From = %s, want %s", method, got, want)
+		}
+		if got, want := r.To().Address.String(), inv.From().Address.String(); got != want {
+			t.Errorf("%s response: To = %s, want %s", method, got, want)
+		}
+		if a := portLeak(r.String(), o.privateSIP, o.fs.addr, o.cs.addr); a != "" {
+			t.Errorf("%s leaked in the response to the carrier's %s:\n%s", a, method, r.String())
+		}
+		got := o.fs.waitFor(method, 1, 3*time.Second)
+		if len(got) != 1 {
+			t.Fatalf("the switch saw %d %ss, want 1", len(got), method)
+		}
+		if f, to := got[0].From().Address, got[0].To().Address; f.String() != origTo.String() || to.String() != origFrom.String() {
+			t.Errorf("%s at the switch: From %s To %s, want its own %s and %s", method, f.String(), to.String(), origTo.String(), origFrom.String())
+		}
 	}
-	if a := portLeak(bye.String(), o.privateSIP, o.fs.addr, o.cs.addr); a != "" {
-		t.Errorf("%s leaked in the response to the carrier's BYE:\n%s", a, bye.String())
+
+	o.carrier.requestHook = func(r *sip.Request) {
+		if r.Method == sip.INVITE {
+			r.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+			r.SetBody([]byte(phoneOfferSDP(o.carrier.rtpPort)))
+		}
 	}
-	got := o.fs.waitFor(sip.BYE, 1, 3*time.Second)
-	if len(got) != 1 {
-		t.Fatalf("the switch saw %d BYEs, want 1", len(got))
-	}
+	check(sip.INVITE, o.carrier.inDialog(t, sip.INVITE, inv, tag))
+	check(sip.BYE, o.carrier.inDialog(t, sip.BYE, inv, tag))
 	waitForRelease(t, o.harness)
 }
 

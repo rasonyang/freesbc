@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -543,5 +544,140 @@ func TestCarrierExemptFromEarlyCap(t *testing.T) {
 	}
 	if got := len(rig.cs.waitFor(sip.INVITE, n, 3*time.Second)); got != n {
 		t.Errorf("carrier port saw %d INVITEs, want %d", got, n)
+	}
+}
+
+// Every response the switch gives a carrier's INVITE, provisional, success or
+// failure, is hidden: From, To and the identity headers that name the switch
+// are masked and its Record-Route is dropped, while FreeSBC's public entry
+// and another hop's stay. A carrier leg has no header allowlist.
+func TestCarrierResponsesHideSwitch(t *testing.T) {
+	phone := newUDPClient(t) // stands in for the carrier's gateway
+	rig := startCarrierRig(t, fmt.Sprintf("alpha: 127.0.0.1:%d", portOf(phone.local)), "", nil)
+	swURI := sip.Uri{User: "1001", Host: "127.0.0.1", Port: portOf(rig.cs.addr)}
+	privURI := sip.Uri{User: "1001", Host: "127.0.0.1", Port: portOf(rig.privateSIP)}
+	const answered, busy = "+15551230200", "+15551230486"
+	passed := map[string]string{
+		"P-Charge-Info": "<sip:+15550001111@billing.example.com>;npi=1",
+		"X-Account":     "acct-42",
+	}
+	// The final response waits for the caller to have the 180: sent back to
+	// back, the final can overtake it.
+	rang := make(chan struct{}, 1)
+	rig.cs.setInviteHook(func(req *sip.Request, tx sip.ServerTransaction) bool {
+		tag := sip.GenerateTagN(12)
+		respond := func(code int, reason, body string) {
+			res := sip.NewResponseFromRequest(req, code, reason, []byte(body))
+			res.From().Address = privURI
+			res.To().Address = swURI
+			res.To().Params.Add("tag", tag)
+			for i, name := range identityHeaders {
+				uri := swURI
+				if i%2 == 1 {
+					uri = privURI
+				}
+				res.AppendHeader(sip.NewHeader(name, "<"+uri.String()+">"))
+			}
+			for name, v := range passed {
+				res.AppendHeader(sip.NewHeader(name, v))
+			}
+			res.AppendHeader(&sip.RecordRouteHeader{Address: sip.Uri{Host: swURI.Host, Port: swURI.Port}})
+			res.AppendHeader(&sip.RecordRouteHeader{Address: sip.Uri{Host: "proxy.carrier.example"}})
+			if body != "" {
+				res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+				res.AppendHeader(&sip.ContactHeader{Address: swURI})
+			}
+			_ = tx.Respond(res)
+		}
+		respond(180, "Ringing", "")
+		select {
+		case <-rang:
+		case <-time.After(3 * time.Second):
+		}
+		if req.Recipient.User == busy {
+			respond(486, "Busy Here", "")
+		} else {
+			respond(200, "OK", rig.cs.answerSDP(req))
+		}
+		return true
+	})
+
+	for to, final := range map[string]int{answered: 200, busy: 486} {
+		invite := phone.buildInvite("+442071234567", to, "example.com", phoneOfferSDP(freePort(t)))
+		var saw []int
+		responses := doAll(t, phone, invite, rig.publicUDP, func(res *sip.Response) {
+			if res.StatusCode == 180 {
+				rang <- struct{}{}
+			}
+		})
+		for _, res := range responses {
+			if res.StatusCode == 100 {
+				continue // FreeSBC's own
+			}
+			saw = append(saw, res.StatusCode)
+			what := fmt.Sprintf("%d to %s", res.StatusCode, to)
+			for side, u := range map[string]sip.Uri{"From": res.From().Address, "To": res.To().Address} {
+				if u.Host != "127.0.0.1" || u.Port != 0 || u.User != "1001" {
+					t.Errorf("%s: %s = %s, want the switch's address masked", what, side, u.String())
+				}
+			}
+			for _, name := range identityHeaders {
+				if h := res.GetHeader(name); h == nil || h.Value() != "<sip:1001@127.0.0.1>" {
+					t.Errorf("%s: %s = %v, want <sip:1001@127.0.0.1>", what, name, h)
+				}
+			}
+			for name, v := range passed {
+				if h := res.GetHeader(name); h == nil || h.Value() != v {
+					t.Errorf("%s: %s = %v, want %s unchanged", what, name, h, v)
+				}
+			}
+			var rrs []string
+			for _, h := range res.GetHeaders("Record-Route") {
+				a := h.(*sip.RecordRouteHeader).Address
+				rrs = append(rrs, fmt.Sprintf("%s:%d", a.Host, a.Port))
+			}
+			if want := []string{rig.publicUDP, "proxy.carrier.example:0"}; !slices.Equal(rrs, want) {
+				t.Errorf("%s: Record-Route = %v, want %v", what, rrs, want)
+			}
+			if a := portLeak(res.String(), rig.privateSIP, rig.fs.addr, rig.cs.addr); a != "" {
+				t.Errorf("%s: %s leaked to the carrier:\n%s", what, a, res.String())
+			}
+		}
+		if want := []int{180, final}; !slices.Equal(saw, want) {
+			t.Errorf("INVITE %s: responses %v, want %v", to, saw, want)
+		}
+	}
+}
+
+// doAll is client.do keeping the provisional responses too, each handed to
+// seen as it arrives.
+func doAll(t *testing.T, c *client, req *sip.Request, dest string, seen func(*sip.Response)) []*sip.Response {
+	t.Helper()
+	req.SetTransport(strings.ToUpper(c.transport))
+	req.SetDestination(dest)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tx, err := c.cli.TransactionRequest(ctx, req)
+	if err != nil {
+		t.Fatalf("send %s: %v", req.Method, err)
+	}
+	defer tx.Terminate()
+	var out []*sip.Response
+	for {
+		select {
+		case res, ok := <-tx.Responses():
+			if !ok {
+				t.Fatalf("%s: transaction closed with no final response", req.Method)
+			}
+			out = append(out, res)
+			seen(res)
+			if res.StatusCode >= 200 {
+				return out
+			}
+		case <-tx.Done():
+			t.Fatalf("%s: %v", req.Method, tx.Err())
+		case <-ctx.Done():
+			t.Fatalf("%s: timed out", req.Method)
+		}
 	}
 }
