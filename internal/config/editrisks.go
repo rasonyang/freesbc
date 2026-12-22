@@ -1,5 +1,11 @@
 package config
 
+import (
+	"fmt"
+	"maps"
+	"net/netip"
+)
+
 // Risk is one instance a RiskRule finds in a config, or a warning about an
 // edit. Subject identifies what it is about (a carrier, a source prefix, a
 // switch node) within its code.
@@ -17,13 +23,54 @@ type RiskRule struct {
 }
 
 // RiskRules are the guardrails on an edit of the file.
-var RiskRules []RiskRule
+var RiskRules = []RiskRule{
+	{"switch_public_address", switchPublicAddress},
+}
+
+func switchPublicAddress(c *Config) []Risk {
+	var out []Risk
+	for i, node := range c.Switches() {
+		if PrivateOrCGNAT(node.Addr()) || node.Addr().IsLoopback() {
+			continue
+		}
+		out = append(out, Risk{
+			Subject: node.String(),
+			Key:     fmt.Sprintf("edge.switch[%d]", i),
+			Message: fmt.Sprintf("%s is not a private, CGNAT or loopback address. edge.switch lists the switches behind FreeSBC, which are trusted and receive every registration and call; a carrier belongs in edge.carriers", node),
+		})
+	}
+	return out
+}
+
+// editWarnings are the warnings about what an edit changes. They compare two
+// valid configs.
+var editWarnings = []func(old, next *Config) []Risk{
+	switchPoolRehash,
+}
+
+func switchPoolRehash(old, next *Config) []Risk {
+	nodes := func(c *Config) map[netip.AddrPort]bool {
+		m := map[netip.AddrPort]bool{}
+		for _, node := range c.Switches() {
+			m[node] = true
+		}
+		return m
+	}
+	if maps.Equal(nodes(old), nodes(next)) {
+		return nil
+	}
+	return []Risk{{
+		Code:    "switch_pool_rehash",
+		Key:     "edge.switch",
+		Message: "the set of switch nodes changes: the users of a removed node and those an added node takes over move to another node, every other user stays. The switches need a shared registration database, or a user that moves is unknown to its new node until it registers again",
+	}}
+}
 
 // EditRisks compares a config with its edited form. raised are the risks
 // next has and old does not, by code and subject, so a risk the file already
 // carries never blocks an unrelated edit. old is nil when the file did not
 // validate before the edit, and then every risk of next is raised. warnings
-// never block.
+// never block, and there are none without old.
 func EditRisks(old, next *Config) (raised, warnings []Risk) {
 	type instance struct{ code, subject string }
 	for _, rule := range RiskRules {
@@ -38,6 +85,11 @@ func EditRisks(old, next *Config) (raised, warnings []Risk) {
 				r.Code = rule.Code
 				raised = append(raised, r)
 			}
+		}
+	}
+	if old != nil {
+		for _, check := range editWarnings {
+			warnings = append(warnings, check(old, next)...)
 		}
 	}
 	return raised, warnings

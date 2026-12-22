@@ -124,9 +124,8 @@ func (c *Config) validateSharedSocket(fail failFunc) {
 	if pairs := c.PublicPairs(); c.RTP.Min >= 1024 && pairs < 2 {
 		fail("rtp: %d-%d holds %d usable pair (the pair holding udp port %d is left out) when private.ip equals public.bind; a call takes two pairs from the one range, so it needs at least 2", c.RTP.Min, c.RTP.Max, pairs, c.Edge.Listen.UDP)
 	}
-	quiet := func(string, ...any) {}
 	for i, s := range c.Edge.Switch {
-		ap, ok := parseIPPort(quiet, "", s)
+		ap, ok := ParseSwitchNode(s)
 		if !ok {
 			continue // already reported by validateEdge
 		}
@@ -600,6 +599,12 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// ParseSwitchNode parses one edge.switch entry the way validation does. Equal
+// results are the same node, however each entry is spelled.
+func ParseSwitchNode(s string) (netip.AddrPort, bool) {
+	return parseIPPort(func(string, ...any) {}, "", s)
 }
 
 // parseIPPort parses a literal "IP:port" with a port in 1-65535. The edge
