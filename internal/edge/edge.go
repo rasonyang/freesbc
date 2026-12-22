@@ -372,7 +372,8 @@ func (s *Server) PrepareReload(next *config.Config) (apply func(), err error) {
 	}
 	if switches {
 		if err := config.ValidateSwitchSocket(s.boot, next); err != nil {
-			return nil, err
+			// It names addresses, which can be written with ${VAR} too.
+			return nil, errors.New(next.RedactEnv(s.boot.RedactEnv(err.Error())))
 		}
 	}
 	if err := s.checkRetiringCarriers(nodes, next); err != nil {
