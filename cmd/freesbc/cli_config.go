@@ -68,8 +68,6 @@ func configGetCmd(ctx *cliCtx) int {
 	})
 }
 
-// valueText is how config get prints v: a string as it is, anything else as
-// JSON, and no value as nothing.
 func valueText(v any) ([]byte, error) {
 	switch v := v.(type) {
 	case nil:

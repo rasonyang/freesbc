@@ -21,7 +21,6 @@ func doAuth(h http.Handler, remote, user, pass string) int {
 	return rr.Code
 }
 
-// audit: P2-ADM-003
 // An operator (or the Prometheus scrape) that already authenticated keeps
 // working when someone else's failures exhaust the budget of the shared
 // source address (loopback, a reverse proxy). Credentials never verified
@@ -46,7 +45,6 @@ func TestAuthVerifiedCredentialsSurviveLockout(t *testing.T) {
 	}
 }
 
-// audit: P2-ADM-003
 // A request with no Authorization header costs no bcrypt and guesses
 // nothing, so it does not spend the budget: a browser's first request to
 // the dashboard is always headerless.
@@ -63,7 +61,6 @@ func TestAuthHeaderlessRequestsNotCounted(t *testing.T) {
 	}
 }
 
-// audit: P2-ADM-003
 // IPv6 sources share one budget per /64: a host that owns a /64 cannot get
 // a fresh budget by changing its interface identifier.
 func TestAuthLimiterKeysIPv6By64(t *testing.T) {
@@ -86,7 +83,6 @@ func TestAuthLimiterKeysIPv6By64(t *testing.T) {
 	}
 }
 
-// audit: P2-ADM-003
 // When the table is full the least significant entry is evicted, not the
 // whole table, and an exhausted source is the last to go.
 func TestAuthLimiterEvictsFewestFailures(t *testing.T) {
@@ -106,7 +102,6 @@ func TestAuthLimiterEvictsFewestFailures(t *testing.T) {
 	}
 }
 
-// audit: P2-ADM-002
 // A refunded reservation (valid credentials) does not count as a failure.
 func TestAuthLimiterRefund(t *testing.T) {
 	var l authLimiter

@@ -1,32 +1,19 @@
-// Package sdp is FreeSBC's SDP subsystem, used by the edge:
-// a typed, bounded parse of the parts of an offer/answer an SBC acts on
-// (audio codecs, connection address, direction, ICE and DTLS attributes),
-// codec intersection without transcoding, and construction of the bodies
-// the proxy emits — a plain RTP/AVP body toward FreeSWITCH and an
-// RTP/AVP or WebRTC (UDP/TLS/RTP/SAVPF) body toward the public client.
+// Package sdp is FreeSBC's SDP subsystem, used by the edge: a typed, bounded
+// parse of the parts of an offer/answer an SBC acts on, codec intersection
+// without transcoding, and construction of the bodies the proxy emits.
 //
 // It holds no policy. WHICH codecs a deployment relays is the decision of
-// the plane that relays them and lives there; this package only parses,
-// intersects, renders and builds.
+// the plane that relays them and lives there.
 //
 // Parsing is built on github.com/pion/sdp/v3; no received SDP text is
 // ever edited or copied. Bodies are written field by field from typed
-// values by an append-based writer (build.go) whose output is pion's
-// marshalling of the same description, byte for byte: the pion version is
-// kept in the tests as the reference. Every input is treated as untrusted:
-// Parse enforces size and cardinality limits before doing any work, so a
-// malicious offer can neither exhaust memory nor make the proxy build an
-// unbounded answer.
+// values (build.go). Every input is treated as untrusted: ParseWithOptions
+// enforces size and cardinality limits, so a malicious offer can neither
+// exhaust memory nor make the proxy build an unbounded answer.
 //
-// Scope is audio only and transcoding-free: the proxy relays RTP
-// payloads byte-for-byte, so payload-type numbers must survive end to end.
-// What makes that work is offer/answer's own recommendation: an answerer
-// SHOULD use the offerer's payload-type numbers (RFC 3264 §6.1). The proxy
-// therefore forwards the public offer's codec list — numbers included —
-// into the offer it makes upstream, and forwards the upstream answer's list
-// back out unchanged. An answerer that uses its SHOULD-level freedom to
-// renumber is refused (ErrRenumbered, a 488 on the edge) rather than
-// bridged, because bridging it would mean rewriting every packet's PT.
+// Scope is audio only and transcoding-free: the proxy relays RTP payloads
+// byte-for-byte, so payload-type numbers must survive end to end (see
+// Negotiate).
 package sdp
 
 import (
@@ -36,15 +23,13 @@ import (
 	"strconv"
 	"strings"
 
-	// pion's package is also called sdp; alias it so this package can
-	// keep the name that reads best at its own call sites.
 	pionsdp "github.com/pion/sdp/v3"
 )
 
 // Input limits. They bound both parse work and the size of
 // anything the proxy derives from a parsed offer.
 const (
-	// MaxSize is the largest SDP body Parse accepts. Real audio offers are
+	// MaxSize is the largest SDP body accepted. Real audio offers are
 	// well under 4 KiB even with a full candidate list; 16 KiB leaves room
 	// for unusual-but-legitimate bodies without letting a body dominate a
 	// SIP message's memory cost.
@@ -60,14 +45,14 @@ const (
 )
 
 var (
-	// ErrTooLarge and friends are returned by Parse for input that breaks
-	// a limit. They are distinguishable so the caller can log the class of
+	// ErrTooLarge and friends are returned for input that breaks a limit.
+	// They are distinguishable so the caller can log the class of
 	// rejection without echoing attacker-controlled bytes.
 	ErrTooLarge  = errors.New("sdp: body exceeds size limit")
 	ErrNoAudio   = errors.New("sdp: no audio media section")
 	ErrNoAddress = errors.New("sdp: no usable connection address")
-	// ErrAudioDeclined is returned by Parse when the body has audio
-	// sections but every one is declined (port 0): a legitimate RFC 3264
+	// ErrAudioDeclined is returned when the body has audio sections but
+	// every one is declined (port 0): a legitimate RFC 3264
 	// §6 rejection of the stream, as opposed to a body with no audio at
 	// all. It wraps ErrNoAudio, so errors.Is(err, ErrNoAudio) matches both.
 	ErrAudioDeclined = fmt.Errorf("%w: audio section declined (port 0)", ErrNoAudio)
@@ -75,9 +60,7 @@ var (
 	// nothing usable — the call must be rejected (488), never transcoded.
 	ErrNoCommonCodec = errors.New("sdp: no common codec")
 	// ErrRenumbered is returned by Negotiate when the answerer moved a
-	// codec to a different payload-type number. Honouring that would need
-	// every RTP packet's PT byte rewritten, which is transcoding-adjacent
-	// work this proxy does not do — the call is rejected instead.
+	// codec to a different payload-type number.
 	ErrRenumbered = errors.New("sdp: answer renumbered a payload type")
 )
 
@@ -93,12 +76,10 @@ const (
 
 // Codec is one payload type of an audio section, as offered or answered.
 //
-// FMTP is never the other leg's text. Parse keeps only the parameters on a
-// per-codec allowlist (fmtp.go), validated against a type and re-rendered
-// canonically, and Build applies the same filter again before writing an
-// a=fmtp line. What the two endpoints agree on (opus stereo, useinbandfec,
-// telephone-event event ranges) still reaches the far side; free text,
-// addresses and line breaks do not.
+// FMTP is never the other leg's text: it is filtered through a per-codec
+// allowlist (fmtp.go) on parsing and again by Build. What the two endpoints
+// agree on (opus stereo, useinbandfec, telephone-event event ranges) still
+// reaches the far side; free text, addresses and line breaks do not.
 type Codec struct {
 	PayloadType uint8
 	Name        string // as written, e.g. "opus", "PCMU", "telephone-event"
@@ -107,20 +88,15 @@ type Codec struct {
 	FMTP        string // canonical allowlisted fmtp parameters, without the payload type
 }
 
-// sameEncoding is the transcoding-free identity of a codec: two codecs are
-// the same stream if and only if their name (case-insensitively), clock
-// rate and channel count (0 meaning 1) agree. The payload NUMBER is
-// deliberately not part of it — matching is what lets the proxy detect
-// that both sides mean "opus", and the offerer's number is then what both
-// sides use.
-//
-// It compares in place rather than building a key string, so negotiating
-// a call allocates nothing per codec (issue #173).
+// sameEncoding is the transcoding-free identity of a codec: name
+// (case-insensitively), clock rate and channel count (0 meaning 1). The
+// payload NUMBER is deliberately not part of it — matching is what lets the
+// proxy detect that both sides mean "opus". It compares in place, so
+// negotiating a call allocates nothing per codec.
 func (c Codec) sameEncoding(o Codec) bool {
 	return c.ClockRate == o.ClockRate && c.channels() == o.channels() && sameName(c.Name, o.Name)
 }
 
-// channels is the channel count with the rtpmap default (1) applied.
 func (c Codec) channels() int {
 	if c.Channels == 0 {
 		return 1
@@ -186,7 +162,7 @@ type Fingerprint struct {
 
 func (f Fingerprint) String() string { return f.Hash + " " + f.Value }
 
-// Audio is the parsed first audio media section plus the session-level
+// Audio is the parsed first live audio media section plus the session-level
 // context that governs it.
 type Audio struct {
 	Port  int
@@ -194,8 +170,8 @@ type Audio struct {
 
 	// Address is the connection address media should be sent to: the
 	// media-level c= when present, else the session-level one. It is the
-	// zero Addr when Hold is set. Parse refuses any other address that
-	// cannot be a unicast RTP peer (see ParseOptions).
+	// zero Addr when Hold is set. Any other address that cannot be a
+	// unicast RTP peer is refused (see ParseOptions).
 	Address netip.Addr
 	// Hold reports a c= of 0.0.0.0 or :: — RFC 3264 §8.4: send neither
 	// RTP nor RTCP to this side. Such a body is valid and must be
@@ -252,8 +228,8 @@ func (a *Audio) WebRTC() bool {
 // Session is a parsed SDP body: the audio section the proxy relays, plus
 // what it needs to build a matching body for the other leg.
 type Session struct {
-	// Audio is the first live audio m= section. Parse fails when there is
-	// none.
+	// Audio is the first live audio m= section, never nil after a
+	// successful parse.
 	Audio *Audio
 	// MediaCount is how many m= sections the body had, including the ones
 	// the proxy declines.
@@ -565,7 +541,6 @@ func parseRTPMap(v string) (name string, rate uint32, channels int, ok bool) {
 	return name, uint32(r), channels, true
 }
 
-// staticEntry is one RFC 3551 static payload type.
 type staticEntry struct {
 	Name      string
 	ClockRate uint32
@@ -612,11 +587,9 @@ const (
 	maxICEToken = 256
 )
 
-// sanitizeICEToken keeps only the RFC 5245 ice-char set. An ICE ufrag or
-// password is copied into the SDP the proxy generates for the other leg
-// (and compared against STUN attributes), so anything outside the allowed
-// alphabet — CR/LF above all — is dropped rather than echoed, as is a
-// token shorter than minLen or longer than maxICEToken.
+// sanitizeICEToken returns v, or "" when it is shorter than minLen, longer
+// than maxICEToken or has a character outside the RFC 5245 ice-char set. The
+// base64url characters '-' and '_' are accepted too.
 func sanitizeICEToken(v string, minLen int) string {
 	if len(v) < minLen || len(v) > maxICEToken {
 		return ""

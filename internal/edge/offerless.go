@@ -17,14 +17,12 @@ import (
 // first SDP, in the 2xx or in a reliable 18x, and whose answer is the
 // caller's, in the ACK or in the PRACK.
 //
-// FreeSBC is neither offerer nor answerer, so it relays the offer, built
-// like any other body (the existing offer builders, or rebuildInDialogOffer
-// in a confirmed dialog), and records that an answer is still owed
-// (dialog.owed). The answer arrives later from the other side and is
-// negotiated against the offer FreeSBC relayed and rebuilt toward the
-// callee with rebuildInDialogAnswer; only then is the media pointed
-// (applyReInvite), so nothing is latched or sent before the answer is
-// applied. Nothing is ever copied from one side's body into the other's.
+// FreeSBC is neither offerer nor answerer: it relays the offer, built like
+// any other body, and records that an answer is still owed (dialog.owed).
+// The answer arrives later from the other side, is negotiated against the
+// offer FreeSBC relayed and is rebuilt toward the callee with
+// rebuildInDialogAnswer; only then is the media pointed (applyReInvite), so
+// nothing is latched or sent before the answer is applied.
 //
 // An ACK cannot be refused. When the answer it carries is missing or
 // unusable it is forwarded without a body and both ends are ended, as for
@@ -42,8 +40,8 @@ type owedAnswer struct {
 	offerer, answerer plane
 
 	// fork is the early fork the offer was relayed on, set while the
-	// offer is in a reliable 18x (the answer then rides the PRACK);
-	// nil for an offer in a 2xx. cseq is the CSeq number of the INVITE
+	// offer is in a reliable 18x (the answer then rides the PRACK); nil
+	// for an offer in a 2xx. cseq is the CSeq number of the INVITE
 	// the offer answers, which the ACK must carry.
 	fork *earlyFork
 	cseq uint32
@@ -89,8 +87,8 @@ func (d *dialog) setAckAnswer(answerer plane, cseq uint32, body []byte) {
 	d.tab.mu.Unlock()
 }
 
-// ackAnswerFor is the rebuilt answer a retransmitted ACK for cseq from the
-// answerer plane is restated with, or nil.
+// ackAnswerFor is the body a retransmitted ACK for cseq from the answerer
+// plane is restated with, or nil.
 func (d *dialog) ackAnswerFor(answerer plane, cseq uint32) []byte {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -154,8 +152,7 @@ func (d *dialog) adoptOrigin(f *earlyFork, p plane) {
 
 // armOwedTimer starts the backstop for an answer still owed once the
 // dialog is confirmed: the callee gives up on its 2xx after Timer H, and so
-// does FreeSBC, ending both ends rather than leaving a session whose
-// offer/answer never completed.
+// does FreeSBC, ending the call.
 func (s *Server) armOwedTimer(d *dialog) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -201,7 +198,6 @@ func (s *Server) prepareOwed(d *dialog, o *owedAnswer, body []byte) ([]byte, *sd
 		return nil, nil, err
 	}
 	if sess := d.session(); sess.webrtc != nil && o.answerer == planePublic {
-		// The browser answers FreeSBC's DTLS-SRTP offer.
 		if err := checkOfferedWebRTC(answer); err != nil {
 			return nil, nil, err
 		}
@@ -257,13 +253,11 @@ func (s *Server) answerFromACK(d *dialog, o *owedAnswer, body []byte) ([]byte, e
 }
 
 // offerlessFork is forkAnswer for a call whose INVITE carried no SDP. The
-// first SDP of the callee that is an offer — in a reliable 18x or in the 2xx
-// — allocates the session and is relayed to the caller as a constructed
-// offer; an answer is then owed. An SDP in an unreliable 18x is not an
-// offer the caller can answer (RFC 3261 §13.2.1 wants it in a reliable
-// message), so, as practice has it, the offer is the one in the 2xx or the
-// reliable 18x: the body is dropped from the relayed 18x, and no media is
-// touched.
+// callee's first SDP that is an offer, in a reliable 18x or in the 2xx,
+// allocates the session and is relayed to the caller as a constructed offer;
+// an answer is then owed. An SDP in an unreliable 18x is not an offer the
+// caller can answer (RFC 3261 §13.2.1 wants it in a reliable message): it is
+// dropped from the relayed 18x, and no media is touched.
 //
 // It returns nil, nil for a response that carries no body to the caller.
 func (s *Server) offerlessFork(l *inviteLeg, f *earlyFork, res *sip.Response) ([]byte, error) {

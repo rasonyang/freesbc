@@ -8,12 +8,12 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// Per-AoR REGISTER strikes (shield.register_ban_aor, issue #187). A
-// distributed low-and-slow brute force spreads refused credentials for one
-// AoR across many source IPs, each under shield.register_ban, so nothing is
-// ever banned by source. The AoR table counts the same refused attempts per
-// AoR; over the threshold the AoR's limit is open for shield.ban and the
-// edge drops REGISTERs for it from sources that hold no live binding of it.
+// Per-AoR REGISTER strikes (shield.register_ban_aor). A distributed
+// low-and-slow brute force spreads refused credentials for one AoR across
+// many source IPs, each under shield.register_ban, so nothing is ever banned
+// by source. The AoR table counts the same refused attempts per AoR; over the
+// threshold the AoR's limit is open for shield.ban and the edge drops
+// REGISTERs for it from sources that hold no live binding of it.
 
 // StrikeRegisterAOR is the reason AoR entries carry in the offender list.
 const StrikeRegisterAOR = "register_aor"
@@ -86,7 +86,7 @@ func (t *aorTable) strike(aor string, short, long config.StrikeLimit, ban time.D
 		e = &aorEntry{key: key}
 		t.entries[key] = t.lru.PushFront(e)
 	}
-	// A stage keeps its window while the lock is open, as it always has.
+	// A stage keeps its window while the lock is open.
 	keep := !e.locked.IsZero()
 	sOver, sCross := e.short.add(now, "", short, keep)
 	var lOver, lCross bool
@@ -141,7 +141,6 @@ func (t *aorTable) clear(aor string) {
 	}
 }
 
-// expired reports whether e no longer matters at now.
 func (e *aorEntry) expired(now time.Time) bool {
 	if !e.locked.IsZero() {
 		return !now.Before(e.locked)

@@ -13,11 +13,11 @@ import (
 // an inbound request to a client, and nothing more.
 //
 // It is deliberately NOT a registration record. FreeSWITCH is the
-// authoritative registrar: it owns the AoR, the credentials and the
-// authoritative expiry. This table exists only because an inbound request
-// from FreeSWITCH arrives addressed to a contact FreeSBC invented, and
-// something has to turn that back into a real client address — and, for
-// WebSocket clients, into the specific connection that client is on.
+// authoritative registrar: it owns the AoR, the credentials and the expiry.
+// This table exists only because an inbound request from FreeSWITCH arrives
+// addressed to a contact FreeSBC invented, and something has to turn that
+// back into a real client address and, for WebSocket clients, into the
+// specific connection that client is on.
 type Binding struct {
 	// Token is the opaque identifier FreeSBC put in the Contact it
 	// registered upstream. FreeSWITCH echoes it in the Request-URI of an
@@ -26,26 +26,24 @@ type Binding struct {
 	Token string
 	// AOR is the address-of-record, "user@domain", lower-cased.
 	AOR string
-	// User is the AoR's user part, used to build the Request-URI sent to
-	// the client.
+	// User is the AoR's user part.
 	User string
 	// Transport is the public transport the client registered over.
 	Transport string
 	// Source is the transport source address the REGISTER actually came
-	// from. This — never the Contact host — is where requests are sent:
-	// it is the far side of the client's NAT pinhole for UDP, and the
-	// pooled connection key for WS/WSS.
+	// from. This, never the Contact host, is where requests are sent: it is
+	// the far side of the client's NAT pinhole for UDP, and the pooled
+	// connection key for a stream transport.
 	Source netip.AddrPort
 	// Client is the client address a same-host reverse proxy reported for
 	// the connection (forwarded.go); the zero Addr when none. The per-source
 	// protections count it in place of Source's address (ClientIP, HasIP).
 	Client netip.Addr
-	// ExpiresAt is when FreeSWITCH said the registration lapses. It is
-	// taken from the 200 OK, never from the phone's request: the registrar
-	// may grant less than was asked for.
+	// ExpiresAt is when FreeSWITCH said the registration lapses, from the
+	// 200 OK, never from the phone's request.
 	ExpiresAt time.Time
-	// CallID and CSeq identify the registration flow, so a refresh
-	// replaces the right binding rather than creating a second one.
+	// CallID identifies the registration flow, so a refresh replaces the
+	// right binding rather than creating a second one.
 	CallID string
 	// DigestUser is the digest username of the REGISTER credential that
 	// proved this binding (Server.credentialMatches), as sent. Under
@@ -79,14 +77,10 @@ type Location struct {
 	mu      sync.RWMutex
 	byToken map[string]*Binding
 	byAOR   map[string][]*Binding
-	// bySource indexes bindings by the transport source address the
-	// REGISTER came from (Binding.Source). It is what the INVITE admission
-	// check (HasSource) and the WebSocket close hook (RemoveBySource) look
-	// up, so neither scans the table. One source may hold several bindings
-	// (a phone registering several lines over one socket).
+	// bySource indexes bindings by Binding.Source. One source may hold
+	// several bindings (a phone registering several lines over one socket).
 	bySource map[netip.AddrPort][]*Binding
-	// byIP counts the bindings per source IP (HasIP), so the admission
-	// strike exemption is a map lookup, not a scan.
+	// byIP counts the bindings per source IP (HasIP).
 	byIP     map[netip.Addr]int
 	maxTotal int
 	// maxPerAOR caps how many devices one user may have registered at
@@ -101,9 +95,8 @@ type Location struct {
 	removed  []string
 }
 
-// Default table bounds. A single node targets a few thousand
-// registrations; 20 000 leaves generous headroom while still being a
-// bound. Ten devices per user is far above real usage.
+// Default table bounds. A single node targets a few thousand registrations,
+// and ten devices per user is far above real usage.
 const (
 	defaultMaxBindings = 20000
 	defaultMaxPerAOR   = 10
@@ -139,12 +132,9 @@ func (l *Location) Put(b Binding) (*Binding, error) {
 	defer l.flushRemoved()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	// Only THIS AoR is swept, not the whole table: a REGISTER is the
-	// hottest path here and sweeping every binding on each one makes the
-	// cost of one registration grow with the size of the table. What the
-	// sweep is needed for is local — a device whose previous binding has
-	// lapsed must not count against the per-AoR cap — and reclaiming
-	// everyone else's expired bindings is the periodic Prune's job.
+	// Only THIS AoR is swept, not the whole table: a REGISTER is the hottest
+	// path here, and the sweep is only needed so a lapsed binding does not
+	// count against the per-AoR cap. Prune reclaims the rest.
 	l.pruneAORLocked(b.AOR, time.Now())
 
 	existing := l.byAOR[b.AOR]
@@ -201,8 +191,7 @@ func (l *Location) Remove(aor, callID string) *Binding {
 // RemoveBySource drops every binding registered from src over transport,
 // compared case-insensitively: a stream connection closing must not take a
 // UDP binding that has the same IP:port. Called when a stream connection
-// closes: the client can no longer be delivered to, and a binding kept until
-// its expiry would make FreeSBC accept inbound calls it cannot deliver.
+// closes (streamConn.Close).
 func (l *Location) RemoveBySource(transport string, src netip.AddrPort) int {
 	defer l.flushRemoved()
 	l.mu.Lock()
@@ -272,8 +261,7 @@ func (l *Location) HasIP(ip netip.Addr) bool {
 
 // SourceBinding returns a live binding registered over transport from
 // exactly src: the one whose User equals user (case-insensitively), else
-// the first live one. ok is false when the source holds none. It is
-// HasSource that also says which registration the source is.
+// the first live one. ok is false when the source holds none.
 func (l *Location) SourceBinding(transport string, src netip.AddrPort, user string) (Binding, bool) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -325,8 +313,8 @@ func (l *Location) unindexSourceLocked(b *Binding) {
 	l.bySource[b.Source] = list
 }
 
-// deleteLocked removes index i of an AoR's list, and the binding from every
-// other index. Caller holds the lock.
+// deleteLocked removes index i of an AoR's list from every index. Caller
+// holds the lock.
 func (l *Location) deleteLocked(aor string, i int) {
 	list := l.byAOR[aor]
 	delete(l.byToken, list[i].Token)
@@ -367,8 +355,7 @@ func (l *Location) flushRemoved() {
 	}
 }
 
-// ByToken looks up the binding FreeSWITCH addressed. Expired bindings are
-// not returned.
+// ByToken looks up the live binding FreeSWITCH addressed.
 func (l *Location) ByToken(token string) (Binding, bool) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -379,9 +366,7 @@ func (l *Location) ByToken(token string) (Binding, bool) {
 	return *b, true
 }
 
-// ByAOR returns every live binding for an address-of-record. It is the
-// fallback when an inbound Request-URI carries no token — for instance
-// from a FreeSWITCH dialplan that rewrote the contact.
+// ByAOR returns every live binding for an address-of-record.
 func (l *Location) ByAOR(aor string) []Binding {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -395,16 +380,15 @@ func (l *Location) ByAOR(aor string) []Binding {
 	return out
 }
 
-// Count is the number of live bindings, for metrics.
+// Count is the number of bindings held, including expired ones not yet pruned.
 func (l *Location) Count() int {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return len(l.byToken)
 }
 
-// Prune drops expired bindings. Called periodically by the proxy so a
-// client that vanishes without un-registering does not hold an entry past
-// its registrar-granted lifetime.
+// Prune drops expired bindings, so a client that vanishes without
+// un-registering does not hold an entry past its registrar-granted lifetime.
 func (l *Location) Prune() int {
 	defer l.flushRemoved()
 	l.mu.Lock()
@@ -420,8 +404,8 @@ func (l *Location) pruneLocked(now time.Time) int {
 	return n
 }
 
-// pruneAORLocked drops one address-of-record's expired bindings and
-// returns how many went. Caller holds the lock.
+// pruneAORLocked drops one address-of-record's expired bindings. Caller holds
+// the lock.
 func (l *Location) pruneAORLocked(aor string, now time.Time) int {
 	n := 0
 	list := l.byAOR[aor]

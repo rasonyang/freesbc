@@ -14,10 +14,10 @@ import (
 )
 
 // The HEP mirror ships a copy of every SIP message the edge receives or sends
-// to a HOMER collector (issue #128). Inbound messages are copied by the
-// transport read filter, outbound ones by sipgo's global SIP tracer. Neither
-// ever blocks or fails the message: hep.Sender.Send only queues, and a full
-// queue drops the copy.
+// to a HOMER collector. Inbound messages are copied by the transport read
+// filter, outbound ones by sipgo's global SIP tracer. Neither ever blocks or
+// fails the message: hep.Sender.Send only queues, and a full queue drops the
+// copy.
 
 // hepMirror is one server's mirror. It is nil on a server with no hep
 // section, and every method is a no-op on nil.
@@ -35,11 +35,10 @@ type hepMirror struct {
 	// distinct.
 	advPorts map[hepPort]uint16
 	// toSwitch is set only with a shared socket (the single-IP layout),
-	// where one socket faces both the internet and the switch: it reports
-	// whether an IP is a switch node's in the current pool
-	// (Server.isSwitchIP). A message whose far end is a switch node used the
-	// socket as the private socket, so its local end keeps the shared address
-	// instead of being reported as public.ip. Nil with separate sockets.
+	// where one socket faces both the internet and the switch. A message
+	// whose far end is a switch node used the socket as the private socket,
+	// so its local end keeps the shared address instead of being reported as
+	// public.ip.
 	toSwitch func(netip.Addr) bool
 }
 
@@ -67,9 +66,7 @@ func hepAdvPorts(cfg *config.Config) map[hepPort]uint16 {
 }
 
 // WithHEP mirrors the edge's SIP signaling to sender. The server does not
-// close the sender: its owner does, after the server has stopped. Whether
-// Authorization headers are masked comes from the hep.redact_auth setting of
-// the startup snapshot.
+// close the sender: its owner does, after the server has stopped.
 func WithHEP(sender *hep.Sender) Option {
 	return func(o *options) { o.hep = sender }
 }
@@ -124,8 +121,6 @@ func (hepTracer) SIPTraceWrite(transport, laddr, raddr string, msg []byte) {
 	v.(*hepMirror).capture(hepProto(transport), local, remote, false, msg)
 }
 
-// hepProto is the IP protocol number HEP carries: 17 for UDP, 6 for every
-// stream transport.
 func hepProto(transport string) uint8 {
 	if strings.EqualFold(transport, "udp") {
 		return 17
@@ -261,8 +256,7 @@ func headerName(line []byte) (name, value []byte) {
 }
 
 // callIDOf returns the Call-ID value (long or compact form) of a SIP
-// message, or "" when there is none. It scans the header section only and
-// allocates just the result.
+// message, or "" when there is none.
 func callIDOf(data []byte) string {
 	var id string
 	headerLines(data, func(i, _ int, line []byte) bool {
@@ -279,7 +273,6 @@ func callIDOf(data []byte) string {
 	return id
 }
 
-// redactedValue replaces the value of a masked header.
 const redactedValue = "REDACTED"
 
 // redactAuthHeaders returns a copy of a SIP message with the value of every

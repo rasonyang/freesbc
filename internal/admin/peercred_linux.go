@@ -10,13 +10,11 @@ import (
 
 const (
 	controlSocketSupported = true
-	// maxControlSocketPath is the maximum path length Linux sun_path holds
-	// (108 bytes including the NUL terminator).
+	// maxControlSocketPath is what Linux's sun_path holds: 108 bytes less the
+	// NUL terminator.
 	maxControlSocketPath = 107
 )
 
-// readPeerCred reads the connecting peer's effective uid once at accept via
-// SO_PEERCRED.
 var readPeerCred = func(c *net.UnixConn) (peerCred, error) {
 	raw, err := c.SyscallConn()
 	if err != nil {

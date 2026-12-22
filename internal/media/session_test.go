@@ -180,8 +180,6 @@ func TestSessionCloseIdempotentAndReleases(t *testing.T) {
 	s2.Close()
 }
 
-// audit: P2-MED-006
-//
 // A loose latch taken by a source signalling never named is only a
 // fallback: the first packet from the exact SDP address takes it back,
 // and from then on nothing but a relatch moves it.
@@ -207,8 +205,6 @@ func TestLatchLooseExactSourceRetakesFromIntruder(t *testing.T) {
 	}
 }
 
-// audit: P2-MED-006
-//
 // The hard-NAT case: SDP carries a private address, the phone's RTP comes
 // from the public IP its SIP came from. An intruder that sends first gets
 // the latch (and the audio) only until the phone's first packet.
@@ -241,8 +237,6 @@ func TestLatchLooseSignallingSourceRetakesFromIntruder(t *testing.T) {
 	}
 }
 
-// audit: P2-EDG-001
-//
 // When the SDP address is the one the phone's SIP came from, a source on
 // that IP but another port is heard at once but not sent to for
 // LearnDelay: the phone should be sending from its SDP address, so audio

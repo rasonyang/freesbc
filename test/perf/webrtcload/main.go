@@ -125,7 +125,6 @@ func run(c config) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// --- connections ---
 	clients := make([]*wsClient, 0, c.conns)
 	for i := 0; i < c.conns; i++ {
 		w, err := newWSClient(c, u)
@@ -141,7 +140,6 @@ func run(c config) int {
 		}
 	}()
 
-	// --- registration phase ---
 	names := make([]string, c.users)
 	for i := range names {
 		names[i] = fmt.Sprintf("%s%06d", c.userPrefix, c.userStart+i)
@@ -175,7 +173,6 @@ func run(c config) int {
 		return 1
 	}
 
-	// --- call phase ---
 	total := c.calls
 	if total == 0 {
 		total = int(c.rate * c.duration.Seconds())

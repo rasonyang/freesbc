@@ -5,14 +5,10 @@ import (
 	"time"
 )
 
-// This file holds the 2xx ACK watch. Once FreeSBC has relayed the 2xx of an
-// initial INVITE, the side that sent the INVITE owes an ACK (RFC 3261
-// §13.2.2.4). When it never comes, the callee gives up after 64*T1 (RFC
-// 3261 §13.3.1.4) and BYEs a call that never really started; unrecorded,
-// that reads as a normal hangup. The miss is recorded instead: reason ack_timeout, the
-// freesbc_edge_ack_missed_total counter, a rate-limited WARN naming the
-// address the ACK should have reached, and the recent count the health
-// condition reads (AckMisses).
+// The 2xx ACK watch. Once FreeSBC has relayed the 2xx of an initial INVITE,
+// the side that sent the INVITE owes an ACK (RFC 3261 §13.2.2.4). When it
+// never comes, the callee gives up after 64*T1 (§13.3.1.4) and BYEs a call
+// that never really started; unrecorded, that reads as a normal hangup.
 //
 // Re-INVITE 2xx ACKs are not watched: the dialog is already established,
 // and a callee that gives up on one ends it with a BYE that is relayed and
@@ -32,8 +28,7 @@ type ackOwed struct {
 	// timer is FreeSBC's own backstop; nil when an owed answer (offerless)
 	// owns the teardown.
 	timer *time.Timer
-	// counted is set once the miss was counted, so one transaction never
-	// counts twice.
+	// counted keeps one transaction from counting twice.
 	counted bool
 	// cleared is closed when the ACK arrives (clearAck).
 	cleared chan struct{}
@@ -69,7 +64,6 @@ func (s *Server) armAckTimer(d *dialog, cseq uint32) {
 	}
 }
 
-// ackExpired ends a call whose ACK is still missing after the backstop.
 func (s *Server) ackExpired(d *dialog, a *ackOwed) {
 	d.tab.mu.Lock()
 	owed := d.ack == a
@@ -83,7 +77,6 @@ func (s *Server) ackExpired(d *dialog, a *ackOwed) {
 	}
 }
 
-// clearAck records the ACK from plane p for the INVITE with cseq.
 func (d *dialog) clearAck(p plane, cseq uint32) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -97,8 +90,7 @@ func (d *dialog) clearAck(p plane, cseq uint32) {
 }
 
 // ackOwedAfterGrace reports whether the ACK owed by the plane other than
-// from is still missing after byeAckGrace. A crossing ACK that lands within
-// the grace clears the debt and the BYE is classified as an ordinary hangup.
+// from is still missing after grace (byeAckGrace).
 func (d *dialog) ackOwedAfterGrace(from plane, grace time.Duration) bool {
 	d.tab.mu.Lock()
 	a := d.ack
@@ -138,7 +130,6 @@ func (d *dialog) takeAckMiss() (plane, bool) {
 	return d.ack.plane, true
 }
 
-// noteAckMiss counts the dialog's missing ACK, once per transaction.
 func (s *Server) noteAckMiss(d *dialog) {
 	p, ok := d.takeAckMiss()
 	if !ok {
@@ -189,8 +180,7 @@ func (s *Server) AckMisses(window time.Duration) []AckMiss {
 	return s.ackMiss.recent(window)
 }
 
-// ackMissTracker keeps the recent miss times, the latest advertised
-// endpoint and the WARN rate limit of each plane.
+// ackMissTracker keeps the recent misses and the WARN rate limit of each plane.
 type ackMissTracker struct {
 	now func() time.Time // nil is time.Now
 
@@ -234,7 +224,6 @@ func (t *ackMissTracker) record(p plane, endpoint string) (suppressed int, warn 
 	return n, true
 }
 
-// recent counts each plane's misses newer than window.
 func (t *ackMissTracker) recent(window time.Duration) []AckMiss {
 	cutoff := t.clock().Add(-window)
 	t.mu.Lock()

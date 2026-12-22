@@ -20,8 +20,8 @@ func PrivateIPToward(sw netip.AddrPort) (netip.Addr, error) {
 	return localSourceFor(sw.String())
 }
 
-// DefaultRouteIP returns the local source address toward the default route,
-// found by a UDP "connect" to a public address (no packet is sent).
+// DefaultRouteIP returns the local source address toward the default route.
+// It dials a documentation address (RFC 5737) and sends no packet.
 func DefaultRouteIP() (netip.Addr, error) {
 	return localSourceFor("192.0.2.1:9")
 }

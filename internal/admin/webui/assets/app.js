@@ -46,14 +46,10 @@
       if (a.dataset.view === name) a.setAttribute("aria-current", "page");
       else a.removeAttribute("aria-current");
     });
-    // First time the Config tab is opened, fetch the running config
-    // automatically instead of showing an empty editor.
     if (name === "config") loadConfigIfEmpty();
-    // The conditions are polled; the history is fetched on every open.
+    // These are not polled from the other tabs, so each open fetches them.
     if (name === "health") loadHealthHistory();
-    // The audit list is fetched on every open: it is cheap and not polled.
     if (name === "audit") loadAudit();
-    // Live-state tables are fetched on every open, not polled.
     if (name === "state") loadState();
   }
 
@@ -85,11 +81,8 @@
   }
   $("logout").addEventListener("click", logout);
 
-  // fetchJSON performs a same-origin GET and parses JSON, abandoning it
-  // after FETCH_TIMEOUT_MS. The session cookie is attached by the browser
-  // (same-origin). On 401 it flags the session as
-  // expired; on other failures it rejects so the caller can keep
-  // last-known-good data on screen.
+  // fetchJSON flags the session as expired on 401 and rejects on any other
+  // failure, so the caller can keep last-known-good data on screen.
   function fetchJSON(url) {
     var ctl = typeof AbortController === "function" ? new AbortController() : null;
     var timer = ctl ? setTimeout(function () { ctl.abort(); }, FETCH_TIMEOUT_MS) : null;
@@ -162,10 +155,7 @@
     renderReload(data.reload || {});
   }
 
-  // renderReload shows the two page-wide config banners: restart-only keys
-  // changed on disk that the running process does not use yet, and a last
-  // reload that failed (the previous config is still active). Both texts
-  // come from the API, so they are set through textContent.
+  // Both banner texts come from the API, so they are set through textContent.
   function renderReload(rl) {
     var keys = rl.restart_required || [];
     $("restart-banner").hidden = keys.length === 0;
@@ -247,12 +237,8 @@
 
   // ---- TLS certificate ----
 
-  // Rows whose long values span the grid and wrap instead of truncating.
   var WIDE_TLS_ROWS = ["SHA-256", "Certificate", "Private key", "Disk"];
 
-  // renderTLS shows the card only when a certificate is loaded. The banner
-  // follows the server's expired / expiring_soon verdict (30 days), or a
-  // failed reload of the files on disk.
   function renderTLS(t) {
     var card = $("tls-card");
     if (!t || !t.loaded) { card.hidden = true; return; }
@@ -420,9 +406,8 @@
     });
   });
 
-  // pollDashboard fetches the endpoints and renders each on its own, so one
-  // failing endpoint leaves the other half current. A failed half keeps its
-  // last-good data and gets a "stale" badge. It resolves when all settle.
+  // Each endpoint renders on its own, so one failing endpoint leaves the rest
+  // current. A failed part keeps its last-good data and gets a "stale" badge.
   function pollDashboard() {
     return Promise.allSettled([
       fetchJSON(STATUS_URL),
@@ -478,8 +463,6 @@
   var validateRestart = $("validate-restart");
   var configDiff = $("config-diff");
 
-  // setStatus fills a toolbar status element: an icon for ok/err states plus
-  // text, always set through textContent / text nodes.
   function setStatus(el, msg, kind) {
     el.textContent = "";
     if (kind) {
@@ -708,8 +691,6 @@
     });
   }
 
-  // Auto-load on first open of the Config tab; Reload re-fetches after the
-  // file changes on disk.
   function loadConfigIfEmpty() {
     if (!configText.value) loadConfig();
   }
@@ -910,10 +891,7 @@
   $("btn-audit-load").addEventListener("click", loadAudit);
 
   // ---- state tables ----
-  //
-  // Registrations, carrier registrations, bans, switch nodes and carriers
-  // are fetched when the tab opens and on Reload. Every API string reaches
-  // the DOM through textContent (el), never markup.
+  // Every API string reaches the DOM through textContent (el), never markup.
 
   var regPage = { offset: 0, total: 0, user: "" };
   var bansPage = { offset: 0, total: 0 };
@@ -922,8 +900,6 @@
 
   function dash(v) { return v == null || v === "" ? "—" : String(v); }
 
-  // fillTable replaces tbody rows with one tr per item; cells(item) returns
-  // the tds. It also toggles the count badge and the empty state.
   function fillTable(prefix, items, count, cells) {
     var body = $(prefix + "-body");
     body.textContent = "";
@@ -962,7 +938,6 @@
     return td;
   }
 
-  // setPager shows "from-to of total" and enables Previous/Next.
   function setPager(prefix, page, shown) {
     var from = shown ? page.offset + 1 : 0;
     $(prefix + "-range").textContent = fmtInt(from) + "–" + fmtInt(page.offset + shown) + " of " + fmtInt(page.total);
@@ -1005,8 +980,6 @@
       var cooling = n.state === "cooling_down";
       var state = badgeCell(cooling ? "cooling down" : n.state, cooling ? "warning" : "success");
       if (n.retiring) {
-        // Removed from edge.switch by a reload; listed while a call or a
-        // subscription still uses it.
         var r = el("span", "badge", "retiring");
         r.setAttribute("data-variant", "outline");
         r.title = "Removed from edge.switch; kept while a call or subscription uses it";
@@ -1092,7 +1065,6 @@
   $("bans-prev").addEventListener("click", function () { pageBy(bansPage, -1); });
   $("bans-next").addEventListener("click", function () { pageBy(bansPage, 1); });
 
-  // The search runs 300 ms after the last keystroke and restarts at page 1.
   var regSearchTimer = null;
   $("reg-user").addEventListener("input", function () {
     clearTimeout(regSearchTimer);

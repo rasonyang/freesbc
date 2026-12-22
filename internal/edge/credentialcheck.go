@@ -10,23 +10,19 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// The call-path credential check (issue #288). A binding is recorded only
-// after a 2xx to a REGISTER whose digest username equals the To user
-// (bindingProof, registerproof.go), so a source admitted as a registration is
-// an account holder. Without this check that account holder could guess other
-// accounts' passwords on the call path: an INVITE, MESSAGE or SUBSCRIBE
-// carrying another user's Authorization or Proxy-Authorization reaches the
-// switch, which answers 401/403/407, and nothing counts the failures.
+// The call-path credential check. A binding is recorded only after a 2xx to a
+// REGISTER whose digest username equals the To user (bindingProof,
+// registerproof.go), so a source admitted as a registration is an account
+// holder. Without this check that account holder could guess other accounts'
+// passwords on the call path: an INVITE, MESSAGE or SUBSCRIBE carrying another
+// user's Authorization or Proxy-Authorization reaches the switch, which
+// answers 401/403/407, and nothing counts the failures.
 //
 // So a registration source may present only a credential it has already
-// proved by registering. For an out-of-dialog INVITE, MESSAGE or SUBSCRIBE
-// admitted as a registration (a source that is also a carrier counts as the
-// registration), every Authorization and Proxy-Authorization username must be
-// the digest username of a live binding at that exact transport and source
-// (Location.HasDigestUser, Binding.DigestUser). Otherwise, or when a username
-// cannot be read, the edge answers 403 itself and forwards nothing. A request
-// with no credential is untouched: the switch challenges it. A carrier-only
-// source and in-dialog requests are not checked.
+// proved by registering: every username must be the digest username of a live
+// binding at that exact transport and source (Location.HasDigestUser). A
+// request with no credential is untouched: the switch challenges it. A
+// carrier-only source and in-dialog requests are not checked.
 //
 // It is a refusal, not a strike: the way to a binding for another account is
 // a 2xx to a REGISTER with that account's credential, which register_ban_aor
@@ -54,7 +50,6 @@ var credMethodLabels = [numCredMethods]string{
 // credentials; the other refusals are Debug.
 const credWarnEvery = time.Minute
 
-// credWarner rate-limits the one WARN a minute and counts what it summarises.
 type credWarner struct {
 	mu         sync.Mutex
 	last       time.Time
@@ -76,8 +71,8 @@ func (w *credWarner) allow() (ok bool, since int) {
 
 // credentialMismatch reports whether req, an out-of-dialog request admitted
 // as a registration source, carries a credential that no live binding at its
-// transport and source has proved; it counts and logs the refusal, and the
-// caller answers 403.
+// transport and source has proved, or whose username cannot be read. On true
+// the caller answers 403.
 func (s *Server) credentialMismatch(req *sip.Request, src netip.AddrPort) bool {
 	transport := sip.NetworkToLower(req.Transport())
 	bad, found := "", false

@@ -53,8 +53,6 @@ func extensionHeaders() []sip.Header {
 	}
 }
 
-// audit: P2-EDG-010
-//
 // The proxy carries PRACK and UPDATE, so Supported: 100rel and Allow:
 // PRACK/UPDATE pass between the ends and only methods it cannot carry are
 // dropped. A call from a phone: the INVITE FreeSWITCH receives and the 200
@@ -90,8 +88,6 @@ func TestAuditPRACKUpdateAdvertisedPhoneToFS(t *testing.T) {
 	assertExtensionsAdvertised(t, "200 toward the phone", res)
 }
 
-// audit: P2-EDG-010
-//
 // The other direction: FreeSWITCH calls a registered phone. The INVITE the
 // phone receives and the 200 FreeSWITCH receives are treated the same way.
 func TestAuditPRACKUpdateAdvertisedFSToPhone(t *testing.T) {

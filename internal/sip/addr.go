@@ -34,7 +34,6 @@ func SourceAddrPort(req *sip.Request) (netip.AddrPort, bool) {
 	return netip.AddrPortFrom(ip.Unmap(), uint16(port)), true
 }
 
-// parseHostPortAddr parses a transport-level "host:port" into its address.
 func parseHostPortAddr(hostPort string) (netip.Addr, bool) {
 	host, _, err := net.SplitHostPort(hostPort)
 	if err != nil {
@@ -47,7 +46,7 @@ func parseHostPortAddr(hostPort string) (netip.Addr, bool) {
 	return addr.Unmap(), true
 }
 
-// AddrOf is parseHostPortAddr for a net.Addr, tolerating a nil one.
+// AddrOf parses a transport-level net.Addr into its address, tolerating nil.
 func AddrOf(a net.Addr) (netip.Addr, bool) {
 	if a == nil {
 		return netip.Addr{}, false
@@ -64,9 +63,8 @@ func AddrOf(a net.Addr) (netip.Addr, bool) {
 // Once the transport is known to be the same, a wildcard bind host is
 // equal to any host on its port (sameAddr): the kernel lets only one
 // socket of a transport own that port, so the read can have arrived on no
-// other listener. "ws" and "wss" are carried over TCP and so compare equal
-// to "tcp" and "tls" only by name, not by port space; they never match
-// "udp".
+// other listener. "ws" and "wss" never match "tcp" and "tls", though they
+// are carried over TCP.
 func SameListener(transport, local, bindTransport, bind string) bool {
 	if !strings.EqualFold(transport, bindTransport) {
 		return false
@@ -77,9 +75,7 @@ func SameListener(transport, local, bindTransport, bind string) bool {
 // sameAddr compares two "host:port" strings, treating a wildcard host as
 // equal to any host on the same port — a listener bound to 0.0.0.0 reports
 // its own address that way while individual reads report the concrete
-// local address the packet arrived on. It compares addresses only; to ask
-// whether a read arrived on a given listener, use SameListener, which also
-// compares the transport.
+// local address the packet arrived on.
 func sameAddr(a, b string) bool {
 	ah, ap, err1 := net.SplitHostPort(a)
 	bh, bp, err2 := net.SplitHostPort(b)

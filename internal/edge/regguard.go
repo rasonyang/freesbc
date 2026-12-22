@@ -15,15 +15,14 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// REGISTER credential guard (issue #181). REGISTER is never admission-
-// gated: every one is forwarded to the registrar, which challenges it. A
-// source that keeps presenting credentials the registrar refuses is
-// brute-forcing or enumerating accounts, and the enumeration limit
-// (enumLimiter) never sees it when the registrar answers 401 rather than
-// 403/404. So each refused credential attempt is a strike against its
-// source in the shield (shield.register_ban), and a source over the
-// threshold is banned for shield.ban; the read filter then drops it before
-// anything is forwarded.
+// REGISTER credential guard. REGISTER is never admission-gated: every one is
+// forwarded to the registrar, which challenges it. A source that keeps
+// presenting credentials the registrar refuses is brute-forcing or
+// enumerating accounts, and the enumeration limit (enumLimiter) never sees it
+// when the registrar answers 401 rather than 403/404. So each refused
+// credential attempt is a strike against its source in the shield
+// (shield.register_ban), and a source over the threshold is banned for
+// shield.ban.
 //
 // What counts as a strike: a public REGISTER carrying Authorization (or
 // Proxy-Authorization) that the registrar answers 401, 403, 404 or 407,
@@ -33,7 +32,7 @@ import (
 // exchange the registrar did not answer: at the edge that looks exactly like
 // a switch outage, which must not ban every phone that keeps retrying.
 //
-// Forgery (#17): a strike counts only if the attempt's nonce is one the
+// Forgery: a strike counts only if the attempt's nonce is one the
 // edge relayed to that same source key in a challenge. A UDP datagram's
 // source can be forged, but a forger never sees the challenge sent to the
 // address it claims, so it cannot strike a victim's IP, and cannot fill
@@ -112,7 +111,7 @@ func regHash(s string) uint64 {
 }
 
 // challenged records that the edge relayed a challenge carrying nonces to
-// src, in answer to the request with Via branch.
+// src, in answer to the request with that Via branch.
 func (g *regGuard) challenged(src netip.Addr, branch string, nonces []string) {
 	if len(nonces) == 0 {
 		return
@@ -208,10 +207,8 @@ func registerHead(req *sip.Request, aor string) fsip.RegisterHead {
 var registerLine = []byte("REGISTER ")
 
 // registerReplayRead is the read filter's REGISTER hook, for a public UDP
-// datagram that already passed the ban and rate checks. A REGISTER with
-// credentials on a branch the edge has just challenged is a replay sipgo
-// will answer from its transaction without running onRegister: it is
-// counted here, and dropped if its strike bans the source.
+// datagram that already passed the ban and rate checks. It counts a replay
+// (see "Replays" above), which is dropped if its strike bans the source.
 func (s *Server) registerReplayRead(info sip.TransportReadProps, data []byte) (drop bool) {
 	if !bytes.HasPrefix(data, registerLine) || !strings.EqualFold(info.Transport, "udp") || info.RemoteAddr == nil {
 		return false
@@ -243,9 +240,9 @@ func (s *Server) registerStrike(transport string, src netip.AddrPort, head fsip.
 		return false
 	}
 	s.metrics.RegisterAuthFailed()
-	// The same refused attempt is also a strike against the AoR, whatever
-	// the source (issue #187): a distributed brute force keeps each source
-	// under register_ban but not the AoR it all aims at.
+	// Also a strike against the AoR, whatever the source: a distributed
+	// brute force keeps each source under register_ban but not the AoR it
+	// all aims at.
 	sh.StrikeAOR(head.AOR)
 	return sh.Strike(ip, shield.StrikeRegister)
 }
@@ -272,8 +269,7 @@ func (s *Server) aorLockedFor(transport string, src netip.AddrPort, aor string) 
 }
 
 // refreshesBinding reports whether ip's source key holds a live binding of
-// aor with this Call-ID: the request refreshes a registration that already
-// succeeded.
+// aor with this Call-ID.
 func (s *Server) refreshesBinding(ip netip.Addr, aor, callID string) bool {
 	if aor == "" || callID == "" {
 		return false
@@ -288,10 +284,9 @@ func (s *Server) refreshesBinding(ip netip.Addr, aor, callID string) bool {
 }
 
 // registerOutcome feeds the registrar's final answer to a public REGISTER
-// into the guard, before it is relayed: a 2xx to a request that carried a
-// matching credential clears the source's strikes;
-// a refused credential is a strike; a challenge is remembered, so the
-// source's next attempt with its nonce can be counted.
+// into the guard, before it is relayed: a 2xx to a matching credential clears
+// the source's strikes, a refused credential is a strike, and a challenge is
+// remembered.
 func (s *Server) registerOutcome(in bindingInput, res *sip.Response) {
 	code := res.StatusCode
 	if code/100 == 2 {

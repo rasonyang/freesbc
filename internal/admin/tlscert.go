@@ -13,13 +13,12 @@ import (
 	"time"
 )
 
-// tlsExpiryWarn is how far ahead of not-after the certificate counts as
-// expiring soon (the WebUI banner and expiring_soon).
+// tlsExpiryWarn is how far ahead of not-after expiring_soon turns true.
 const tlsExpiryWarn = 30 * 24 * time.Hour
 
-// tlsRecord is the one top-level tls leaf the process serves, shared by every
-// listener that uses it, with the cached result of the edge's last periodic
-// disk check. Only the parsed leaf is kept, never the key or the PEM.
+// tlsRecord is the one top-level tls leaf the process serves, with the cached
+// result of the edge's last periodic disk check. Only the parsed leaf is kept,
+// never the key or the PEM.
 type tlsRecord struct {
 	leaf        *x509.Certificate
 	certFile    string
@@ -30,8 +29,7 @@ type tlsRecord struct {
 	diskError   string
 }
 
-// tlsBody is the /api/tls response when a leaf is loaded. When none is, the
-// response is just {"loaded": false}.
+// tlsBody is the /api/tls response when a leaf is loaded.
 type tlsBody struct {
 	Loaded bool `json:"loaded"`
 
@@ -49,16 +47,16 @@ type tlsBody struct {
 	LoadedAt    string   `json:"loaded_at,omitempty"`
 	Listeners   []string `json:"listeners,omitempty"`
 
-	// DaysToExpiry is whole days left, truncated toward zero; negative once expired,
-	// 0 within a day either side of not-after (Expired tells which).
+	// DaysToExpiry is whole days left, truncated toward zero: 0 within a day
+	// either side of not-after (Expired tells which), negative later.
 	DaysToExpiry int  `json:"days_to_expiry"`
 	Expired      bool `json:"expired"`
-	// ExpiringSoon is true within 30 days of not-after, expired excluded.
+	// ExpiringSoon excludes expired.
 	ExpiringSoon bool `json:"expiring_soon"`
 
-	// DiskDiffers is true when the last periodic disk check found a different
-	// certificate chain on disk that could not be loaded as a valid pair.
-	// DiskError carries the load failure from that check.
+	// DiskDiffers is true when the last disk check found a different
+	// certificate chain that could not be loaded as a valid pair. DiskError is
+	// that check's load failure.
 	DiskDiffers bool   `json:"disk_differs"`
 	DiskError   string `json:"disk_error,omitempty"`
 }
@@ -74,8 +72,7 @@ func fingerprint(c *x509.Certificate) string {
 	return strings.Join(parts, ":")
 }
 
-// keyInfo names the leaf's public key: type, size in bits and, for ECDSA,
-// the curve.
+// keyInfo gives the size in bits, and the curve for ECDSA only.
 func keyInfo(c *x509.Certificate) (typ string, bits int, curve string) {
 	switch k := c.PublicKey.(type) {
 	case *rsa.PublicKey:
@@ -88,7 +85,6 @@ func keyInfo(c *x509.Certificate) (typ string, bits int, curve string) {
 	return c.PublicKeyAlgorithm.String(), 0, ""
 }
 
-// expiry computes days to expiry, expired and expiring-soon at now.
 func expiry(c *x509.Certificate, now time.Time) (days int, expired, soon bool) {
 	left := c.NotAfter.Sub(now)
 	days = int(left.Hours() / 24) // truncates toward zero
@@ -96,7 +92,7 @@ func expiry(c *x509.Certificate, now time.Time) (days int, expired, soon bool) {
 	return days, expired, !expired && left < tlsExpiryWarn
 }
 
-// body renders the record at now from cached state only; it reads no file.
+// body uses cached state only; it reads no file.
 func (r *tlsRecord) body(now time.Time) tlsBody {
 	c := r.leaf
 	b := tlsBody{
@@ -125,8 +121,7 @@ func (r *tlsRecord) body(now time.Time) tlsBody {
 	return b
 }
 
-// tlsRecord reads the served leaf and cached disk-check outcome from
-// Deps.TLSCert. Nil when tls is not configured or no listener has loaded it.
+// tlsRecord is nil when tls is not configured or no listener has loaded it.
 func (s *Server) tlsRecord() *tlsRecord {
 	if s.tls == nil || s.deps.TLSCert == nil {
 		return nil
@@ -146,8 +141,6 @@ func (s *Server) tlsRecord() *tlsRecord {
 	}
 }
 
-// handleTLS serves GET /api/tls: the served leaf with its expiry and the
-// cached disk-check status, or {"loaded": false}.
 func (s *Server) handleTLS(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
@@ -163,9 +156,8 @@ func (s *Server) handleTLS(w http.ResponseWriter, r *http.Request) {
 }
 
 // healthConditions is the health tracker's source: Deps.Health plus the
-// certificate conditions. It reads no file (the tracker runs every few
-// seconds and on every scrape): the disk conditions come from the cached
-// outcome of the edge's periodic check.
+// certificate conditions. It reads no file, because the tracker runs every few
+// seconds and on every scrape.
 func (s *Server) healthConditions() []HealthCondition {
 	var out []HealthCondition
 	if s.deps.Health != nil {

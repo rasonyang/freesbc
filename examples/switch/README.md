@@ -1,6 +1,6 @@
 # Switch-side examples
 
-Minimal, copy-pasteable configurations for the switch behind FreeSBC. They are illustrations: the list in [`docs/edge.md`](../../docs/edge.md#switch-side-requirements) ("Switch-side requirements") is normative, and if a file here disagrees with it, `docs/edge.md` wins. FreeSBC does not ship or manage switch configuration (the [scope rule](../../docs/edge.md#scope-rule)); these are examples, not a feature.
+Minimal, copy-pasteable configurations for the switch behind FreeSBC. They are illustrations: the list in [`docs/edge.md`](../../docs/edge.md#switch-side-requirements) ("Switch-side requirements") is normative, and if a file here disagrees with it, `docs/edge.md` wins.
 
 | Switch | Files | Verified |
 |---|---|---|
@@ -29,7 +29,7 @@ edge:
     carrier-b: 203.0.113.60:5061
 ```
 
-The carrier names and addresses differ per example (see each README); the rule is the same: the `edge.carriers` entry equals the host[:port] the switch puts in the Request-URI.
+The carrier names and addresses differ per example (see each README).
 
 ## Notes common to both switches
 
@@ -39,6 +39,6 @@ The carrier names and addresses differ per example (see each README); the rule i
 - **No NAT handling on the switch.** FreeSBC anchors all media and rewrites Contact and SDP to `private.ip`, so the switch sees a flat LAN: no NAT ACLs, `rport` forcing, STUN or external addresses.
 - **Plain RTP/AVP on the switch leg**, also for WebRTC clients and SDES-SRTP carriers. Leave DTLS and SRTP off on the switch.
 - **Codecs.** FreeSBC does not transcode: both ends need a common codec, and an answer that renumbers a payload type is refused. The examples allow PCMU, PCMA, Opus and `telephone-event`.
-- **Address-based brute-force protection on the switch (fail2ban, IP bans) sees every client request as coming from `private.ip`** and would ban FreeSBC itself. Leave source banning to FreeSBC's shield; use digest authentication and strong passwords on the switch.
-- **A switch pool needs a shared registration database** and identical directory and dialplan on every node (`docs/edge.md`, "Multiple switches"). A carrier registration stays on the node that made it. Not exercised in either example.
-- **Policy FreeSBC deliberately does not do** stays on the switch: per-carrier and per-user concurrent-call limits, maximum call duration, toll-fraud protection (authentication, destination allowlists) and CDR. Each README shows the switch-side syntax.
+- **No address-based brute-force protection on the switch** (fail2ban, IP bans): it would ban FreeSBC itself ([Switch-side requirements](../../docs/edge.md#switch-side-requirements)).
+- **A switch pool needs a shared registration database** and identical directory and dialplan on every node ([Multiple switches](../../docs/edge.md#multiple-switches-edgeswitch)). Not exercised in either example.
+- **Policy stays on the switch**: per-carrier and per-user concurrent-call limits, maximum call duration, toll-fraud protection and CDR ([scope rule](../../docs/edge.md#scope-rule)). Each README shows the switch-side syntax.

@@ -36,9 +36,7 @@ type Shield struct {
 	offenders  *offenderTable                    // per-source strike counters (Strike)
 	aors       *aorTable                         // per-AoR REGISTER strikes (StrikeAOR)
 
-	// Cumulative drop counters by reason, for the admin API's metrics
-	// snapshot (Stats). Incremented where the drop happens (AllowRateFor,
-	// CheckScanner, DropBanned); read via Stats' atomic Load.
+	// Cumulative drop counters by reason (Stats).
 	dropsBanned  atomic.Int64
 	dropsScanner atomic.Int64
 	dropsRate    atomic.Int64
@@ -166,8 +164,8 @@ func (s *Shield) CheckScanner(srcAP netip.AddrPort, userAgent string, transport 
 		s.dropsScanner.Add(1)
 		if !bannableTransport(transport) {
 			// A datagram's source address is forgeable: an IP ban would let
-			// one spoofed packet lock a third party out, and a spoofed flood
-			// fill the IP table. Ban the socket instead, briefly.
+			// one spoofed packet lock a third party out. Ban the socket
+			// instead, briefly.
 			if isUDP(transport) && srcAP.Port() != 0 {
 				s.socketBans.ban(srcAP, min(cfg.Shield.Ban.Std(), socketBanMax), BanReasonScanner)
 			}
@@ -228,20 +226,18 @@ func (s *Shield) DropBanned(src netip.AddrPort, transport string) bool {
 
 // Stats is a snapshot of shield activity for metrics.
 type Stats struct {
-	// BanAddsRejected counts ban additions refused at the ban table's hard
-	// cap — an indicator that a source flood is exhausting the table.
+	// BanAddsRejected is the sum of BanAddsRejectedByKind; growth means a
+	// source flood is exhausting a table.
 	BanAddsRejected int64
 	DropsByReason   map[string]int64
 	// BansByKind is the live (unexpired) entry count of each ban table and
 	// BanAddsRejectedByKind the cumulative additions each refused at its own
-	// banCap, keyed by BanKindIP, BanKindUDPIP and BanKindUDPSocket. Each
-	// table has its own cap, so a fill level only makes sense per table.
+	// banCap, keyed by BanKindIP, BanKindUDPIP and BanKindUDPSocket.
 	BansByKind            map[string]int
 	BanAddsRejectedByKind map[string]int64
 }
 
 // Stats returns a snapshot of current bans and cumulative drops by reason.
-// BansByKind walks each ban table once (at most banCap entries each).
 func (s *Shield) Stats() Stats {
 	return Stats{
 		BanAddsRejected: s.bans.overflowed() + s.socketBans.overflowed() + s.udpBans.overflowed(),
@@ -307,29 +303,23 @@ func (s *Shield) pruneLoop(ctx context.Context) {
 
 // BanInfo is one live ban, copied out of a ban table.
 type BanInfo struct {
-	// Source is the banned IPv4 address, the banned IPv6 /64 prefix (an IP
-	// ban covers the source's whole /64, as the rate limiter and strike
-	// counts do), or IP:port for a UDP socket ban.
+	// Source is the banned IPv4 address, the banned IPv6 /64 prefix, or
+	// IP:port for a UDP socket ban.
 	Source string
-	// Kind is BanKindIP (every transport), BanKindUDPIP (the IP, UDP only)
-	// or BanKindUDPSocket.
+	// Kind is BanKindIP, BanKindUDPIP or BanKindUDPSocket.
 	Kind string
-	// Reason is why the ban was recorded (BanReasonScanner,
-	// BanReasonRegister, BanReasonAdmission, BanReasonMalformed,
-	// BanReasonConnection).
+	// Reason is why the ban was recorded, one of the BanReason constants.
 	Reason string
 	// Since is when the ban was first recorded; Until when it lapses.
 	Since, Until time.Time
 }
 
-// maxBanPage bounds one Bans page.
 const maxBanPage = 1000
 
 // Bans returns one page of the live (unexpired) bans of all three tables,
 // newest first then by source, and the total number of live bans. limit is
-// clamped to 1..maxBanPage and a negative offset is 0. The tables are copied
-// under their own locks; sorting and slicing happen outside them. The page
-// is a non-nil slice.
+// clamped to 1..maxBanPage and a negative offset is 0. The page is a non-nil
+// slice.
 func (s *Shield) Bans(limit, offset int) (page []BanInfo, total int) {
 	limit = min(max(limit, 1), maxBanPage)
 	offset = max(offset, 0)

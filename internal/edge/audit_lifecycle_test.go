@@ -56,7 +56,6 @@ func auditPhoneInviteAsync(t *testing.T, h *harness, phone *client, rtpPort int)
 	return cancelReq, final
 }
 
-// audit: P2-EDG-009
 // RFC 3261 §16.8 / §16.7 step 6: when a proxy gives up on a branch (its
 // Timer C, here FreeSBC's INVITE backstop) it CANCELs that branch and sends
 // the caller a final response (408). Both directions: a phone calling a
@@ -83,7 +82,7 @@ func TestAuditInviteBackstopCancelsAndAnswers408(t *testing.T) {
 			if res != nil {
 				code = res.StatusCode
 			}
-			t.Errorf("P2-EDG-009 confirmed: at the INVITE backstop the phone got final %d (want 408) and FreeSWITCH saw %d CANCEL(s) (want 1)", code, cancels)
+			t.Errorf("at the INVITE backstop the phone got final %d (want 408) and FreeSWITCH saw %d CANCEL(s) (want 1)", code, cancels)
 		}
 		waitForRelease(t, h)
 	})
@@ -137,7 +136,7 @@ func TestAuditInviteBackstopCancelsAndAnswers408(t *testing.T) {
 			if res != nil {
 				code = res.StatusCode
 			}
-			t.Errorf("P2-EDG-009 confirmed: at the INVITE backstop FreeSWITCH got final %d (want 408) and the phone was CANCELled: %v", code, cancelled)
+			t.Errorf("at the INVITE backstop FreeSWITCH got final %d (want 408) and the phone was CANCELled: %v", code, cancelled)
 		}
 	})
 }
@@ -182,7 +181,6 @@ func auditMuteCancelSwitch(t *testing.T, h *harness) {
 	}()
 }
 
-// audit: P2-EDG-020
 // The OnCancel hook runs inside sipgo's server-transaction lock, and sipgo
 // sends the caller its 487 only after the hook returns. A hook that waits
 // for the upstream's answer to FreeSBC's own CANCEL holds that lock — and
@@ -208,12 +206,11 @@ func TestAuditCancelHookDoesNotBlock487(t *testing.T) {
 	}
 	t.Logf("CANCEL → 487 took %v", took)
 	if took > 2*time.Second {
-		t.Errorf("P2-EDG-020 confirmed: the caller's 487 took %v — the OnCancel hook waited on the upstream's answer to FreeSBC's CANCEL", took)
+		t.Errorf("the caller's 487 took %v — the OnCancel hook waited on the upstream's answer to FreeSBC's CANCEL", took)
 	}
 	waitForReleaseEventually(t, h)
 }
 
-// audit: P2-EDG-023
 // A transaction finalises once. FreeSWITCH answers 200 with SDP FreeSBC
 // cannot anchor: the phone is refused 488, and nothing else — no second
 // final (the old path followed the 488 with a 503) is sent or counted.
@@ -236,12 +233,11 @@ func TestAuditUnanchorable2xxSendsOneFinal(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	out := h.srv.metrics.Snapshot().ResponsesOut
 	if out["5xx"] != 0 {
-		t.Errorf("P2-EDG-023 confirmed: a second final was generated after the 488 (responses out: %v)", out)
+		t.Errorf("a second final was generated after the 488 (responses out: %v)", out)
 	}
 	waitForRelease(t, h)
 }
 
-// audit: P2-EDG-008
 // A CANCEL that lands after an attempt is chosen but before its INVITE is
 // on the wire must neither be lost (the INVITE would then ring on,
 // uncancelled) nor be sent ahead of the INVITE (the next hop would answer
@@ -273,16 +269,16 @@ func TestAuditCancelBeforeInviteSentIsNotLost(t *testing.T) {
 	// The caller's CANCEL arrives now, before the INVITE is sent.
 	got, sendNow := d.cancelSeries(cancelByCaller)
 	if got != a {
-		t.Fatal("P2-EDG-008 confirmed: a CANCEL in the window found no attempt to cancel")
+		t.Fatal("a CANCEL in the window found no attempt to cancel")
 	}
 	if sendNow {
-		t.Error("P2-EDG-008 confirmed: the CANCEL would be sent before the INVITE it cancels")
+		t.Error("the CANCEL would be sent before the INVITE it cancels")
 	}
 	if !d.markSent(a) {
-		t.Error("P2-EDG-008 confirmed: the INVITE went out after a CANCEL took it, and nobody CANCELs it")
+		t.Error("the INVITE went out after a CANCEL took it, and nobody CANCELs it")
 	}
 	if d.track(&inviteAttempt{req: req, cancel: func() {}}) {
-		t.Error("P2-EDG-008 confirmed: a new attempt may start after the caller cancelled")
+		t.Error("a new attempt may start after the caller cancelled")
 	}
 	if e, ok := tab.early(fsip.CallID(req), "caller"); !ok || e != d {
 		t.Error("the cancelled record is no longer found by Call-ID and From tag")

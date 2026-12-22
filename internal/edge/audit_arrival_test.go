@@ -34,7 +34,6 @@ func warmPrivateSource(t *testing.T, h *harness) {
 	}
 }
 
-// audit: P2-EDG-003
 // After a socket has sent to the private bind, the same socket (same source
 // address and port) sending to a PUBLIC listener is still a public client:
 // its REGISTER is forwarded to the registrar like any phone's — not refused
@@ -72,7 +71,7 @@ func TestAuditPrivateSourceOnPublicListenerIsPublic(t *testing.T) {
 		return false
 	})
 	if strings.HasPrefix(status, "SIP/2.0 403") {
-		t.Errorf("P2-EDG-003 confirmed: a public REGISTER from a source seen on the private bind was refused as FreeSWITCH's own (%s)", status)
+		t.Errorf("a public REGISTER from a source seen on the private bind was refused as FreeSWITCH's own (%s)", status)
 	} else if !strings.HasPrefix(status, "SIP/2.0 401") {
 		t.Errorf("public REGISTER answer = %q, want the registrar's 401 challenge relayed", status)
 	}
@@ -92,6 +91,6 @@ func TestAuditPrivateSourceOnPublicListenerIsPublic(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if !h.srv.shield.BannedFrom(self, "udp") {
-		t.Error("P2-EDG-003 confirmed: a scanner datagram from a source seen on the private bind was exempt from the shield on a public listener")
+		t.Error("a scanner datagram from a source seen on the private bind was exempt from the shield on a public listener")
 	}
 }

@@ -9,7 +9,7 @@ import (
 	"github.com/goccy/go-yaml"
 )
 
-// Problem codes returned by Problems.
+// Problem codes.
 const (
 	CodeReadFailed    = "read_failed"
 	CodeYAMLSyntax    = "yaml_syntax"
@@ -19,7 +19,7 @@ const (
 	CodeInvalidConfig = "invalid_config"
 )
 
-// Problem is one structured error produced by Load, Parse or LoadEnvFile.
+// Problem is one structured error of loading a config or an environment file.
 type Problem struct {
 	Code    string
 	Key     string
@@ -84,7 +84,6 @@ func (e *validationError) Error() string {
 	return strings.Join(e.lines, "\n")
 }
 
-// envFileError is a syntax error in a --env-file input.
 type envFileError struct {
 	msg string
 }
@@ -103,7 +102,6 @@ func MaskHashes(s string) string { return bcryptText.ReplaceAllLiteralString(s, 
 // "edge.switch[0]" or "edge.carriers.acme.transport".
 var configLabelRe = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[A-Za-z0-9._-]+|\[\d+\])*$`)
 
-// splitLabel splits "key: message" when key is a config key label.
 func splitLabel(s string) (key, msg string, ok bool) {
 	k, rest, found := strings.Cut(s, ": ")
 	if !found || !configLabelRe.MatchString(k) {
@@ -115,8 +113,7 @@ func splitLabel(s string) (key, msg string, ok bool) {
 // reloadFailure is what a running process keeps, logs and reports for a
 // failed reload: the problems of err with every password hash masked, and a
 // text built from them, so free of the file excerpt err itself carries. The
-// text keeps what wraps the validation lines (ValidateReload says there what
-// the file does not fit).
+// text keeps what wraps the validation lines (see ValidateReload).
 func reloadFailure(err error) (text string, problems []Problem) {
 	problems = Problems(err)
 	parts := make([]string, len(problems))
@@ -142,9 +139,8 @@ func reloadFailure(err error) (text string, problems []Problem) {
 	return text, problems
 }
 
-// Problems extracts structured problems from any error returned by Load,
-// LoadWithEnv, Parse, ParseWithEnv, LoadEnvFile or ParseEnvFile.
-// It returns nil for a nil error.
+// Problems extracts structured problems from any error this package returns
+// for a config or an environment file. It returns nil for a nil error.
 func Problems(err error) []Problem {
 	if err == nil {
 		return nil

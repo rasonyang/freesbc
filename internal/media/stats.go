@@ -5,18 +5,11 @@ import (
 	"sync/atomic"
 )
 
-// Stats is one media session's packet counters, per side
-// of the relay. Counters are named from the SBC's point of view: "rx" is
-// what the SBC received from that side, "tx" what it sent to it.
+// Stats is one media session's packet counters, per side of the relay. "rx"
+// is what the SBC received from that side, "tx" what it sent to it.
 //
-// The sides are SideA and SideB, not "public" and "private": that is only
-// the edge proxy's orientation. On the edge, A is the client-facing
-// (public) leg and B the FreeSWITCH-facing (private) one — the browser
-// and FreeSWITCH on a WebRTCSession.
-//
-// Deliberately not a full RTCP analytics engine: these are the numbers an
-// operator needs to answer "is media flowing, and which way isn't it",
-// nothing more.
+// On the edge, A is the client-facing (public) leg and B the
+// FreeSWITCH-facing (private) one.
 type Stats struct {
 	A, B LegStats
 }
@@ -69,8 +62,6 @@ func (s Stats) Total() LegStats {
 	}
 }
 
-// counters is the atomic backing store for Stats. One instance per
-// session; every field is touched from the relay goroutines.
 type counters struct {
 	rtpPacketsRx [2]atomic.Uint64
 	rtpPacketsTx [2]atomic.Uint64
@@ -82,7 +73,6 @@ type counters struct {
 	rtcpRejected [2]atomic.Uint64
 }
 
-// recordRejected counts a packet from side's far end that the latch refused.
 func (c *counters) recordRejected(side Side, rtp bool) {
 	if rtp {
 		c.rtpRejected[side].Add(1)
@@ -91,8 +81,6 @@ func (c *counters) recordRejected(side Side, rtp bool) {
 	c.rtcpRejected[side].Add(1)
 }
 
-// recordRx and recordTx count RTP only; RTCP is relayed but not counted,
-// since nothing reads an RTCP counter.
 func (c *counters) recordRx(side Side, rtp bool, n int) {
 	if !rtp {
 		return
@@ -109,7 +97,6 @@ func (c *counters) recordTx(side Side, rtp bool, n int) {
 	c.rtpBytesTx[side].Add(uint64(n))
 }
 
-// snapshot renders the counters.
 func (c *counters) snapshot() Stats {
 	leg := func(side Side) LegStats {
 		return LegStats{

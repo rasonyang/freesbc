@@ -17,10 +17,6 @@
 //     HEP length field alone: packets are written back to back.
 //   - It never drops in user space. Overload becomes TCP backpressure or
 //     kernel UDP drops, so the sender bounds itself and drops instead.
-//
-// Ownership: [Sender.Send] takes ownership of Packet.Payload. The caller must
-// not modify the slice afterwards, because encoding happens later on the
-// writer goroutine. The Packet struct itself is copied.
 package hep
 
 import (

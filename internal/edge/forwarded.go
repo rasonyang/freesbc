@@ -14,10 +14,9 @@ import (
 // on the same host: no outside host can complete a TCP handshake from a local
 // address. Every client behind it would otherwise share the proxy's address
 // for every per-source protection, so a ban, a strike or a rate limit meant
-// for one browser would hit all of them. For such a connection the client
-// address is the rightmost X-Forwarded-For entry of its upgrade request that
-// is not itself local (issue #364), and the per-source protections count that
-// address.
+// for one browser would hit all of them. For such a connection the per-source
+// protections count the rightmost X-Forwarded-For entry of its upgrade request
+// that is not itself local.
 //
 // The connection's identity does not change: the sipgo pool, the Location
 // bindings, the dialog routes, requireFlow and the per-binding subscription
@@ -25,7 +24,6 @@ import (
 // RemoteAddr is never substituted: X-Forwarded-For carries no port, and two
 // connections sharing a pool key would cross-deliver requests.
 
-// forwardKey names one forwarded connection: its transport and real socket.
 type forwardKey struct {
 	transport string
 	ap        netip.AddrPort
@@ -127,13 +125,11 @@ func (l localAddrSet) isLocal(ip netip.Addr) bool {
 const maxForwardedLines = 32
 
 // upgradeClientAddr returns the client address an upgrade request names in
-// its X-Forwarded-For header lines (see forwardedClient). req is the raw
-// request as read; only the header block is looked at.
+// its X-Forwarded-For header lines (see forwardedClient).
 func upgradeClientAddr(req []byte, isLocal func(netip.Addr) bool) (netip.Addr, bool) {
 	var lines [maxForwardedLines][]byte
 	n := 0
 	rest := req
-	// Skip the request line.
 	if i := bytes.IndexByte(rest, '\n'); i >= 0 {
 		rest = rest[i+1:]
 	} else {
@@ -231,7 +227,6 @@ func parseForwardedEntry(e []byte) (netip.Addr, bool) {
 	return ip.Unmap(), true
 }
 
-// validPortSuffix reports whether b is ":" and 1 to 5 digits.
 func validPortSuffix(b []byte) bool {
 	if len(b) < 2 || len(b) > 6 || b[0] != ':' {
 		return false

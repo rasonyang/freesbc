@@ -10,32 +10,29 @@ import (
 	"strings"
 )
 
-// envRef matches ${VAR_NAME} — the only supported reference syntax. Anything
-// else that merely looks like a "${" reference (e.g. bash-style
-// ${VAR:-default}) is rejected rather than silently passed through as a
-// literal.
+// envRef matches ${VAR_NAME}, the only supported reference syntax. Anything
+// else that looks like a "${" reference (e.g. bash-style ${VAR:-default}) is
+// rejected rather than silently passed through as a literal.
 var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
-// expandEnv walks a freshly unmarshalled Config and expands ${VAR}
-// references in every exported string field — including slices, maps, and
-// nested structs/pointers — so fields added in later milestones are covered
-// automatically without touching this file again.
+// expandEnv walks a freshly unmarshalled Config and expands ${VAR} references
+// in every exported string field, including slices, maps, and nested
+// structs/pointers.
 //
 // Only fields whose Go type is string are expanded. Typed scalars (Duration,
 // PortRange) and ints/bools are decoded by the strict YAML step, before
 // expansion runs, so `rtp: ${R}` is a parse error ("invalid port range"),
 // not an expanded value.
 //
-// Every substitution is recorded on c so validation errors can be redacted
-// (see envRedaction): a validation message must never echo an expanded
-// environment value.
+// Every substitution is recorded on c (envRedaction), because a validation
+// message must never echo an expanded environment value.
 //
 // It must run after the strict YAML unmarshal (so syntax/unknown-key errors
 // report the user's real file, with no secrets in them) and before
 // withDefaults/validate (so validation sees the final, expanded values).
 //
-// Expanded environment values are never re-scanned for further ${...}
-// references: a secret that happens to contain "${" is left verbatim.
+// Expanded values are never re-scanned for further ${...} references: a secret
+// that happens to contain "${" is left verbatim.
 func expandEnv(c *Config, lookup func(string) (string, bool)) error {
 	if lookup == nil {
 		lookup = os.LookupEnv
@@ -79,19 +76,16 @@ type envRedaction struct {
 	templates map[string]string
 }
 
-// tainted reports whether value is the final value of a field that ${VAR}
-// expansion changed.
 func (r envRedaction) tainted(value string) bool {
 	_, ok := r.fields[value]
 	return ok
 }
 
 // args returns a copy of fmt args with every string and error redacted by
-// apply. Validation formats come from this package and never contain a
-// value; only their arguments can carry an expanded one, so redacting the
-// arguments leaves the rest of each message intact. Other types (numbers,
-// durations) are passed through unchanged: only string fields are
-// expanded, and converting them would break verbs such as %d.
+// apply. Validation formats never contain a value; only their arguments can
+// carry an expanded one, so redacting those leaves the rest of each message
+// intact. Other types (numbers, durations) are never expanded, and converting
+// them would break verbs such as %d.
 func (r envRedaction) args(args []any) []any {
 	if len(r.fields) == 0 {
 		return args
@@ -134,9 +128,8 @@ func (r envRedaction) apply(msg string) string {
 	return replaceLongestFirst(msg, r.values, func(name string) string { return "${" + name + "}" })
 }
 
-// RedactEnv rewrites msg, text built outside this package from c's values
-// (an error naming a file c points at), so it echoes no value ${VAR}
-// expansion put into c (envRedaction.apply).
+// RedactEnv is envRedaction.apply for text built outside this package from c's
+// values, such as an error naming a file c points at.
 func (c *Config) RedactEnv(msg string) string { return c.envRedact.apply(msg) }
 
 func replaceLongestFirst(msg string, m map[string]string, repl func(string) string) string {
@@ -162,9 +155,8 @@ func replaceLongestFirst(msg string, m map[string]string, repl func(string) stri
 	return msg
 }
 
-// walk recurses into v, expanding any string it finds. path is a
-// human-readable label (not necessarily valid Go/YAML syntax) used for
-// error messages; key is the dotted config key for Problem.Key.
+// walk recurses into v, expanding any string it finds. path is a readable
+// label for error messages; key is the dotted config key for Problem.Key.
 func (e *envExpander) walk(v reflect.Value, path, key string) {
 	if !v.IsValid() {
 		return
@@ -204,7 +196,6 @@ func (e *envExpander) walk(v reflect.Value, path, key string) {
 	}
 }
 
-// walkMap expands every value of a map.
 func (e *envExpander) walkMap(v reflect.Value, path, key string) {
 	if v.IsNil() {
 		return
@@ -224,8 +215,8 @@ func (e *envExpander) walkMap(v reflect.Value, path, key string) {
 			e.walk(mv, elemPath, elemKey)
 			continue
 		}
-		// Non-pointer map values aren't addressable straight out of the
-		// map; expand a settable copy and write it back.
+		// Other map values aren't addressable; expand a settable copy and
+		// write it back.
 		nv := reflect.New(mv.Type()).Elem()
 		nv.Set(mv)
 		e.walk(nv, elemPath, elemKey)
@@ -233,7 +224,6 @@ func (e *envExpander) walkMap(v reflect.Value, path, key string) {
 	}
 }
 
-// expandString expands the ${VAR} references in one settable string.
 func (e *envExpander) expandString(v reflect.Value, path, key string) {
 	if !v.CanSet() {
 		return
@@ -286,8 +276,8 @@ func (e *envExpander) record(val, name string) {
 	e.redact.values[val] = name
 }
 
-// fieldLabel returns the yaml tag name for a struct field, for readable
-// error paths, falling back to the Go field name when there is no tag.
+// fieldLabel returns the yaml tag name of a struct field, or the Go field name
+// when there is no tag.
 func fieldLabel(sf reflect.StructField) string {
 	tag := sf.Tag.Get("yaml")
 	if i := strings.IndexByte(tag, ','); i >= 0 {
@@ -302,11 +292,9 @@ func fieldLabel(sf reflect.StructField) string {
 // IsEnvRef reports whether s is exactly one ${VAR} reference.
 func IsEnvRef(s string) bool { return envRef.FindString(s) == s && s != "" }
 
-// malformedRef reports whether s contains a "${...}" span that does not
-// match the strict envRef syntax (e.g. bash-style ${VAR:-default}). Only
-// text that envRef fails to recognize at all is flagged — a reference to an
-// unset-but-well-formed variable is reported separately as "missing", not
-// "malformed".
+// malformedRef returns the first "${..." text envRef does not recognize (e.g.
+// bash-style ${VAR:-default}). A well-formed reference to an unset variable is
+// "missing", not "malformed".
 func malformedRef(s string) (string, bool) {
 	stripped := envRef.ReplaceAllString(s, "")
 	if !strings.Contains(stripped, "${") {

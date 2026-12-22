@@ -21,7 +21,6 @@ import (
 // deliberate: a single hostile datagram must not be able to tear down a
 // live call's media path.
 
-// muxKind classifies a packet on the shared WebRTC socket.
 type muxKind int
 
 const (
@@ -44,10 +43,9 @@ func classify(b []byte) muxKind {
 	}
 }
 
-// Buffer limits for the demultiplexer's two queues. A queue that fills is
-// a queue whose reader has stalled; dropping the newest packet there is
-// correct for real-time media and bounds the memory one session can pin
-// (no memory amplification from untrusted input).
+// Buffer limits for the demultiplexer's two queues. A queue that fills has
+// a stalled reader; dropping the newest packet there is correct for
+// real-time media and bounds the memory one session can pin.
 const (
 	dtlsBufferSize = 1 << 16  // handshake flights are small and bursty
 	srtpBufferSize = 1 << 20  // ~1 MB of audio backlog is already far too much
@@ -55,8 +53,7 @@ const (
 )
 
 // demux reads a WebRTC leg's single connection and fans packets out to a
-// DTLS endpoint and an SRTP endpoint. Both endpoints write back through
-// the same connection.
+// DTLS endpoint and an SRTP endpoint.
 type demux struct {
 	conn net.Conn // the ICE connection for the selected candidate pair
 
@@ -114,10 +111,8 @@ func (d *demux) Close() error {
 	return nil
 }
 
-// muxEndpoint is one demultiplexed stream, exposed as a net.PacketConn so
-// it can be handed straight to pion's dtls.Server, and as a net.Conn for
-// the SRTP relay. Reads come from the demultiplexer's buffer; writes go
-// directly to the shared connection.
+// muxEndpoint is one demultiplexed stream: a net.PacketConn for pion's
+// dtls.Server, and a net.Conn for the SRTP relay.
 type muxEndpoint struct {
 	parent *demux
 	buf    *packetio.Buffer

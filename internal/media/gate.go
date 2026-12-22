@@ -5,9 +5,8 @@ import "encoding/binary"
 // The sanity gate: a datagram on a plain RTP or RTCP socket that cannot be
 // an RTP or RTCP packet never reaches the latch decision (latch.decide,
 // latch.permit). It is dropped and counted as a refusal (RTPRejected,
-// RTCPRejected). The checks read the first two bytes and the length only,
-// so they allocate nothing and cost almost nothing on the per-packet path.
-// They hold for SRTP and SRTCP too, whose headers are in the clear.
+// RTCPRejected). The checks hold for SRTP and SRTCP too, whose headers are
+// in the clear.
 
 const (
 	// rtpHeaderLen is the RTP fixed header (RFC 3550 §5.1), through the SSRC.
@@ -19,8 +18,7 @@ const (
 	rtpVersion = 2
 )
 
-// validRTP reports whether b can be an RTP (or SRTP) packet: at least the
-// fixed header, version 2.
+// validRTP reports whether b can be an RTP (or SRTP) packet.
 func validRTP(b []byte) bool {
 	return len(b) >= rtpHeaderLen && b[0]>>6 == rtpVersion
 }

@@ -8,11 +8,10 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// This file is the carrier address clamp: the classes of address a DNS
-// answer for a DNS-name carrier may not contribute. A resolved address is
-// both where FreeSBC sends that carrier's requests (carrierDest) and a
-// carrier source admitted and rate-limited as one (isSource, isAddress,
-// carrierFor), so whoever controls the carrier's zone, or spoofs its
+// The carrier address clamp: the classes of address a DNS answer for a
+// DNS-name carrier may not contribute. A resolved address is both where
+// FreeSBC sends that carrier's requests and a carrier source admitted and
+// rate-limited as one, so whoever controls the carrier's zone, or spoofs its
 // answer (there is no DNSSEC), could otherwise point the public side at the
 // host itself, the switch or the private LAN, or make a private address a
 // trusted carrier source. Literal-IP entries are written by the operator and
@@ -30,7 +29,7 @@ const (
 	clampPrivate     = "private" // RFC 1918, IPv6 ULA, CGNAT 100.64.0.0/10
 )
 
-// thisNetwork is 0.0.0.0/8, "this host on this network" (RFC 1122): never a
+// thisNetwork is "this host on this network" (RFC 1122): never a
 // destination.
 var thisNetwork = netip.MustParsePrefix("0.0.0.0/8")
 
@@ -50,16 +49,16 @@ type carrierAddrPolicy struct {
 	allowLoopback bool
 	// own is public.ip, public.bind and the private SIP socket's address;
 	// isSwitch reports a switch node's IP, live or retiring, in the pool
-	// current when it is asked (Server.isSwitchIP), so a reload of
-	// edge.switch moves it (carrierDirectory.reclamp). Both are refused
-	// whatever the lift; a nil isSwitch knows no switch.
+	// current when it is asked, so a reload of edge.switch moves it
+	// (carrierDirectory.reclamp). Both are refused whatever the lift; a nil
+	// isSwitch knows no switch.
 	own      []netip.Addr
 	isSwitch func(netip.Addr) bool
 }
 
-// newCarrierAddrPolicy builds the clamp from the startup snapshot and the
-// switch test. priv is the effective private SIP socket (Config.PrivateAddr,
-// or the WithPrivateAddr test seam).
+// newCarrierAddrPolicy builds the clamp from the startup snapshot. priv is
+// the effective private SIP socket (Config.PrivateAddr, or the
+// WithPrivateAddr test seam).
 func newCarrierAddrPolicy(cfg *config.Config, priv netip.Addr, isSwitch func(netip.Addr) bool) carrierAddrPolicy {
 	pub, bind := cfg.PublicIP(), cfg.PublicBind()
 	p := carrierAddrPolicy{
@@ -105,7 +104,6 @@ func (p carrierAddrPolicy) refuses(ip netip.Addr) string {
 	return ""
 }
 
-// refusedAddr is one address of a DNS answer the clamp refused.
 type refusedAddr struct {
 	host   string // the name whose A/AAAA answer held it
 	addr   netip.Addr
@@ -113,8 +111,8 @@ type refusedAddr struct {
 }
 
 // refusedError is the lookup error when no address of an answer survived the
-// clamp: it names each refused address and its class, so the operator view
-// (CarrierInfo.LastError, the carrier_dns health condition) says why.
+// clamp. It reaches the operator view (CarrierInfo.LastError, the carrier_dns
+// health condition).
 func refusedError(host string, refused []refusedAddr) error {
 	parts := make([]string, 0, len(refused))
 	seen := map[netip.Addr]bool{}

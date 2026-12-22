@@ -21,8 +21,6 @@ type hostPolicy struct {
 	anyIP   bool                // wildcard listen: any IP literal is accepted
 }
 
-// newHostPolicy builds the policy for listen (IP:port), the allowed_hosts
-// list and whether the listener serves TLS.
 func newHostPolicy(listen string, allowed []string, tls bool) *hostPolicy {
 	p := &hostPolicy{names: make(map[string]struct{})}
 	ap, err := netip.ParseAddrPort(listen)
@@ -57,7 +55,6 @@ func newHostPolicy(listen string, allowed []string, tls bool) *hostPolicy {
 	return p
 }
 
-// allows reports whether the Host header value is acceptable.
 func (p *hostPolicy) allows(hostport string) bool {
 	host, port, err := net.SplitHostPort(hostport)
 	if err != nil {
@@ -102,8 +99,8 @@ func originAllowed(r *http.Request, tls bool) bool {
 }
 
 // guardMW runs the Host and Origin checks before any auth work (no bcrypt,
-// no limiter slot). /healthz is exempt from both: load balancers probe it
-// by arbitrary names and it returns a constant.
+// no limiter slot). /healthz is exempt: load balancers probe it by arbitrary
+// names and it returns a constant.
 func (s *Server) guardMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {

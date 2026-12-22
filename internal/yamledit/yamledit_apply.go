@@ -36,9 +36,8 @@ func Set(path Path, val Value) Op {
 }
 
 // Delete deletes the mapping key or sequence item at path, along with its
-// continuation comments. Deleting the last entry of a mapping leaves {};
-// deleting the last item of a sequence leaves []. Deleting an absent path is a
-// no-op.
+// continuation comments. Deleting the last entry leaves {} or []. Deleting an
+// absent path is a no-op.
 func Delete(path Path) Op {
 	p := make(Path, len(path))
 	copy(p, path)
@@ -125,7 +124,6 @@ func applySet(src []byte, li *lineIndex, root ast.Node, docEnd *token.Token, pat
 	}
 	step := detectIndentStep(root)
 
-	// Empty or comment-only document.
 	if root == nil {
 		if docEnd != nil {
 			line, col := tokenPos(docEnd)
@@ -148,13 +146,12 @@ func applySet(src []byte, li *lineIndex, root ast.Node, docEnd *token.Token, pat
 		return replaceExisting(src, li, res, path, val, step)
 	}
 
-	// Out-of-range index on an existing sequence is ErrNotFound, not
-	// ErrNotSequence.
+	// Out of range is ErrNotFound, not ErrNotSequence.
 	if _, isSeq := res.deepestNode.(*ast.SequenceNode); isSeq && res.depth < len(path) && path[res.depth].IsIndex {
 		return nil, ErrNotFound
 	}
 
-	// Path not found: create missing parent mappings and leaf key under
+	// Create the missing parent mappings and the leaf key under
 	// res.deepestNode.
 	keys, err := pathKeysOnly(path, res.depth)
 	if err != nil {
@@ -229,12 +226,11 @@ func replaceExisting(src []byte, li *lineIndex, res pathResult, path Path, val V
 			return nil, refuse(ErrUnsupportedShape, path, tk.Position.Line, tk.Position.Column, "tab before token on line is not supported")
 		}
 	}
-	// Invariant 3: if decoded value is already equal, return input unchanged.
+	// An equal value returns the input unchanged, whatever its formatting.
 	if decodedNodeEquals(li.nodeText(res.node), val) {
 		return src, nil
 	}
 
-	// Replacing an item inside a sequence.
 	if res.entry == nil {
 		seq, ok := res.parent.(*ast.SequenceNode)
 		if !ok {
@@ -249,12 +245,10 @@ func replaceExisting(src []byte, li *lineIndex, res pathResult, path Path, val V
 		return nil, ErrInvalidYAML
 	}
 
-	// Flow parent mapping.
 	if parentMap.IsFlowStyle {
 		return replaceInFlowMap(src, li, parentMap, mv, val)
 	}
 
-	// Block parent mapping.
 	keyPos := mv.Key.GetToken().Position
 	keyIndent := keyPos.Column - 1
 	keyLine := keyPos.Line
@@ -289,7 +283,6 @@ func replaceExisting(src []byte, li *lineIndex, res pathResult, path Path, val V
 		}
 		childBlock := renderFieldsBlock(val.fields, childIndent, eol)
 
-		// Case 1: existing value is already a block mapping or block sequence.
 		if isBlockCollection(mv.Value) {
 			lastLine, ok := li.nodeLastLine(mv.Value)
 			if !ok {
@@ -305,7 +298,7 @@ func replaceExisting(src []byte, li *lineIndex, res pathResult, path Path, val V
 			return splice(src, startOff, endOff, repl), nil
 		}
 
-		// Case 2: existing value is a scalar, implicit null, or flow collection.
+		// A scalar, implicit null, or flow collection.
 		valEnd, valStartLine, valLastLine, err := inlineValueBounds(li, mv, afterColon)
 		if err != nil {
 			return nil, err
@@ -353,7 +346,6 @@ func replaceEntryWithInline(
 ) ([]byte, error) {
 	eol := li.lineBreak()
 
-	// Block collection -> inline value.
 	if isBlockCollection(mv.Value) {
 		lastLine, ok := li.nodeLastLine(mv.Value)
 		if !ok {
@@ -381,12 +373,11 @@ func replaceEntryWithInline(
 		return splice(src, afterColon, afterColon, " "+render(quotePlain)), nil
 	}
 
-	// Flow collection -> inline value.
 	if startOff, endOff, ok := flowCollectionSpan(li, mv.Value); ok {
 		return splice(src, startOff, endOff, render(quotePlain)), nil
 	}
 
-	// Scalar -> inline value: replace only the value token itself.
+	// Scalar: replace only the value token itself.
 	valTk := mv.Value.GetToken()
 	startOff, ok := li.tokenOffset(valTk)
 	if !ok {
@@ -451,7 +442,6 @@ func applyDelete(src []byte, li *lineIndex, root ast.Node, path Path) ([]byte, e
 		return nil, err
 	}
 
-	// Deleting a sequence item by index.
 	if res.entry == nil {
 		seq, ok := res.parent.(*ast.SequenceNode)
 		if !ok {
@@ -473,12 +463,10 @@ func applyDelete(src []byte, li *lineIndex, root ast.Node, path Path) ([]byte, e
 		return nil, ErrInvalidYAML
 	}
 
-	// Flow mapping parent.
 	if parentMap.IsFlowStyle {
 		return deleteFromFlowMap(src, li, parentMap, mv)
 	}
 
-	// Block mapping parent.
 	keyPos := mv.Key.GetToken().Position
 	if li.hasNonSpacePrefixOnLine(keyPos.Line, keyPos.Column) {
 		return nil, refuse(ErrUnsupportedShape, path, keyPos.Line, keyPos.Column, "cannot delete key sharing a line with a sequence indicator")
@@ -488,7 +476,6 @@ func applyDelete(src []byte, li *lineIndex, root ast.Node, path Path) ([]byte, e
 		return nil, ErrInvalidYAML
 	}
 
-	// Deleting the last entry of a mapping leaves {}.
 	if len(parentMap.Values) == 1 {
 		if parentMap == root {
 			repl := "{}"
@@ -567,12 +554,10 @@ func applyListAppend(src []byte, li *lineIndex, root ast.Node, docEnd *token.Tok
 			return splice(src, openOff+1, closeBracketOff, itemText), nil
 		}
 
-		// Multi-line flow list: re-render only this node's span.
 		if seq.Start.Position.Line != seq.End.Position.Line {
 			return rerenderFlowSequence(src, li, seq, -1, &itemText)
 		}
 
-		// Single-line flow list: surgical splice right after the last item.
 		lastNode := seq.Values[len(seq.Values)-1]
 		lastEnd, err := flowItemEndOffset(li, lastNode)
 		if err != nil {
@@ -586,7 +571,6 @@ func applyListAppend(src []byte, li *lineIndex, root ast.Node, docEnd *token.Tok
 		return splice(src, lastEnd, lastEnd, ", "+itemText), nil
 	}
 
-	// Block sequence.
 	if len(seq.Values) == 0 || len(seq.Entries) == 0 {
 		return nil, ErrInvalidYAML
 	}
@@ -666,19 +650,16 @@ func removeSequenceItemAt(src []byte, li *lineIndex, seq *ast.SequenceNode, pare
 		if !ok {
 			return nil, ErrInvalidYAML
 		}
-		// Removing the last item leaves [].
 		if len(seq.Values) == 1 {
 			if hasCommentInFlowSpan(seq.Start, seq.End) {
 				return nil, refuse(ErrUnsupportedShape, nil, seq.Start.Position.Line, seq.Start.Position.Column, "multi-line flow sequence contains comments")
 			}
 			return splice(src, openOff, closeOff, "[]"), nil
 		}
-		// Multi-line flow list: re-render only this node's span.
 		if seq.Start.Position.Line != seq.End.Position.Line {
 			return rerenderFlowSequence(src, li, seq, idx, nil)
 		}
 
-		// Single-line flow list surgical splice.
 		if idx == 0 {
 			start0, ok := li.tokenOffset(seq.Values[0].GetToken())
 			if !ok {
@@ -701,7 +682,6 @@ func removeSequenceItemAt(src []byte, li *lineIndex, seq *ast.SequenceNode, pare
 		return splice(src, prevEnd, curEnd, ""), nil
 	}
 
-	// Block sequence.
 	if idx >= len(seq.Entries) {
 		return nil, ErrInvalidYAML
 	}
@@ -723,7 +703,6 @@ func removeSequenceItemAt(src []byte, li *lineIndex, seq *ast.SequenceNode, pare
 	itemStart := li.lineStart(dashLine)
 	itemEnd := li.lineTermEnd(endLine)
 
-	// Removing the last item leaves [].
 	if len(seq.Values) == 1 {
 		if parentEntry == nil {
 			repl := strings.Repeat(" ", dashCol-1) + "[]"
@@ -796,19 +775,16 @@ func replaceBlockWithEmpty(src []byte, li *lineIndex, parentEntry *ast.MappingVa
 	keyLineEnd := li.lineEnd(keyLine)
 	tail := src[afterColon:keyLineEnd]
 
-	// Determine the replacement right after ':': if there is a trailing comment,
-	// insert " {}" / " []" before the existing spacing and comment; otherwise
-	// trim any stray trailing spaces before EOL.
+	// A trailing comment keeps its spacing; without one, stray trailing spaces
+	// before EOL are trimmed.
 	colonReplaceEnd := afterColon
 	if bytes.IndexByte(tail, '#') < 0 {
 		colonReplaceEnd = keyLineEnd
 	}
 
-	// Adjust entryStart when deleting the last line of a file without trailing
-	// newline so no new trailing newline is introduced.
 	delStart, delEnd := adjustDeleteSpan(src, li, entryStart, entryEnd)
 
-	// Apply both non-overlapping edits (colonReplaceEnd <= delStart).
+	// The two edits do not overlap: colonReplaceEnd <= delStart.
 	var out []byte
 	out = append(out, src[:afterColon]...)
 	out = append(out, ' ')
@@ -887,8 +863,6 @@ func insertIntoFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, parentEntr
 		return splice(src, afterColon, li.lineTermEnd(keyLine), b.String()), nil
 	}
 
-	// Non-empty flow mapping on one line with a single scalar key addition:
-	// splice ", key: val" before '}'.
 	if len(keys) == 1 && val.kind == valueScalar && m.Start.Position.Line == m.End.Position.Line {
 		closeBraceOff := closeOff - 1
 		lastVal := m.Values[len(m.Values)-1].Value
@@ -905,8 +879,8 @@ func insertIntoFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, parentEntr
 		return splice(src, lastEnd, lastEnd, ", "+entryText), nil
 	}
 
-	// Fallback for multi-line flow mapping or nested insertion: re-render just
-	// this flow mapping's own span (refusing if it contains comments).
+	// Multi-line or nested insertion: re-render just this flow mapping's own
+	// span.
 	if hasCommentInFlowSpan(m.Start, m.End) {
 		return nil, refuse(ErrUnsupportedShape, nil, m.Start.Position.Line, m.Start.Position.Column, "flow mapping contains comments")
 	}
@@ -919,7 +893,6 @@ func insertIntoFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, parentEntr
 }
 
 func replaceInFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, mv *ast.MappingValueNode, val Value) ([]byte, error) {
-	// Single-line scalar replacement inside a flow mapping: surgical splice.
 	if val.kind == valueScalar && !isBlockCollection(mv.Value) && !isImplicitNull(mv.Value) {
 		valTk := mv.Value.GetToken()
 		if startOff, ok := li.tokenOffset(valTk); ok {
@@ -929,8 +902,7 @@ func replaceInFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, mv *ast.Map
 			}
 		}
 	}
-	// Otherwise re-render only this flow mapping's own span (refusing if it
-	// contains comments).
+	// Otherwise re-render only this flow mapping's own span.
 	openOff, closeOff, ok := flowCollectionSpan(li, m)
 	if !ok {
 		return nil, ErrInvalidYAML
@@ -1103,8 +1075,6 @@ func appendTopLevel(src []byte, li *lineIndex, block string) []byte {
 	b.Grow(len(src) + len(block) + 4)
 	b.Write(src)
 	if li.hasTrailingNewline {
-		// Ensure one blank line before the new top-level section unless the
-		// file already ends with a blank line.
 		if !endsWithBlankLine(src) {
 			b.WriteString(eol)
 		}

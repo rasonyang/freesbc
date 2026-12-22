@@ -15,7 +15,6 @@ func countingPool(name string, lo, hi uint16, n *atomic.Int32) *PlanePool {
 	})
 }
 
-// audit: P2-MED-009
 // One allocation reads each pool's configuration once: a reload landing
 // between two reads must never give one session a range from one snapshot
 // and a timeout or loopback policy from another.

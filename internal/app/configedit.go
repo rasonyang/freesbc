@@ -63,7 +63,6 @@ type EditResult struct {
 	Warnings  []Warning
 }
 
-// editPlan is what one command wants done to the file.
 type editPlan struct {
 	ops       []yamledit.Op // none is a no-op
 	entryName string
@@ -75,17 +74,15 @@ type editPlan struct {
 // they do not validate.
 type editFunc func(src []byte, old *config.Config) (editPlan, error)
 
-// lockWait bounds the whole wait for the file's lock. A variable for tests.
+// lockWait bounds the whole wait for the file's lock.
 var lockWait = 5 * time.Second
 
-// testHookBeforeCommit, when non-nil, runs when the new file is complete and
-// before the file on disk is compared with the one that was read.
+// testHookBeforeCommit runs when the new file is complete and before the file
+// on disk is compared with the one that was read.
 var testHookBeforeCommit func()
 
 // editConfig is the one transaction through which the CLI changes the config
-// file: lock, read, edit, validate, evaluate the risks, write the new file,
-// check the old one is still the one that was read, and rename over it. The
-// running process takes no part; its watcher sees one rename.
+// file. The running process takes no part; its watcher sees one rename.
 func editConfig(opts EditOptions, edit editFunc) (res EditResult, err error) {
 	defer func() { res.maskHashes() }()
 	if err := checkRiskCodes(opts.ConfirmRisk); err != nil {
@@ -233,8 +230,6 @@ func (res *EditResult) evaluateRisks(old, next *config.Config, src []byte, confi
 	return nil
 }
 
-// classify sets the reload class of the edit and the warning that goes with
-// it.
 func (res *EditResult) classify(old, next *config.Config) {
 	if old == nil {
 		res.Reload.Class = ReloadUnknown
@@ -341,7 +336,6 @@ func editError(code string, err error) *Error {
 	return &Error{Code: code, Message: err.Error(), cause: err}
 }
 
-// permissionHint adds hint to e when the cause is a missing permission.
 func (e *Error) permissionHint(hint string) *Error {
 	if errors.Is(e.cause, fs.ErrPermission) {
 		e.Hint = hint

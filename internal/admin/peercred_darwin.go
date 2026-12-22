@@ -10,13 +10,11 @@ import (
 
 const (
 	controlSocketSupported = true
-	// maxControlSocketPath is the maximum path length Darwin sun_path holds
-	// (104 bytes including the NUL terminator).
+	// maxControlSocketPath is what Darwin's sun_path holds: 104 bytes less the
+	// NUL terminator.
 	maxControlSocketPath = 103
 )
 
-// readPeerCred reads the connecting peer's effective uid once at accept via
-// LOCAL_PEERCRED.
 var readPeerCred = func(c *net.UnixConn) (peerCred, error) {
 	raw, err := c.SyscallConn()
 	if err != nil {

@@ -150,7 +150,7 @@ func randToken(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// digest answers a WWW-/Proxy-Authenticate challenge (MD5, qop=auth or none).
+// digestChallenge is a WWW-/Proxy-Authenticate challenge (MD5, qop=auth or none).
 type digestChallenge struct {
 	realm, nonce, opaque, qop, algorithm string
 }

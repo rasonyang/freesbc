@@ -7,26 +7,13 @@ import (
 )
 
 // This file keeps what the two endpoints advertise to each other honest
-// about what the proxy can carry (P2-EDG-010).
-//
-// FreeSBC proxies INVITE, ACK, CANCEL, BYE, PRACK, UPDATE, INFO, NOTIFY,
-// SUBSCRIBE, REFER, MESSAGE and REGISTER and answers OPTIONS itself;
-// anything else (PUBLISH) gets 405 for admitted sources and the switch, or
-// is dropped silently from other public sources (onNoRoute).
-// So on every request FreeSBC forwards and every response it relays, Allow
-// lists only the methods in allowedMethods.
+// about what the proxy can carry: on every request FreeSBC forwards and every
+// response it relays, Allow lists only the methods in allowedMethods.
 //
 // Reliable provisional responses (RFC 3262) and UPDATE (RFC 3311) are end
 // to end: Supported, Require, RSeq and RAck pass unchanged, as do the
 // CSeq, Call-ID and tags a PRACK or UPDATE is matched by, and FreeSBC never
-// generates a reliable provisional itself (its own 100 Trying stays
-// unreliable). A PRACK or UPDATE without a body is forwarded like any other
-// in-dialog request (onPrackUpdate). An UPDATE that carries SDP has its
-// body rebuilt like a re-INVITE's (update.go). A PRACK that carries SDP
-// answers the offer of a reliable 18x in an offerless INVITE and has its body
-// rebuilt too (prack.go, offerless.go); a PRACK whose SDP answers no pending
-// offer is refused with 488 rather than forwarded with the far end's
-// addresses in it.
+// generates a reliable provisional itself.
 
 // headerSet is the header access both *sip.Request and *sip.Response have.
 type headerSet interface {
@@ -36,7 +23,7 @@ type headerSet interface {
 	AppendHeader(h sip.Header)
 }
 
-// sanitizeExtensions applies the rules above to a message about to be
+// sanitizeExtensions applies the Allow rule above to a message about to be
 // forwarded or relayed.
 func sanitizeExtensions(m headerSet) {
 	filterTokenHeader(m, "Allow", []string{"allow"}, func(tok string) bool {

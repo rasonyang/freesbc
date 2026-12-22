@@ -15,12 +15,8 @@ import (
 var errOfferPending = errors.New("proxy: another offer is pending in this dialog")
 
 // updateExchange is the offer/answer of one UPDATE that carries SDP
-// (RFC 3311). It runs on the re-INVITE helpers: the offer is rebuilt with
-// rebuildInDialogOffer on the way out and the answer in the 2xx with
-// rebuildInDialogAnswer, and the media is moved with applyReInvite once
-// the 2xx has been relayed. Nothing passes through unmodified, so a
-// carrier leg sees FreeSBC's bodies only, and a non-2xx answer changes
-// nothing.
+// (RFC 3311). It runs on the re-INVITE helpers (rebuildInDialogOffer,
+// rebuildInDialogAnswer, applyReInvite). A non-2xx answer changes nothing.
 //
 // In an early dialog the exchange belongs to one fork (fork is set); the
 // session is the one allocated for the INVITE and the fork's state is

@@ -65,9 +65,9 @@ type Location struct {
 	Matched  Path // segments that matched
 }
 
-// Locate returns the 1-based line and column of the key or sequence item named
-// by path. It returns ErrNotFound if a key or index does not exist, and a
-// *RefusalError for unsupported constructs (invariant 6).
+// Locate returns the position of the key or sequence item named by path. It
+// returns ErrNotFound if a key or index does not exist, and a *RefusalError
+// for unsupported constructs.
 func Locate(src []byte, path Path) (Location, error) {
 	if len(path) == 0 {
 		return Location{}, ErrEmptyPath
@@ -237,7 +237,7 @@ func Get(src []byte, path Path) (string, error) {
 	return li.nodeText(res.node), nil
 }
 
-// nodeText extracts the exact written text of node from li.src.
+// nodeText returns node as written in li.src.
 func (li *lineIndex) nodeText(node ast.Node) string {
 	if node == nil {
 		return ""
@@ -427,7 +427,6 @@ func resolvePath(root ast.Node, path Path) (pathResult, error) {
 			continue
 		}
 
-		// Mapping key lookup.
 		switch n := cur.(type) {
 		case *ast.MappingNode:
 			if err := checkMappingMergeKey(n, prefix); err != nil {

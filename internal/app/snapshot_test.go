@@ -28,7 +28,6 @@ func freeTCPPort(t *testing.T) int {
 	return port
 }
 
-// audit: P2-APP-004
 // Run makes every startup decision from the snapshot it loaded. A reload
 // that lands after the watcher starts (here: one that drops the admin
 // section) must not change what this startup builds: the admin API the

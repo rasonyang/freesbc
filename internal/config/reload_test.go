@@ -150,7 +150,6 @@ func TestWatchSurvivesAtomicRename(t *testing.T) {
 	})
 }
 
-// audit: P2-CFG-011
 // A Kubernetes ConfigMap volume exposes freesbc.yaml as a symlink to
 // ..data/freesbc.yaml, and ..data as a symlink to a timestamped directory. An
 // update writes a new directory and renames a new ..data link over the old
@@ -200,7 +199,6 @@ func TestWatchFollowsConfigMapSymlinkSwap(t *testing.T) {
 	})
 }
 
-// audit: P2-CFG-011
 // A config path that is a symlink into another directory reloads when the
 // target file is edited in place there.
 func TestWatchFollowsSymlinkTargetInOtherDir(t *testing.T) {

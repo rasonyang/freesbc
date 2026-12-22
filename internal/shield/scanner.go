@@ -22,8 +22,6 @@ var scannerSignatures = []string{
 	"pplsip",
 }
 
-// isScanner reports whether ua contains a known scanner signature
-// (case-insensitive). An empty UA is not a match.
 func isScanner(ua string) bool {
 	if ua == "" {
 		return false

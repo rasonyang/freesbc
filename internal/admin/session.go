@@ -13,7 +13,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// Session constants (design.md §13.4, §15.2). They are not config keys.
 const (
 	// sessionIdleTimeout ends a session that made no request for this long.
 	sessionIdleTimeout = 30 * time.Minute
@@ -22,11 +21,9 @@ const (
 	sessionMaxAge = 12 * time.Hour
 	// sessionMax is how many sessions may be live; a login past it evicts
 	// the oldest by creation time.
-	sessionMax = 8
-	// sessionCookieName is the session cookie.
+	sessionMax        = 8
 	sessionCookieName = "freesbc_session"
-	// loginBodyMax caps the POST /api/login body.
-	loginBodyMax = 4 << 10
+	loginBodyMax      = 4 << 10
 )
 
 // session is one live login. The ID is never stored: the map key is its
@@ -36,8 +33,8 @@ type session struct {
 	last    time.Time
 }
 
-// sessionStore holds the live sessions in memory only (a restart logs
-// everyone out). The zero value is usable.
+// sessionStore holds the live sessions in memory only: a restart logs everyone
+// out. The zero value is usable.
 type sessionStore struct {
 	mu   sync.Mutex
 	byID map[[sha256.Size]byte]*session
@@ -45,12 +42,10 @@ type sessionStore struct {
 
 func sessionKey(id string) [sha256.Size]byte { return sha256.Sum256([]byte(id)) }
 
-// expiredLocked reports whether sess is past either timeout at now.
 func (st *sessionStore) expiredLocked(sess *session, now time.Time) bool {
 	return now.Sub(sess.last) >= sessionIdleTimeout || now.Sub(sess.created) >= sessionMaxAge
 }
 
-// pruneLocked drops every expired session.
 func (st *sessionStore) pruneLocked(now time.Time) {
 	for k, sess := range st.byID {
 		if st.expiredLocked(sess, now) {
@@ -59,9 +54,8 @@ func (st *sessionStore) pruneLocked(now time.Time) {
 	}
 }
 
-// create starts a session and returns its ID (32 random bytes, base64url
-// without padding). Expired sessions are pruned first; if the store is still
-// full the oldest by creation is evicted.
+// create returns the ID of a new session: 32 random bytes, base64url without
+// padding.
 func (st *sessionStore) create(now time.Time) string {
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -86,8 +80,7 @@ func (st *sessionStore) create(now time.Time) string {
 	return id
 }
 
-// valid reports whether id names a live session and, if so, touches its idle
-// timer. An expired session is removed.
+// valid touches the idle timer of the live session id names.
 func (st *sessionStore) valid(id string, now time.Time) bool {
 	if id == "" {
 		return false
@@ -123,7 +116,6 @@ func (st *sessionStore) drop(id string, now time.Time) bool {
 	return !st.expiredLocked(sess, now)
 }
 
-// sessionFrom returns the session cookie value, or "".
 func sessionFrom(r *http.Request) string {
 	c, err := r.Cookie(sessionCookieName)
 	if err != nil {
@@ -132,7 +124,6 @@ func sessionFrom(r *http.Request) string {
 	return c.Value
 }
 
-// hasSession reports whether r carries a live session cookie.
 func (s *Server) hasSession(r *http.Request) bool {
 	return s.sessions.valid(sessionFrom(r), s.clock())
 }
@@ -149,8 +140,8 @@ func (s *Server) sessionCookie(value string, maxAge int) *http.Cookie {
 	}
 }
 
-// handleLogin serves POST /api/login. It shares the Basic path's limiter
-// (reserve before bcrypt) and audit events.
+// handleLogin shares the Basic path's limiter (reserve before bcrypt) and
+// audit events.
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
@@ -189,7 +180,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleLogout serves POST /api/logout: idempotent, always clears the cookie.
+// handleLogout is idempotent and always clears the cookie.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")

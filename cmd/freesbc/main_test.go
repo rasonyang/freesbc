@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-// audit: P2-APP-007
 // `freesbc run other.yaml` (the path without -c) must not silently run
 // ./freesbc.yaml: a positional argument is a usage error, exit 2.
 func TestPositionalArgumentIsUsageError(t *testing.T) {
@@ -65,7 +64,6 @@ func TestVersion(t *testing.T) {
 	}
 }
 
-// audit: P2-APP-008
 // The first SIGINT starts a graceful shutdown; a second one must end the
 // process even when that shutdown hangs. The hang runs in a child copy of
 // this test binary (FREESBC_TEST_HUNG_SHUTDOWN), which the test signals

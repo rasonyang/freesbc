@@ -75,7 +75,6 @@ func TestRateLimiterPruneDropsIdle(t *testing.T) {
 	}
 }
 
-// audit: P2-SHD-002
 // At bucketCap the least recently used bucket is evicted; the map never
 // grows past the cap.
 func TestRateLimiterLRUCap(t *testing.T) {
@@ -96,7 +95,6 @@ func TestRateLimiterLRUCap(t *testing.T) {
 	}
 }
 
-// audit: P2-SHD-002
 // IPv6 sources share one bucket per /64; IPv4 and 4in6 share per address.
 func TestRateLimiterKeysIPv6By64(t *testing.T) {
 	r := newRateLimiter()
@@ -117,7 +115,6 @@ func TestRateLimiterKeysIPv6By64(t *testing.T) {
 	}
 }
 
-// audit: P2-SHD-003
 // prune keeps a bucket until it has been idle for its own interval.
 func TestRateLimiterPruneHonoursInterval(t *testing.T) {
 	r := newRateLimiter()

@@ -1,8 +1,5 @@
 package edge
 
-// Regression tests for the edge dialog/transaction model (issue #9) whose
-// findings the Phase 3 audit could not turn into a failing test.
-
 import (
 	"fmt"
 	"strconv"
@@ -41,7 +38,6 @@ func (f *auditObservingTx) Err() error                { return nil }
 func (f *auditObservingTx) Terminate()                {}
 func (f *auditObservingTx) Acks() <-chan *sip.Request { return nil }
 
-// audit: P2-EDG-018
 // RFC 3261 §13.2.2.4: the ACK for a 2xx must reach the UAS, and the caller
 // sends it the moment it sees the 2xx. So the dialog must be on record
 // BEFORE the 2xx leaves the proxy — otherwise an ACK that is quick enough
@@ -124,7 +120,7 @@ func auditExpectConfirmedAtRelay(t *testing.T, h *harness, run func(tx sip.Serve
 		t.Fatal("no 2xx was relayed")
 	}
 	if upAtRelay < 1 {
-		t.Errorf("P2-EDG-018 confirmed: the 2xx was relayed while the dialog was not yet on record (active calls %d); an ACK sent on receipt finds no route", upAtRelay)
+		t.Errorf("the 2xx was relayed while the dialog was not yet on record (active calls %d); an ACK sent on receipt finds no route", upAtRelay)
 	}
 }
 
@@ -151,7 +147,6 @@ func auditOrigin(t *testing.T, body []byte) (id, version uint64) {
 	return 0, 0
 }
 
-// audit: P2-SDP-002
 // RFC 3264 §8: each new body a leg is sent keeps the o= session id and
 // increments the version by exactly one. A phone re-INVITEs once; the two
 // offers FreeSWITCH received, and the two answers the phone received, must
@@ -183,7 +178,7 @@ func TestAuditReInviteOriginVersionIncrementsByOne(t *testing.T) {
 		id1, v1 := auditOrigin(t, leg.first)
 		id2, v2 := auditOrigin(t, leg.second)
 		if id1 != id2 || v2 != v1+1 {
-			t.Errorf("P2-SDP-002 confirmed: %s o= went %d/%d → %d/%d; want the same id and version +1",
+			t.Errorf("%s o= went %d/%d → %d/%d; want the same id and version +1",
 				leg.name, id1, v1, id2, v2)
 		}
 	}
@@ -193,8 +188,7 @@ func TestAuditReInviteOriginVersionIncrementsByOne(t *testing.T) {
 	waitForRelease(t, h)
 }
 
-// audit: P2-EDG-004
-// The forked half of P2-EDG-004: once a dialog is confirmed by one fork's
+// Once a dialog is confirmed by one fork's
 // 2xx, a 2xx from ANOTHER fork is a second dialog the proxy has no media
 // anchor for. RFC 3261 §13.2.2.4 says it must be ACKed (else the UAS
 // retransmits it and then tears the call down) and, when unwanted, BYEd.
@@ -235,7 +229,7 @@ func TestAuditSecondFork2xxAckedAndByed(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if !tagged(sip.ACK, "fork-b") || !tagged(sip.BYE, "fork-b") {
-		t.Errorf("P2-EDG-004 confirmed: fork B's 2xx was not ACKed and BYEd (ACK %v, BYE %v)",
+		t.Errorf("fork B's 2xx was not ACKed and BYEd (ACK %v, BYE %v)",
 			tagged(sip.ACK, "fork-b"), tagged(sip.BYE, "fork-b"))
 	}
 	if tagged(sip.BYE, "fork-a") || h.srv.ActiveCalls() != 1 {

@@ -8,8 +8,7 @@ import (
 	"time"
 )
 
-// HealthSeverity is how bad an active condition is. The overall status is
-// the worst severity among the active conditions, or "ok" with none.
+// HealthSeverity is how bad an active condition is.
 type HealthSeverity string
 
 const (
@@ -21,8 +20,8 @@ const (
 	healthOK = "ok"
 )
 
-// rank orders severities; an unknown value counts as degraded so a bad
-// closure can neither hide a condition nor invent a worse status.
+// rank counts an unknown value as degraded so a bad closure can neither hide a
+// condition nor invent a worse status.
 func (v HealthSeverity) rank() int {
 	if v == HealthCritical {
 		return 2
@@ -30,7 +29,6 @@ func (v HealthSeverity) rank() int {
 	return 1
 }
 
-// norm maps an unknown severity to degraded.
 func (v HealthSeverity) norm() HealthSeverity {
 	if v == HealthCritical {
 		return HealthCritical
@@ -38,9 +36,8 @@ func (v HealthSeverity) norm() HealthSeverity {
 	return HealthDegraded
 }
 
-// HealthCondition is one raw active condition, as Deps.Health reports it:
-// derived from live state on each call, with no memory. The tracker adds
-// when it first appeared and records the transitions.
+// HealthCondition is one raw active condition, derived from live state on each
+// Deps.Health call, with no memory.
 type HealthCondition struct {
 	// ID is stable for as long as the condition is the same one, for
 	// example "switch_cooldown:10.77.0.10:5060".
@@ -51,8 +48,7 @@ type HealthCondition struct {
 	Detail string
 }
 
-// ActiveCondition is a HealthCondition with the time it was first seen
-// active; it is the /api/health conditions entry.
+// ActiveCondition is a HealthCondition with the time it was first seen active.
 type ActiveCondition struct {
 	ID       string         `json:"id"`
 	Severity HealthSeverity `json:"severity"`
@@ -203,8 +199,6 @@ func (t *healthTracker) history() []HealthEvent {
 	return out
 }
 
-// healthStatus is the overall status of a set of active conditions: the
-// worst severity, or "ok" with none.
 func healthStatus(conds []ActiveCondition) string {
 	status := healthOK
 	for _, c := range conds {
@@ -228,8 +222,6 @@ func healthLevel(status string) float64 {
 	return 0
 }
 
-// run evaluates every interval until ctx ends, so history and since stay
-// accurate with nobody polling.
 func (t *healthTracker) run(ctx context.Context, interval time.Duration) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
@@ -244,15 +236,12 @@ func (t *healthTracker) run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// HealthResponse is the /api/health response, shared by the server handler and
-// ControlClient.
+// HealthResponse is the /api/health response, also decoded by ControlClient.
 type HealthResponse struct {
 	Status     string            `json:"status"`
 	Conditions []ActiveCondition `json:"conditions"`
 }
 
-// handleHealth serves GET /api/health: the overall status and the active
-// conditions, always an array.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
@@ -263,9 +252,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, HealthResponse{Status: healthStatus(conds), Conditions: conds})
 }
 
-// handleHealthHistory serves GET /api/health/history: the raise, clear and
-// change events, newest first like /api/audit, always an array. It
-// evaluates first so a transition that just happened is in it.
+// handleHealthHistory evaluates first, so a transition that just happened is
+// in the history.
 func (s *Server) handleHealthHistory(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")

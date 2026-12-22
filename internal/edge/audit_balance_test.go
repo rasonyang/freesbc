@@ -1,6 +1,6 @@
 package edge
 
-// Phase 3 resource-balance tests for the edge plane. Each test
+// Resource-balance tests for the edge plane. Each test
 // drives calls through one exit path and asserts that every port went back
 // to its pool, the dialog table (any state) and the registration table are
 // empty, and the goroutines owned by edge/media/pion are back to baseline
@@ -17,7 +17,6 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// audit: P2-EDG-027
 // Shutdown with live dialogs: three confirmed calls and one INVITE still
 // ringing upstream when Run's context is cancelled. After Run returns no
 // port, dialog record or owned goroutine may remain.
@@ -98,7 +97,6 @@ func TestAuditBalanceShutdownWithLiveDialogs(t *testing.T) {
 	}
 }
 
-// audit: P3-RB-bye (resource-balance baseline; no Phase 2 finding)
 // Normal BYE in both directions, plus register/un-register, N times.
 func TestAuditBalanceNormalBye(t *testing.T) {
 	h := startHarness(t, false)
@@ -143,7 +141,6 @@ func TestAuditBalanceNormalBye(t *testing.T) {
 	auditWaitOwnedGoroutines(t, "normal BYE", baseOwned, 5*time.Second)
 }
 
-// audit: P2-EDG-007
 // CANCEL racing the 200 (RFC 3261 §9.1, §16.7 step 10): the phone cancels,
 // the CANCEL reaches FreeSWITCH, and FreeSWITCH's 200 crosses it. The SBC
 // must ACK and BYE that 200 and release the call's resources; the caller is
@@ -226,7 +223,7 @@ func auditCancelRaces200(t *testing.T, delay time.Duration) {
 		acks := len(h.fs.waitFor(sip.ACK, acksBefore+1, 3*time.Second)) - acksBefore
 		byes := len(h.fs.waitFor(sip.BYE, byesBefore+1, 3*time.Second)) - byesBefore
 		if acks < 1 || byes < 1 {
-			t.Errorf("P2-EDG-007 round %d: FreeSWITCH's 200 that raced the CANCEL got %d ACK(s) and %d BYE(s) from the SBC, want ≥1 each; ActiveCalls=%d",
+			t.Errorf("round %d: FreeSWITCH's 200 that raced the CANCEL got %d ACK(s) and %d BYE(s) from the SBC, want ≥1 each; ActiveCalls=%d",
 				i, acks, byes, h.srv.ActiveCalls())
 		}
 		phone.cancel()
@@ -235,7 +232,6 @@ func auditCancelRaces200(t *testing.T, delay time.Duration) {
 	auditWaitOwnedGoroutines(t, "CANCEL/200 race", baseOwned, 5*time.Second)
 }
 
-// audit: P2-EDG-032
 // Media timeout: calls with no RTP at all under a 1 s rtp_timeout (hot
 // reloaded before the calls). The watchdog must release everything.
 func TestAuditBalanceMediaTimeout(t *testing.T) {

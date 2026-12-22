@@ -8,7 +8,6 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// audit: P2-SDP-011
 // The WebRTC leg carries RTCP muxed on the RTP component and every body
 // toward the browser says a=rtcp-mux. RFC 5761 §5.1.1 allows that in an
 // answer only when the offer had it, so a browser offer without

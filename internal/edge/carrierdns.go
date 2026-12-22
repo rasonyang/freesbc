@@ -23,69 +23,52 @@ import (
 // with it the set of public source addresses an out-of-dialog INVITE is
 // admitted from as a carrier's.
 //
-// A literal-IP entry is static. A DNS-name entry resolves on the PUBLIC
-// side only (the switch is never asked, and the private leg does no DNS):
-// without a port through SRV (_sip._udp, _sip._tcp or _sips._tcp.<host>
-// by the carrier's transport) ordered by priority and weight (RFC 2782) and
-// then A/AAAA per target; with an explicit port through A/AAAA only (RFC
-// 3263 §4.2). With no SRV record the port is the transport's default (5060,
-// 5061 for tls). There is no NAPTR and no failover across SRV targets.
-// Every address of an answer, A/AAAA or SRV target alike, passes the
-// carrier address clamp (carrierAddrPolicy, carrierclamp.go) before it is
-// used: a refused address is dropped from the set, so it is neither a
-// destination nor a carrier source, and an answer with nothing left is a
-// failed lookup. Go exposes no record TTL, so a good answer is cached for
-// the carrierDNSTTL constant and a failed one for the much shorter
-// carrierDNSNegTTL. A failed refresh keeps the last good set:
-// a resolver outage must never turn a carrier's source address into
+// A DNS-name entry resolves on the PUBLIC side only (the switch is never
+// asked): without a port through SRV ordered by priority and weight (RFC
+// 2782) and then A/AAAA per target; with an explicit port through A/AAAA only
+// (RFC 3263 §4.2). With no SRV record the port is the transport's default.
+// There is no NAPTR and no failover across SRV targets. Go exposes no record
+// TTL, so the cache times are constants. A failed refresh keeps the last good
+// set: a resolver outage must never turn a carrier's source address into
 // "unknown". A DNS failure at startup is not fatal either; the carrier is
 // simply unresolved (and its calls dropped by admission) until a lookup
 // succeeds.
 //
-// A background goroutine (Run) refreshes entries as they expire and
-// publishes an immutable snapshot through an atomic pointer, so the shield
-// and the admission check read it without locking.
-//
-// What edge.carriers and edge.carrier_sources say is a carrierView, built in
-// New and again by every reload that changes them (Server.PrepareReload,
-// issue #424). Each snapshot carries the view it was built from, so one
-// atomic load gives a request what the config says and what it resolved to,
-// always in step.
+// Run publishes an immutable snapshot through an atomic pointer, so the
+// shield and the admission check read it without locking. Each snapshot
+// carries the carrierView it was built from, so one atomic load gives a
+// request what the config says and what it resolved to, always in step.
 
 const (
 	// carrierDNSTTL is how long a resolved carrier is cached.
 	carrierDNSTTL = 300 * time.Second
 	// carrierDNSNegTTL is how long a FAILED or EMPTY lookup is cached before
 	// it is retried, so a transient fault is not pinned for the whole TTL.
-	carrierDNSNegTTL = 10 * time.Second
-	// carrierLookupTimeout bounds one DNS query.
+	carrierDNSNegTTL     = 10 * time.Second
 	carrierLookupTimeout = 3 * time.Second
 )
 
 // carrierView is the edge's compiled reading of edge.carriers and
-// edge.carrier_sources: built by newCarrierView from the startup snapshot in
-// New and from a candidate config on reload, and never written after.
+// edge.carrier_sources, built in New and again by every reload that changes
+// them (Server.PrepareReload), and never written after.
 type carrierView struct {
 	// carriers are the edge.carriers entries sorted by name, each with its
 	// transport filled in; byName holds the same entries by name.
 	carriers []config.Carrier
 	byName   map[string]config.Carrier
-	// uris maps the carrierKey of each entry, the "host:port" a switch
-	// Request-URI names it by, to its name (classifySwitchRequest).
+	// uris maps the carrierKey of each entry to its name
+	// (classifySwitchRequest).
 	uris map[string]string
 	// extra is edge.carrier_sources alone: prefixes that match on any
 	// public transport. A carrier's own addresses match by IP for the shield
 	// but are admitted only on its transport (carrierFor).
 	extra []netip.Prefix
-	// tls is the client config of each tls carrier, by name
-	// (carrierTLSConfig).
-	tls map[string]*tls.Config
+	tls   map[string]*tls.Config
 }
 
-// newCarrierView compiles a carrier list and edge.carrier_sources into a
-// view. It loads every tls carrier's ca_file, client_cert and client_key, so
-// a missing or malformed file is an error naming the carrier: a failed start
-// in New, a failed reload in PrepareReload.
+// newCarrierView loads every tls carrier's ca_file, client_cert and
+// client_key, so a missing or malformed file is an error naming the carrier:
+// a failed start in New, a failed reload in PrepareReload.
 func newCarrierView(carriers []config.Carrier, sources []netip.Prefix) (*carrierView, error) {
 	v := &carrierView{byName: map[string]config.Carrier{}, uris: map[string]string{},
 		extra: sources, tls: map[string]*tls.Config{}}
@@ -108,15 +91,13 @@ func newCarrierView(carriers []config.Carrier, sources []netip.Prefix) (*carrier
 	return v, nil
 }
 
-// carrierSnapshot is one immutable published view of the directory: the
-// carrierView it resolves and what it resolved to.
+// carrierSnapshot is one immutable published view of the directory.
 type carrierSnapshot struct {
 	*carrierView
 	addrs map[string][]netip.AddrPort // name → resolved destinations, in preference order
 	nets  []netip.Prefix              // carrier source prefixes, sorted and deduplicated
 }
 
-// isSource reports whether ip is inside a carrier-source prefix.
 func (c *carrierSnapshot) isSource(ip netip.Addr) bool {
 	ip = ip.Unmap().WithZone("")
 	for _, p := range c.nets {
@@ -151,10 +132,8 @@ func (c *carrierSnapshot) isAddress(src netip.AddrPort, network string) bool {
 // that arrived over network (udp, tcp, tls...). A carrier's resolved
 // address counts only on that carrier's own transport: a tls carrier's IP
 // over UDP is no carrier. An exact IP:port match wins; failing that the
-// first entry (by sorted name) with that IP; a source inside
-// edge.carrier_sources (any transport) that matches no entry is
-// config.CarrierUnknown. ok is false for a source that is no carrier source at
-// all.
+// first entry (by sorted name) with that IP; then edge.carrier_sources, on
+// any transport, as config.CarrierUnknown.
 func (c *carrierSnapshot) carrierFor(src netip.AddrPort, network string) (name string, ok bool) {
 	ip := src.Addr().Unmap().WithZone("")
 	src = netip.AddrPortFrom(ip, src.Port())
@@ -183,7 +162,6 @@ func (c *carrierSnapshot) carrierFor(src netip.AddrPort, network string) (name s
 	return "", false
 }
 
-// sourcesString renders the source set for the startup log.
 func (c *carrierSnapshot) sourcesString() string {
 	parts := make([]string, len(c.nets))
 	for i, p := range c.nets {
@@ -194,33 +172,26 @@ func (c *carrierSnapshot) sourcesString() string {
 
 // carrierEntry is the cached resolution of one DNS-name carrier.
 type carrierEntry struct {
-	addrs   []netip.AddrPort // last good set (empty until a lookup succeeded)
-	expiry  time.Time
-	failing bool
-	// resolvedAt is when addrs was last set; zero until a lookup succeeded.
+	addrs      []netip.AddrPort // last good set (empty until a lookup succeeded)
+	expiry     time.Time
+	failing    bool
 	resolvedAt time.Time
-	// mode is how addrs resolved (carrierModeSRV or carrierModeA).
-	mode string
-	// lastErr is the text of the most recent failed lookup, cleared on
-	// success.
-	lastErr string
-	// refused is the set of addresses the clamp refused in the latest
-	// answer, kept so that an address refused again on the next refresh is
-	// logged at Debug rather than warned about every time.
+	mode       string
+	lastErr    string
+	// refused is what the clamp refused in the latest answer, kept so that an
+	// address refused again is logged at Debug rather than warned about every
+	// time.
 	refused map[netip.Addr]bool
 }
 
-// Carrier resolution modes.
 const (
 	carrierModeLiteral = "literal"
 	carrierModeSRV     = "srv"
 	carrierModeA       = "a"
 )
 
-// carrierDirectory resolves edge.carriers and publishes the result.
 type carrierDirectory struct {
-	log *slog.Logger
-	// policy is the clamp every resolved address passes (carrierclamp.go).
+	log    *slog.Logger
 	policy carrierAddrPolicy
 
 	// lookupSRV and lookupIP are the DNS seams; tests replace them.
@@ -241,9 +212,8 @@ type carrierDirectory struct {
 }
 
 // newCarrierDirectory builds the directory over view. cfg is the startup
-// snapshot and priv the effective private SIP socket's address, which the
-// clamp refuses with FreeSBC's other own addresses; isSwitch is the clamp's
-// switch test (Server.isSwitchIP).
+// snapshot and priv the effective private SIP socket's address; isSwitch is
+// the clamp's switch test (Server.isSwitchIP).
 func newCarrierDirectory(cfg *config.Config, view *carrierView, priv netip.Addr, isSwitch func(netip.Addr) bool, log *slog.Logger) *carrierDirectory {
 	d := &carrierDirectory{
 		log:    log,
@@ -263,7 +233,6 @@ func newCarrierDirectory(cfg *config.Config, view *carrierView, priv netip.Addr,
 	return d
 }
 
-// snapshot is the current published view.
 func (d *carrierDirectory) snapshot() *carrierSnapshot { return d.snap.Load() }
 
 // swap makes view the directory's input: a published reload of
@@ -292,10 +261,8 @@ func (d *carrierDirectory) swap(view *carrierView) {
 // reclamp passes every cached DNS answer through the clamp again: a reload
 // changed the switch nodes (Server.swapSwitches), and an address that is now
 // a node's must stop being a carrier destination and source at once, not at
-// the entry's next lookup. A refused address is warned about as one refused
-// in an answer is, and then counts as refused for logRefused. An entry left
-// with no address is failing, as a lookup the clamp empties is, and is
-// looked up again after carrierDNSNegTTL.
+// the entry's next lookup. An entry left with no address is failing, as a
+// lookup the clamp empties is.
 func (d *carrierDirectory) reclamp() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -330,8 +297,8 @@ func (d *carrierDirectory) reclamp() {
 }
 
 // clampAgain passes addresses that already passed the clamp through it
-// again, with the switch nodes current now, and returns what it keeps and
-// what it refuses. The caller holds mu, which serialises it with reclamp.
+// again, with the switch nodes current now. The caller holds mu, which
+// serialises it with reclamp.
 func (d *carrierDirectory) clampAgain(host string, addrs []netip.AddrPort) (keep []netip.AddrPort, refused []refusedAddr) {
 	for _, a := range addrs {
 		if reason := d.policy.refuses(a.Addr()); reason != "" {
@@ -343,9 +310,8 @@ func (d *carrierDirectory) clampAgain(host string, addrs []netip.AddrPort) (keep
 	return keep, refused
 }
 
-// publish builds and stores a snapshot of view from its literal carriers,
-// edge.carrier_sources and the cached resolutions. The caller holds mu, or
-// is the constructor.
+// publish builds and stores a snapshot of view. The caller holds mu, or is
+// the constructor.
 func (d *carrierDirectory) publish(view *carrierView) {
 	snap := &carrierSnapshot{carrierView: view, addrs: map[string][]netip.AddrPort{}}
 	seen := map[netip.Prefix]bool{}
@@ -414,11 +380,10 @@ func (d *carrierDirectory) refresh(ctx context.Context) {
 	}
 }
 
-// apply records one lookup outcome and reports whether the resolved set
-// changed state (a success). refused is what the clamp took out of the
-// answer; addrs is what is left, which is clamped again (clampAgain). An outcome for a carrier that a swap removed
-// or changed while the lookup ran is dropped: it answers for an entry the
-// config no longer has. It takes mu.
+// apply records one lookup outcome and reports whether it was a success.
+// refused is what the clamp took out of the answer, addrs what is left. An
+// outcome for a carrier that a swap removed or changed while the lookup ran
+// is dropped: it answers for an entry the config no longer has. It takes mu.
 func (d *carrierDirectory) apply(c config.Carrier, now time.Time, addrs []netip.AddrPort, refused []refusedAddr, mode string, err error) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -466,11 +431,11 @@ func (d *carrierDirectory) apply(c config.Carrier, now time.Time, addrs []netip.
 }
 
 // logRefused reports the addresses the clamp took out of one answer: a Warn
-// naming the carrier, the address and its reason class for an address not
-// refused in the previous answer, Debug for one that was. Each address is
-// reported once per refresh however many SRV targets or ports carried it. A
-// lookup that produced no answer at all (a resolver error) keeps the
-// previous set, so an outage does not re-arm the Warn. The caller holds mu.
+// for an address not refused in the previous answer, Debug for one that was.
+// Each address is reported once per refresh however many SRV targets or ports
+// carried it. A lookup that produced no answer at all (a resolver error)
+// keeps the previous set, so an outage does not re-arm the Warn. The caller
+// holds mu.
 func (d *carrierDirectory) logRefused(c config.Carrier, e *carrierEntry, addrs []netip.AddrPort, refused []refusedAddr) {
 	if len(addrs) == 0 && len(refused) == 0 {
 		return
@@ -492,9 +457,8 @@ func (d *carrierDirectory) logRefused(c config.Carrier, e *carrierEntry, addrs [
 	e.refused = now
 }
 
-// Run refreshes the directory until ctx ends: once at once, then whenever
-// an entry's cache window has passed (checked at half the negative TTL) and
-// whenever a swap asks (kick).
+// Run refreshes the directory until ctx ends: at once, then at half the
+// negative TTL and whenever a swap asks (kick).
 func (d *carrierDirectory) Run(ctx context.Context) {
 	d.refresh(ctx)
 	t := time.NewTicker(carrierDNSNegTTL / 2)
@@ -511,11 +475,10 @@ func (d *carrierDirectory) Run(ctx context.Context) {
 	}
 }
 
-// resolve returns the destinations of one DNS-name carrier that passed the
-// clamp, in preference order, the addresses the clamp refused, and how they
-// resolved (carrierModeSRV or carrierModeA). The clamp runs per target before
-// the targets are joined, so a refused address never takes the first place
-// (carrierDest) whatever its position in the answer.
+// resolve returns the destinations of one DNS-name carrier in preference
+// order, the addresses the clamp refused, and the resolution mode. The clamp
+// runs per target before the targets are joined, so a refused address never
+// takes the first place (carrierDest) whatever its position in the answer.
 func (d *carrierDirectory) resolve(ctx context.Context, c config.Carrier) ([]netip.AddrPort, []refusedAddr, string, error) {
 	if c.ExplicitPort {
 		addrs, refused, err := d.hostAddrs(ctx, c.Host, uint16(c.Port))
@@ -548,7 +511,6 @@ func (d *carrierDirectory) resolve(ctx context.Context, c config.Carrier) ([]net
 		return dedupeAddrPorts(out), refused, carrierModeSRV, nil
 	}
 	if len(recs) > 0 && len(refused) > 0 {
-		// SRV exists and the clamp left none of its targets' addresses.
 		return nil, refused, "", refusedError(c.Host, refused)
 	}
 	if len(recs) > 0 && lastErr != nil {
@@ -559,7 +521,7 @@ func (d *carrierDirectory) resolve(ctx context.Context, c config.Carrier) ([]net
 }
 
 // srvName is the SRV service and protocol of a carrier transport (RFC 3263
-// §4.2): _sip._udp, _sip._tcp, and _sips._tcp for tls.
+// §4.2).
 func srvName(transport string) (service, proto string) {
 	switch transport {
 	case config.CarrierTLS:
@@ -570,9 +532,9 @@ func srvName(transport string) (service, proto string) {
 	return "sip", "udp"
 }
 
-// hostAddrs resolves host to A/AAAA addresses on port, keeping the answer's
-// order, and passes each through the clamp: what it refuses is returned
-// apart, and an answer it leaves empty is an error that says so.
+// hostAddrs resolves host to A/AAAA addresses on port, in the answer's order.
+// What the clamp refuses is returned apart, and an answer it leaves empty is
+// an error that says so.
 func (d *carrierDirectory) hostAddrs(ctx context.Context, host string, port uint16) ([]netip.AddrPort, []refusedAddr, error) {
 	lctx, cancel := context.WithTimeout(ctx, carrierLookupTimeout)
 	defer cancel()
@@ -611,7 +573,6 @@ func dedupeAddrPorts(in []netip.AddrPort) []netip.AddrPort {
 	return out
 }
 
-// srvTarget is one usable SRV record.
 type srvTarget struct {
 	host string
 	port uint16
@@ -703,8 +664,8 @@ type CarrierAddress struct {
 	InUse   bool
 }
 
-// snapshotInfo copies the state of every configured carrier under mu, sorted by
-// name. The result is never nil.
+// snapshotInfo copies the state of every configured carrier, sorted by name.
+// The result is never nil.
 func (d *carrierDirectory) snapshotInfo() []CarrierInfo {
 	d.mu.Lock()
 	defer d.mu.Unlock()

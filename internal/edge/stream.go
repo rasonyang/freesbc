@@ -35,16 +35,14 @@ import (
 //     by a small framer that follows message boundaries in the byte stream;
 //   - a write deadline, so a client that stops reading cannot hold a
 //     transaction goroutine;
-//   - on ws and wss, a ping at a fixed interval and a close when no pong
-//     answers it, with sipgo's frame writes kept whole (wsping.go);
+//   - on ws and wss, a keep-alive ping (wsping.go);
 //   - the registration-binding cleanup when a connection closes.
 //
 // None of this parses SIP: a framer only finds where a message ends
 // (Content-Length) and how big it is. The parser stays sipgo's.
 
 // Stream connection bounds. They are constants, not configuration: they are
-// there so the edge stays up under a connection flood, not to be tuned per
-// deployment (docs/design.md §15.2).
+// there so the edge stays up under a connection flood (docs/design.md §15.2).
 const (
 	// streamMaxConnsPerIP caps open stream connections from one source
 	// address (an IPv6 source by its /64), across tcp, tls, ws and wss. A
@@ -56,21 +54,18 @@ const (
 	streamMaxConns = 10000
 	// streamMaxCarrierConns caps open stream connections to and from
 	// carriers in all: the connections FreeSBC dials to a carrier and those
-	// accepted from a carrier source (resolved carrier addresses and
-	// edge.carrier_sources). They are counted apart from streamMaxConns so
-	// public junk filling that pool cannot starve switch-to-carrier calls or
-	// a carrier's own connections; each source address is still bounded by
-	// streamMaxConnsPerIP.
+	// accepted from a carrier source. They are counted apart from
+	// streamMaxConns so public junk filling that pool cannot starve
+	// switch-to-carrier calls or a carrier's own connections; each source
+	// address is still bounded by streamMaxConnsPerIP.
 	streamMaxCarrierConns = 1024
 	// streamHandshakeTimeout bounds the TLS handshake and the WebSocket
 	// upgrade request of a new connection.
 	streamHandshakeTimeout = 10 * time.Second
 	// streamIdleTimeout closes a connection that has been silent this long
-	// and is carrying nothing: no live registration binding, no dialog and
-	// no carrier source (streamBusy). A connection that is in use is never
-	// closed for being idle; it lives as long as the binding or the dialog.
-	// It is longer than the 32 s transaction timers so a request waiting on
-	// the switch does not lose its connection.
+	// and is carrying nothing (streamBusy). It is longer than the 32 s
+	// transaction timers so a request waiting on the switch does not lose its
+	// connection.
 	streamIdleTimeout = 60 * time.Second
 	// streamMessageTimeout bounds how long one message may take to arrive
 	// once its first byte has, measured from that byte (not reset by later
@@ -81,7 +76,7 @@ const (
 	// streamUpgradeMax bounds a WebSocket upgrade request.
 	streamUpgradeMax = 8 << 10
 	// wsPingInterval is how often a ws or wss connection is pinged, from the
-	// end of its upgrade (wsping.go).
+	// end of its upgrade.
 	wsPingInterval = 30 * time.Second
 	// wsPongTimeout is how long a ping waits for a pong before the
 	// connection is closed, whatever it carries. It is shorter than
@@ -89,8 +84,7 @@ const (
 	wsPongTimeout = 10 * time.Second
 )
 
-// streamLimits is the set of bounds one Server applies. The zero value is
-// not usable; defaultStreamLimits is what New installs. Tests shorten the
+// streamLimits is the set of bounds one Server applies. Tests shorten the
 // durations on the Server before Run.
 type streamLimits struct {
 	maxPerIP   int
@@ -128,8 +122,7 @@ func streamIndex(transport string) int {
 }
 
 // streamRefusal is why a new connection was refused at accept; streamClose
-// is why an established one was closed by policy. Both are fixed enums, so
-// the metric label sets are bounded and exported from zero.
+// is why an established one was closed by policy.
 type streamRefusal uint8
 
 const (
@@ -171,8 +164,8 @@ type streamTable struct {
 
 func newStreamTable() *streamTable { return &streamTable{perIP: map[netip.Addr]int{}} }
 
-// streamKey is the per-source key: an IPv6 source by its /64, as the shield
-// keys its buckets, so one host cannot multiply its allowance by address.
+// streamKey is the per-source key: an IPv6 source by its /64, so one host
+// cannot multiply its allowance by address.
 func streamKey(ip netip.Addr) netip.Addr {
 	ip = ip.Unmap()
 	if ip.Is6() {
@@ -239,8 +232,7 @@ func (t *streamTable) bindIP(ip netip.Addr, lim streamLimits) (streamRefusal, bo
 }
 
 // release gives back a connection's slot. ip is the address it was counted
-// under; the zero Addr means no per-source slot was taken (acquireTotal
-// without bindIP).
+// under; the zero Addr means no per-source slot was taken.
 func (t *streamTable) release(ip netip.Addr, carrier bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -280,11 +272,9 @@ func (s *Server) currentShield() *shield.Shield {
 	return s.shield
 }
 
-// streamListener is the listener sipgo's stream transports are given. A
-// goroutine accepts raw connections and prepares each one on its own
-// (admission, TLS handshake, WebSocket upgrade request); only a connection
-// that is ready reaches Accept, so sipgo's serial accept loop never waits on
-// a client.
+// streamListener is the listener sipgo's stream transports are given. Each
+// raw connection is prepared on its own goroutine; only one that is ready
+// reaches Accept, so sipgo's serial accept loop never waits on a client.
 type streamListener struct {
 	net.Listener
 	s         *Server
@@ -312,9 +302,8 @@ func (l *streamListener) acceptLoop() {
 		c, err := l.Listener.Accept()
 		if err != nil {
 			// A listener closed on shutdown ends quietly. Any other error
-			// (out of file descriptors, a transient failure) must not end
-			// the listener: it would stay dead while the process runs. Retry
-			// with a growing pause, like net/http's accept loop.
+			// (out of file descriptors, a transient failure) must not end the
+			// listener: it would stay dead while the process runs.
 			select {
 			case <-l.done:
 				return
@@ -340,8 +329,8 @@ func (l *streamListener) acceptLoop() {
 	}
 }
 
-// Accept returns the next prepared connection. It reports net.ErrClosed once
-// the listener is shut, like a closed listener.
+// Accept returns the next prepared connection, or net.ErrClosed once the
+// listener is shut.
 func (l *streamListener) Accept() (net.Conn, error) {
 	select {
 	case c := <-l.ready:
@@ -388,9 +377,7 @@ func (l *streamListener) prepare(raw net.Conn) {
 	carrier := s.carriers.snapshot().isSource(ip)
 	// A ws or wss connection from a local address is a same-host reverse
 	// proxy: its client is named by its upgrade request, so the ban check,
-	// the per-source cap and the connection token wait for it
-	// (bindClient). Until then it is bound by the global cap and the
-	// handshake timeout only.
+	// the per-source cap and the connection token wait for it (bindClient).
 	deferred := !carrier && (l.transport == "ws" || l.transport == "wss") && s.isLocal(ip)
 	var slotIP netip.Addr
 	if deferred {
@@ -415,9 +402,8 @@ func (l *streamListener) prepare(raw net.Conn) {
 	c := &streamConn{Conn: raw, l: l, ap: ap, remote: raw.RemoteAddr().String(), lim: lim, carrier: carrier, slotIP: slotIP}
 	s.metrics.StreamConnOpened(l.transport)
 	if sh := s.currentShield(); !deferred && sh != nil && !sh.AllowRate(ap, l.transport) {
-		// A connection costs the token a datagram does, so a flood of
-		// connections or handshakes from one source meets the same budget as
-		// a flood of requests. Silent, like every shield denial.
+		// A connection costs the token a datagram does. Silent, like every
+		// shield denial.
 		s.metrics.StreamRefused(refuseRate)
 		_ = c.Close()
 		return
@@ -452,7 +438,7 @@ func (l *streamListener) prepare(raw net.Conn) {
 		}
 		// After bindClient, so a same-host proxy's request strikes the
 		// client it names. sipgo answers a refused upgrade and closes the
-		// connection itself, as before; the edge only adds the strike.
+		// connection itself.
 		if upgradeRefused(c.pending) {
 			s.connectionStrike(c)
 		}
@@ -467,10 +453,8 @@ func (l *streamListener) prepare(raw net.Conn) {
 // bindClient completes the admission of a ws/wss connection from a local
 // source once its upgrade request is read: the client is the rightmost
 // non-local X-Forwarded-For entry, else the socket's own address (a local
-// script, or a proxy that sets no header, is counted as it always was). The
-// ban check, the per-source connection cap and the connection token then
-// apply to that address. Every refusal closes c, which gives back what was
-// taken so far.
+// script, or a proxy that sets no header). Every refusal closes c, which gives
+// back what was taken so far.
 func (l *streamListener) bindClient(c *streamConn) bool {
 	s := l.s
 	client := c.ap.Addr()
@@ -514,8 +498,7 @@ type streamConn struct {
 	remote string
 	lim    streamLimits
 	fr     framer
-	// carrier is whether the connection is to or from a carrier, which
-	// decides the connection cap it was counted against.
+	// carrier is whether the connection is to or from a carrier.
 	carrier bool
 	// slotIP is the address the connection is counted under in the per-source
 	// cap (the zero Addr: none yet); client and forwarded are the client a
@@ -528,8 +511,8 @@ type streamConn struct {
 	// routes (hepmirror.go); nil on an accepted connection, whose local
 	// address is its listener's.
 	unroute func()
-	// out is the write side of a ws or wss connection: whole frames and the
-	// keep-alive ping (wsping.go). nil on tcp, tls and dialed connections.
+	// out is the write side of a ws or wss connection (wsping.go); nil on
+	// tcp, tls and dialed connections.
 	out *wsOut
 
 	// pending is data already read from the connection that sipgo has yet
@@ -541,10 +524,10 @@ type streamConn struct {
 	// reading goroutine touches them.
 	partial bool
 	since   time.Time
-	// lastMsg is when the last SIP message started on the connection (the
-	// connection's first read stands in until one does). Keep-alive bytes
-	// and WebSocket control frames never move it, so they cannot keep an
-	// otherwise unused connection open.
+	// lastMsg is when the last SIP message started on the connection (its
+	// first read stands in until one does). Keep-alive bytes and WebSocket
+	// control frames never move it, so they cannot keep an otherwise unused
+	// connection open.
 	lastMsg time.Time
 
 	closeOnce sync.Once
@@ -595,9 +578,9 @@ func (c *streamConn) arm() {
 	_ = c.Conn.SetReadDeadline(time.Now().Add(c.lim.idle))
 }
 
-// Read is the read sipgo's loop makes. It enforces the deadlines and feeds
-// the framer. A policy close returns io.EOF, which sipgo logs at Debug as an
-// ordinary close (a timeout error would be logged at Error).
+// Read is the read sipgo's loop makes. A policy close returns io.EOF, which
+// sipgo logs at Debug as an ordinary close (a timeout error would be logged at
+// Error).
 func (c *streamConn) Read(p []byte) (int, error) {
 	for {
 		if len(c.pending) > 0 {
@@ -629,8 +612,8 @@ func (c *streamConn) Read(p []byte) (int, error) {
 }
 
 // observe feeds data to the framer, charges the shield for each message
-// started, and closes the connection on a violation. It reports whether the
-// connection survives.
+// started, and closes the connection on a violation, reporting whether it
+// survives.
 func (c *streamConn) observe(data []byte) bool {
 	charges, bad := c.fr.feed(data)
 	if bad != closeNone {
@@ -661,8 +644,7 @@ func (c *streamConn) observe(data []byte) bool {
 	} else {
 		c.partial = false
 		// Reads that carry only keep-alives never time out, so the idle
-		// bound is checked here as well: a connection that started no
-		// message within idle and carries nothing is closed.
+		// bound is checked here as well.
 		if now.Sub(c.lastMsg) > c.lim.idle && !c.l.s.streamBusy(c.l.transport, c.ap) {
 			c.closeFor(closeIdle)
 			return false
@@ -684,8 +666,7 @@ func (c *streamConn) closeFor(why streamClose) {
 	_ = c.Close()
 }
 
-// Write is every write sipgo makes. On ws and wss it goes through writeWS,
-// which keeps sipgo's frames whole.
+// Write is every write sipgo makes.
 func (c *streamConn) Write(p []byte) (int, error) {
 	if c.out != nil {
 		return c.writeWS(p)
@@ -693,7 +674,6 @@ func (c *streamConn) Write(p []byte) (int, error) {
 	return c.writeRaw(p)
 }
 
-// writeRaw writes p under the write deadline.
 func (c *streamConn) writeRaw(p []byte) (int, error) {
 	_ = c.Conn.SetWriteDeadline(time.Now().Add(c.lim.write))
 	return c.Conn.Write(p)
@@ -704,9 +684,8 @@ func (c *streamConn) writeRaw(p []byte) (int, error) {
 // hook must not run again after the address has been reused.
 //
 // A stream registration is only reachable through its own connection: there
-// is no address to dial (RFC 5626 flow semantics). Keeping the binding after
-// the connection is gone would make FreeSBC accept inbound calls it cannot
-// deliver and leak a table entry until the registrar-granted expiry.
+// is no address to dial (RFC 5626 flow semantics). Keeping the binding would
+// make FreeSBC accept inbound calls it cannot deliver.
 func (c *streamConn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
@@ -865,7 +844,7 @@ func contentLength(head []byte) (int, bool) {
 }
 
 // wsFramer frames a client's WebSocket stream (RFC 6455): the HTTP upgrade
-// request, then frames. It only follows lengths; the messages are sipgo's.
+// request, then frames.
 type wsFramer struct {
 	max   int64
 	state int // wsHTTP, wsHead, wsPayload
@@ -904,9 +883,7 @@ func (f *wsFramer) started() (bool, bool) { return f.began && f.partial(), f.dat
 // filter does not see. sipgo reads every frame of a fragmented message, and
 // steps over control frames, inside one Read, so the filter's one token per
 // read covers a message's first frame only: each continuation frame and each
-// control frame (ping, pong, close) costs a token here, which rate-limits a
-// flood of either and gives a fragmented message a cost in proportion to its
-// frame count.
+// control frame (ping, pong, close) costs a token here.
 func (f *wsFramer) feed(p []byte) (int, streamClose) {
 	charges := 0
 	f.began, f.data = false, false

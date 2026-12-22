@@ -9,10 +9,6 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// Audit tests. A failing test here is the
-// deliverable: it demonstrates a defect. Do not make it pass by editing the
-// test; fix the production code instead.
-
 func auditEdgeShield(t *testing.T) *Shield {
 	t.Helper()
 	cfg, err := config.Parse([]byte(shieldCfg))
@@ -24,7 +20,6 @@ func auditEdgeShield(t *testing.T) *Shield {
 	return s
 }
 
-// audit: P2-SHD-001
 // docs/design.md §14.1: a forgeable datagram must not blackhole a third
 // party. The edge plane (New) enforces the in-memory ban on every
 // later request, so one spoofed UDP scanner datagram locks the victim out.
@@ -39,7 +34,6 @@ func TestAuditUDPScannerVerdictDoesNotBanVictim(t *testing.T) {
 	}
 }
 
-// audit: P2-SHD-001
 // banCap forged UDP sources fill the ban table; afterwards a real scanner
 // (arriving over TCP, where the verdict is trustworthy) cannot be banned.
 func TestAuditForgedUDPFloodFillsBanTable(t *testing.T) {
@@ -61,8 +55,7 @@ func TestAuditForgedUDPFloodFillsBanTable(t *testing.T) {
 	}
 }
 
-// audit: P2-SHD-002
-// The per-IP bucket map must be bounded like the ban table (banlist.go:10-13).
+// The per-IP bucket map must be bounded like the ban table.
 // One IPv6 /64 supplies unlimited legitimate distinct sources.
 func TestAuditRateLimiterBucketMapBounded(t *testing.T) {
 	s := auditEdgeShield(t)
@@ -81,7 +74,6 @@ func TestAuditRateLimiterBucketMapBounded(t *testing.T) {
 	}
 }
 
-// audit: P2-SHD-003
 // With a 10/h limit, a drained bucket refills 10 tokens per hour. prune
 // deletes it after one idle minute and the next request gets a fresh, full
 // bucket.
@@ -111,9 +103,7 @@ func TestAuditPruneDoesNotResetHourlyBucket(t *testing.T) {
 	}
 }
 
-// audit: P2-SHD-008
-// banlist.go:47 and docs/design.md say a re-ban extends an existing ban. A
-// shorter re-ban must not shorten it.
+// A shorter re-ban must not shorten an existing ban.
 func TestAuditReBanDoesNotShorten(t *testing.T) {
 	b := newBanList()
 	clock := time.Unix(1_700_000_000, 0)
@@ -127,7 +117,6 @@ func TestAuditReBanDoesNotShorten(t *testing.T) {
 	}
 }
 
-// audit: resource balance (shield)
 // Close must stop the prune goroutine.
 func TestAuditShieldCloseReleasesGoroutines(t *testing.T) {
 	cfg, err := config.Parse([]byte(shieldCfg))

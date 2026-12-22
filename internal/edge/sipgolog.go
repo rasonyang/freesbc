@@ -13,9 +13,9 @@ import (
 
 // sipgoParseFailMsg is the message sipgo v1.6.0 logs, at Error and with the
 // whole raw message as the "data" attribute, when its parser rejects a read
-// (sip/transport_udp.go, transport_tcp.go, transport_ws.go). The handler
-// below keys on it; TestSipgoParseFailureLogContract fails if a sipgo
-// upgrade changes the string, the level or the attribute names.
+// (sip/transport_udp.go, transport_tcp.go, transport_ws.go).
+// TestSipgoParseFailureLogContract fails if a sipgo upgrade changes the
+// string, the level or the attribute names.
 const sipgoParseFailMsg = "failed to parse"
 
 // sipgoUpgradeFailMsg is the message sipgo v1.6.0 logs at Error when an
@@ -40,7 +40,7 @@ const sipgoUpgradeCloseFailMsg = "Closing connection failed"
 const sipgoWSHeaderMsg = "non-websocket header:"
 
 // Remote-peer Error records logged by sipgo v1.6.0 that an unauthenticated
-// peer can trigger through FreeSBC's public listeners (issue #317).
+// peer can trigger through FreeSBC's public listeners.
 // TestSipgoPeerErrorLogContract* fail if a sipgo upgrade changes any message,
 // level or attribute name.
 const (
@@ -73,9 +73,7 @@ const (
 	sipgoClientTxErrMsg = "Client tx failed to handle response"
 )
 
-// sipgoTransportPeerErrMsg and sipgoTxPeerErrMsg are the fixed Debug messages
-// emitted when sipgoHandler rewrites one of the six peer-triggered Error
-// records above.
+// The fixed Debug messages that replace the peer-triggered Error records above.
 const (
 	sipgoTransportPeerErrMsg = "sip transport error from a remote peer"
 	sipgoTxPeerErrMsg        = "sip transaction error from a remote peer"
@@ -111,16 +109,15 @@ func peerErrorKindIndex(kind string) int {
 }
 
 // sipgoCounts holds the counter callbacks sipgoHandler invokes for each
-// rewritten record class. Any nil callback is a no-op.
+// rewritten record class. A nil callback is a no-op.
 type sipgoCounts struct {
 	parseFailed   func(transport string)
 	upgradeFailed func(transport string)
 	peerError     func(kind string)
 }
 
-// parseFailWarnEvery is the minimum gap between two WARN lines about parse
-// failures, and likewise about upgrade failures. Every failure is counted and
-// logged at Debug; only the WARN is rate-limited.
+// parseFailWarnEvery is the minimum gap between two WARN lines of one record
+// class. Every failure is counted and logged at Debug.
 const parseFailWarnEvery = time.Minute
 
 // parseFailState is shared by every derived copy of one sipgoHandler: the
@@ -151,9 +148,7 @@ type sipgoHandler struct {
 	transport string          // from the "caller" attr sipgo's per-transport logger adds
 }
 
-// newSipgoHandler wraps inner and counts rewritten parse failures, failed
-// WebSocket upgrades, and peer-triggered transport/transaction errors via
-// counts.
+// newSipgoHandler wraps inner and counts rewritten records via counts.
 func newSipgoHandler(inner slog.Handler, counts sipgoCounts) *sipgoHandler {
 	noop := func(string) {}
 	if counts.parseFailed == nil {
@@ -339,12 +334,12 @@ func (h *sipgoHandler) handleUpgradeCloseFail(ctx context.Context, r slog.Record
 	return h.inner.Handle(ctx, rec)
 }
 
-// handlePeerError rewrites the six sipgo Error records a remote peer can
-// trigger: Debug, counted in freesbc_sip_peer_errors_total{kind}, and at most
-// one WARN per parseFailWarnEvery. Stream kinds keep transport and the socket
-// error (addresses only); transaction kinds keep only a fixed cause enum and
-// drop error, req and reason because sipgo embeds Request.Short/Response.Short
-// in them.
+// handlePeerError rewrites the sipgo Error records a remote peer can trigger:
+// Debug, counted in freesbc_sip_peer_errors_total{kind}, and at most one WARN
+// per parseFailWarnEvery. Stream kinds keep transport and the socket error
+// (addresses only); transaction kinds keep only a fixed cause enum and drop
+// error, req and reason because sipgo embeds Request.Short/Response.Short in
+// them.
 func (h *sipgoHandler) handlePeerError(ctx context.Context, r slog.Record) error {
 	var kind string
 	var txKind bool

@@ -13,7 +13,7 @@ import (
 
 // This file is SDES (RFC 4568): SRTP master keys carried in SDP
 // "a=crypto" lines. Keys are secrets. Nothing here puts key material in an
-// error, in String() or in any fmt verb of a Crypto; only Crypto.Value
+// error, in String() or in any fmt verb of a Crypto; only appendValue
 // renders the key, and it exists for the SDP body alone.
 
 // CryptoSuite is an RFC 4568 §6.2 / RFC 7714 crypto-suite name.
@@ -56,7 +56,7 @@ func (s CryptoSuite) Lengths() (key, salt int, ok bool) {
 	return 0, 0, false
 }
 
-// Supported reports whether the suite is one of SupportedSuites.
+// Supported reports whether the package understands the suite.
 func (s CryptoSuite) Supported() bool { _, _, ok := s.Lengths(); return ok }
 
 // Crypto is one usable SDES crypto attribute: the tag, the suite and the
@@ -111,8 +111,7 @@ func (c Crypto) Validate() error {
 // appendValue appends the attribute value ("<tag> <suite> inline:<base64>"),
 // the part after "a=crypto:", to buf. It contains the key: use it only to
 // build the SDP body, never for logging. The key material is concatenated in a
-// stack buffer, so Build writes an a=crypto line with no allocation of its
-// own.
+// stack buffer, so it is not allocated.
 func (c Crypto) appendValue(buf []byte) []byte {
 	var stack [64]byte
 	mat := append(append(stack[:0], c.Key...), c.Salt...)

@@ -9,7 +9,6 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// writeJSON encodes v as the JSON response body.
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
@@ -47,8 +46,7 @@ type ReloadProblem struct {
 	Line    int    `json:"line,omitempty"`
 }
 
-// StatusResponse is the /api/status response, shared by the server handler and
-// ControlClient.
+// StatusResponse is the /api/status response, also decoded by ControlClient.
 type StatusResponse struct {
 	PID        int    `json:"pid"`
 	ConfigPath string `json:"config_path"`
@@ -98,10 +96,9 @@ type Listener struct {
 	Shared     bool   `json:"shared"`
 }
 
-// handleStatus reports process/service-level status: pid, config_path, version,
-// uptime, active call count, media port usage, and the SIP listeners the
-// running planes bound (not the hot-reloaded config's, which may name sockets
-// nothing is bound to: the listener set is restart-only).
+// handleStatus reports the SIP listeners the running planes bound, not the
+// hot-reloaded config's: the listener set is restart-only, so that config may
+// name sockets nothing is bound to.
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	var inUse, total int
 	if s.deps.Ports != nil {
@@ -142,8 +139,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleCalls lists currently active calls. Always writes a JSON array
-// (never null) even when there are no active calls.
+// handleCalls always writes a JSON array, never null.
 func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	out := []map[string]any{}
@@ -163,8 +159,6 @@ func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-// handleConfigGet returns the running configuration with secrets redacted.
-// See redact.go: redactConfig never returns a live secret value.
 func (s *Server) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
 		http.NotFound(w, r)
@@ -173,9 +167,7 @@ func (s *Server) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, redactConfig(s.store.Current()))
 }
 
-// handleConfig serves /api/config: GET returns the redacted running config
-// (handleConfigGet). The API is read-only; every other method is rejected.
-// Editing means changing the file, running `freesbc check` and letting the
+// handleConfig is read-only. Editing means changing the file and letting the
 // watcher reload it; POST /api/config/validate checks a candidate.
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -186,15 +178,14 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	s.handleConfigGet(w, r)
 }
 
-// DrainResponse is the /api/drain response, shared by the server handler and
-// ControlClient. Since is null when not draining.
+// DrainResponse is the /api/drain response, also decoded by ControlClient.
+// Since is null when not draining.
 type DrainResponse struct {
 	Draining    bool    `json:"draining"`
 	Since       *string `json:"since"`
 	ActiveCalls int     `json:"active_calls"`
 }
 
-// drainResponse renders the current drain state.
 func (s *Server) drainResponse() DrainResponse {
 	on, since := s.deps.DrainState()
 	var activeCalls int
@@ -209,13 +200,9 @@ func (s *Server) drainResponse() DrainResponse {
 	return b
 }
 
-// handleDrain serves /api/drain: GET reports the drain state, POST enters
-// drain mode and DELETE leaves it; both mutations are idempotent and answer
-// with the same body as GET. On the TCP door, auth, Host and (for POST and
-// DELETE) Origin checks run before it; on the control socket, peer-credential
-// auth runs before it. The state is runtime only (edge drain.go). Each actual
-// change is logged and audited (drain_on, drain_off, audit.go). A request that
-// changes nothing records nothing.
+// handleDrain: GET reports the drain state, POST enters drain mode, DELETE
+// leaves it. Both mutations are idempotent, and only an actual change is
+// logged and audited. The state is runtime only (edge drain.go).
 func (s *Server) handleDrain(w http.ResponseWriter, r *http.Request) {
 	if s.deps.DrainState == nil || s.deps.SetDraining == nil {
 		http.NotFound(w, r)

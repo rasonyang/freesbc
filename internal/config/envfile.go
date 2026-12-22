@@ -7,13 +7,11 @@ import (
 	"strings"
 )
 
-// envVarName matches a valid environment variable name, the same grammar
-// expandEnv accepts inside ${VAR}.
+// envVarName is the grammar expandEnv accepts inside ${VAR}.
 var envVarName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// LoadEnvFile reads and parses a systemd-style environment file (one KEY=VALUE
-// per line). Read errors report as read_failed via Problems; syntax errors
-// report as env_malformed. Values are never echoed in errors.
+// LoadEnvFile reads a systemd-style environment file (ParseEnvFile). Values are
+// never echoed in errors.
 func LoadEnvFile(path string) (map[string]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -62,8 +60,8 @@ func ParseEnvFile(data []byte) (map[string]string, error) {
 	return out, nil
 }
 
-// LookupWithEnv returns a lookup function that checks overlay first and falls
-// back to base (or os.LookupEnv when base is nil). It never calls os.Setenv.
+// LookupWithEnv returns a lookup that checks overlay first and falls back to
+// base (os.LookupEnv when nil). It never calls os.Setenv.
 func LookupWithEnv(overlay map[string]string, base func(string) (string, bool)) func(string) (string, bool) {
 	if base == nil {
 		base = os.LookupEnv

@@ -48,10 +48,10 @@ func validateOpUTF8(op Op) error {
 	return nil
 }
 
-// verifyPostCondition enforces invariant 2 directly inside Apply: the output
-// must parse cleanly and decode into the exact same tree as src with only op
-// applied. Any discrepancy (including a silent no-op that dropped an edit or a
-// corrupted splice) is refused with a typed *RefusalError rather than returned.
+// verifyPostCondition checks that the output parses cleanly and decodes into
+// the same tree as src with only op applied. Any discrepancy (including a
+// silent no-op that dropped an edit or a corrupted splice) is refused with a
+// typed *RefusalError rather than returned.
 func verifyPostCondition(src, out []byte, li *lineIndex, op Op) error {
 	if _, _, perr := parseSource(out); perr != nil {
 		if errors.Is(perr, ErrTabIndentation) {

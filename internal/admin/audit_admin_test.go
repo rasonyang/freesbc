@@ -14,14 +14,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// Audit tests. A failing test here is the
-// deliverable: it demonstrates a defect. Do not make it pass by editing the
-// test; fix the production code instead.
-
-// audit: P2-ADM-002
-// design.md §13.4: 10 auth failures per minute per IP. over() and
-// recordFail() are separate critical sections around bcrypt, so concurrent
-// requests from one IP all pass the check.
+// The limit is 10 auth failures per minute per IP, and it must hold for
+// concurrent requests from one IP, which all wait on bcrypt at once.
 func TestAuditAuthLimiterHoldsUnderConcurrency(t *testing.T) {
 	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.DefaultCost)
 	if err != nil {
@@ -58,7 +52,6 @@ func TestAuditAuthLimiterHoldsUnderConcurrency(t *testing.T) {
 	}
 }
 
-// audit: P2-ADM-003
 // Once authFailMaxIPs distinct IPs have failed, the whole table is cleared,
 // which resets an attacker's own exhausted budget.
 func TestAuditAuthLimiterCapDoesNotResetAttacker(t *testing.T) {

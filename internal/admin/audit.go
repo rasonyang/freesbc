@@ -7,9 +7,7 @@ import (
 	"time"
 )
 
-// AuditType is the kind of admin event an audit entry records. It is a closed
-// set so a future action (a config write, say) adds a constant here and reuses
-// the same ring, log line and API.
+// AuditType is the kind of admin event an audit entry records.
 type AuditType string
 
 const (
@@ -17,8 +15,9 @@ const (
 	// from a source, or a successful POST /api/login. Requests that hit the
 	// verified-credentials cache or carry a session cookie are not logged.
 	AuditLoginOK AuditType = "login_ok"
-	// AuditLoginFailed is a request that carried Basic credentials or a POST /api/login that did
-	// not verify. A request with no Authorization header is not an event.
+	// AuditLoginFailed is a request with Basic credentials, or a POST
+	// /api/login, that did not verify. A request with no Authorization header
+	// is not an event.
 	AuditLoginFailed AuditType = "login_failed"
 	// AuditLoginLimited is a request answered 429 by the per-source
 	// auth-failure limiter.
@@ -26,18 +25,14 @@ const (
 	// AuditLogout is a POST /api/logout that dropped a live session. A
 	// logout with no cookie or an unknown one is not an event.
 	AuditLogout AuditType = "logout"
-	// AuditDrainOn is a POST /api/drain (over the HTTP API or the control
-	// socket) that moved the edge into drain mode. A repeated POST that
-	// changes nothing is not an event.
+	// AuditDrainOn is a POST /api/drain, on either door, that moved the edge
+	// into drain mode. One that changes nothing is not an event.
 	AuditDrainOn AuditType = "drain_on"
-	// AuditDrainOff is a DELETE /api/drain (over the HTTP API or the control
-	// socket) that took the edge out of drain mode. A repeated DELETE that
-	// changes nothing is not an event.
+	// AuditDrainOff is the same for DELETE /api/drain.
 	AuditDrainOff AuditType = "drain_off"
 )
 
-// AuditResult is the outcome recorded with an event; a fixed set, also the
-// label of freesbc_admin_auth_failures_total (minus "ok").
+// AuditResult is the outcome recorded with an event.
 type AuditResult string
 
 const (
@@ -46,12 +41,11 @@ const (
 	AuditResultRateLimited    AuditResult = "rate_limited"
 )
 
-// authFailureReasons is the label set of freesbc_admin_auth_failures_total,
+// authFailureReasons are the labels of freesbc_admin_auth_failures_total,
 // exported from zero.
 var authFailureReasons = []AuditResult{AuditResultBadCredentials, AuditResultRateLimited}
 
-// auditRingSize is how many events the in-memory ring keeps; the oldest is
-// dropped first.
+// auditRingSize is how many events the ring keeps; the oldest is dropped first.
 const auditRingSize = 256
 
 // AuditEvent is one entry of the admin audit log. It never carries a
@@ -87,8 +81,6 @@ func (a *auditLog) count(res AuditResult) {
 	a.mu.Unlock()
 }
 
-// record appends an event to the ring and writes the
-// "admin audit" log line with a fixed field set.
 func (a *auditLog) record(t AuditType, source string, res AuditResult) {
 	now := time.Now
 	if a.now != nil {
@@ -120,7 +112,6 @@ func (a *auditLog) snapshot() []AuditEvent {
 	return out
 }
 
-// failures returns a copy of the failure counters by result.
 func (a *auditLog) failures() map[AuditResult]uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -131,7 +122,6 @@ func (a *auditLog) failures() map[AuditResult]uint64 {
 	return out
 }
 
-// handleAudit serves GET /api/audit: the ring, newest first, always an array.
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")

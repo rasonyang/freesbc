@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// audit: P2-SDP-003
 // The allowlist must keep what two endpoints legitimately negotiate while
 // dropping everything else.
 func TestCanonicalFMTP(t *testing.T) {
@@ -39,7 +38,6 @@ func TestCanonicalFMTP(t *testing.T) {
 	}
 }
 
-// audit: P2-SDP-003
 // Build filters a caller-supplied Codec.FMTP too, not only Parse output.
 func TestBuildFiltersCallerFMTP(t *testing.T) {
 	b := Build{
@@ -59,7 +57,6 @@ func TestBuildFiltersCallerFMTP(t *testing.T) {
 	}
 }
 
-// audit: P2-SDP-005
 // A real renumbering is still caught when the offer carries duplicates, and
 // an answer that picks the second of two offered numbers is not.
 func TestNegotiateDuplicateKeys(t *testing.T) {
@@ -82,7 +79,6 @@ func TestNegotiateDuplicateKeys(t *testing.T) {
 	}
 }
 
-// audit: P2-SDP-001
 // Declined sections echo the offer's media and a vetted transport; an
 // unlisted transport is answered as RTP/AVP rather than echoed.
 func TestMarshalDecliningEchoesSections(t *testing.T) {

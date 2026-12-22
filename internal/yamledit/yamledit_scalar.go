@@ -80,8 +80,8 @@ func MappingValue(fields ...Field) Value {
 	return Value{kind: valueMapping, fields: cp}
 }
 
-// ListValue returns a flow list Value of scalars.
-// An empty item list renders as [].
+// ListValue returns a flow list Value of scalars. An empty item list renders
+// as [].
 func ListValue(items ...Scalar) Value {
 	cp := make([]Scalar, len(items))
 	copy(cp, items)
@@ -118,10 +118,8 @@ const (
 	ctxFlowMap
 )
 
-// formatScalar renders s as YAML text. When s is a string, preferred requests
-// a quoting style (preserved from an existing token when it can safely hold
-// the new value). ctx identifies whether the scalar appears in block context,
-// a flow sequence, or inside a flow mapping.
+// formatScalar renders s as YAML text. For a string, preferred is the quoting
+// style to keep from an existing token when it can safely hold the new value.
 func formatScalar(s Scalar, preferred quoteStyle, ctx scalarContext) string {
 	switch s.kind {
 	case scalarInt:
@@ -148,8 +146,8 @@ func formatScalar(s Scalar, preferred quoteStyle, ctx scalarContext) string {
 	}
 }
 
-// formatMappingKey renders a mapping key cleanly, quoting it if plain form
-// would not round-trip as the exact same string key.
+// formatMappingKey renders a mapping key, quoted if the plain form would not
+// round-trip as the same string.
 func formatMappingKey(k string) string {
 	if canWritePlainKey(k) {
 		return k
@@ -191,7 +189,6 @@ func canWritePlain(s string, ctx scalarContext) bool {
 	if isYAMLWhitespace(s[0]) || isYAMLWhitespace(s[len(s)-1]) {
 		return false
 	}
-	// Reject control characters and Unicode line breaks.
 	for _, r := range s {
 		if r < 0x20 || r == 0x7f || r == 0x85 || r == 0x2028 || r == 0x2029 {
 			return false
@@ -213,8 +210,6 @@ func canWritePlain(s string, ctx scalarContext) bool {
 			return false
 		}
 	}
-	// Verify round-trip as a standalone scalar, a mapping field (with trailing
-	// comment), and (in flow contexts) flow list / flow mapping contexts.
 	if !plainDecodesAsString([]byte(s+"\n"), s) {
 		return false
 	}
@@ -432,7 +427,6 @@ func decodedScalarEquals(got any, s Scalar) bool {
 	}
 }
 
-// decodedNodeEquals reports whether a YAML node's decoded value equals val.
 func decodedNodeEquals(rawText string, val Value) bool {
 	var got any
 	if rawText == "" {

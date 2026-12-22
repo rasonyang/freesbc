@@ -11,18 +11,16 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// This file holds the use cases of the commands that ask a running process,
-// over its local control socket. None of them parses the config file: it
-// names the instance, and its bytes are hashed to compare them with what the
-// process loaded.
+// The use cases of the commands that ask a running process, over its local
+// control socket. None of them parses the config file: it names the instance,
+// and its bytes are hashed to compare them with what the process loaded.
 
 // Warning code of a runtime command.
 const WarnVersionMismatch = "version_mismatch"
 
 const (
 	// runtimePoll is how often --wait asks again.
-	runtimePoll = 200 * time.Millisecond
-	// maxStatusConditions bounds health.conditions of a status.
+	runtimePoll         = 200 * time.Millisecond
 	maxStatusConditions = 10
 )
 
@@ -198,8 +196,7 @@ func Reload(ctx context.Context, o RuntimeOptions) (ReloadSummary, []Warning, er
 	return res, warnings, nil
 }
 
-// reloadRefused is the failure of a reload of data: reload_failed first, then
-// the process's problems, with the line of each key in data.
+// reloadRefused puts reload_failed first, then the process's problems.
 func reloadRefused(rl admin.StatusReload, data []byte) error {
 	msg := "the process refused the file on disk and keeps the previous configuration"
 	if rl.SHA256 == rl.FailedSHA256 {
@@ -309,7 +306,6 @@ func (o RuntimeOptions) client() *admin.ControlClient {
 	return cli
 }
 
-// runtimeError turns a failure to get an answer into an *Error.
 func runtimeError(err error) error {
 	var ce *admin.ControlError
 	if !errors.As(err, &ce) {

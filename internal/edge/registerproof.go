@@ -2,12 +2,11 @@ package edge
 
 import "strings"
 
-// What a 2xx to a public REGISTER must prove before FreeSBC acts on it
-// (issue #303). The binding in Location is admission state: its source may
-// place INVITEs, and the strike clearing below forgives a brute force. Both
-// follow the request, not the registrar's 200, because a registrar can answer
-// 200 to a query, to a blind registration, or to an identity other than the
-// AoR the request names.
+// What a 2xx to a public REGISTER must prove before FreeSBC acts on it. The
+// binding in Location is admission state: its source may place INVITEs, and
+// the strike clearing below forgives a brute force. Both follow the request,
+// not the registrar's 200, because a registrar can answer 200 to a query, to a
+// blind registration, or to an identity other than the AoR the request names.
 //
 // A binding is recorded or refreshed only when the REGISTER had a Contact and
 // either (a) carried an Authorization or Proxy-Authorization whose digest
@@ -44,10 +43,8 @@ var bindingRejectLabels = [numBindingRejects]string{
 
 func (r bindingReject) String() string { return bindingRejectLabels[r] }
 
-// credentialMatches reports case (a): the request carried a credential for
-// the AoR it registers (or any credential, under
-// edge.allow_register_auth_mismatch, which is restart-only and so read from
-// the snapshot the edge was built from).
+// credentialMatches reports case (a) above. edge.allow_register_auth_mismatch
+// is restart-only, so it is read from the boot snapshot.
 func (s *Server) credentialMatches(in bindingInput) bool {
 	if !in.head.Auth {
 		return false

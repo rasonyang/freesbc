@@ -10,9 +10,8 @@ import (
 )
 
 // PrivateSIPPort is the port of the private SIP socket in the two-address
-// layout, private.ip:5060. It is not configurable. In the single-IP layout
-// the socket is the public udp listener and its port is edge.listen.udp
-// (Config.PrivateAddr).
+// layout. It is not configurable. See Config.PrivateAddr for the single-IP
+// layout.
 const PrivateSIPPort = 5060
 
 // DefaultCarrierPort is the port assumed for an edge.carriers entry that
@@ -20,19 +19,16 @@ const PrivateSIPPort = 5060
 const DefaultCarrierPort = 5060
 
 // CarrierUnknown is the name stamped on a request from a carrier source that
-// matches no edge.carriers entry. It is reserved and cannot be used as a
-// carrier name.
+// matches no edge.carriers entry. It is reserved.
 const CarrierUnknown = "unknown"
 
 // Config is the root of freesbc.yaml (schema v2).
 //
-// Lifecycle: Parse (the only supported entry point) unmarshals the file
-// strictly, expands ${ENV_VAR} references, applies defaults, and validates
-// — then the resulting *Config is published via a Store. Snapshots are
-// immutable once published: never mutate a *Config after handing it to a
-// Store. Compiled fields (Edge.switches, Edge.carrierNets, ...) are
-// populated by validate and are only valid on a *Config that has been
-// through Parse. Address fields stay strings so they can carry ${VAR}.
+// Parse is the only supported entry point. Snapshots are immutable once
+// published: never mutate a *Config after handing it to a Store. Compiled
+// fields (Edge.switches, Edge.carrierNets, ...) are populated by validate and
+// are only valid on a *Config that has been through Parse. Address fields stay
+// strings so they can carry ${VAR}.
 type Config struct {
 	Public  PublicConfig  `yaml:"public"`
 	Private PrivateConfig `yaml:"private"`
@@ -41,12 +37,11 @@ type Config struct {
 	Edge    EdgeConfig    `yaml:"edge"`
 	Shield  ShieldConfig  `yaml:"shield"`
 	Admin   *AdminConfig  `yaml:"admin"`
-	// HEP mirrors the edge's SIP signaling to a HOMER collector. Nil (the
-	// section is absent) means off.
+	// HEP mirrors the edge's SIP signaling to a HOMER collector. Nil means off.
 	HEP *HEPConfig `yaml:"hep"`
 
-	// envRedact is set by expandEnv: what ${VAR} expansion substituted, so
-	// validate can keep expanded values out of its error messages.
+	// envRedact is what ${VAR} expansion substituted, so validate can keep
+	// expanded values out of its error messages.
 	envRedact envRedaction
 }
 
@@ -85,8 +80,7 @@ type ListenPorts struct {
 // listeners are opened and listed.
 var Transports = [...]string{"udp", "tcp", "tls", "ws", "wss"}
 
-// Port is the port set for transport ("udp", "tcp", "tls", "ws" or "wss"); 0
-// when it is not set or the transport is unknown.
+// Port is 0 when the transport is not set or unknown.
 func (l ListenPorts) Port(transport string) int {
 	switch transport {
 	case "udp":
@@ -148,15 +142,14 @@ const (
 	SRTPRequired = "required"
 )
 
-// Carrier transports. udp is the default.
+// Carrier transports.
 const (
 	CarrierUDP = "udp"
 	CarrierTCP = "tcp"
 	CarrierTLS = "tls"
 )
 
-// DefaultCarrierTLSPort is the port a tls carrier without an explicit port
-// and without an SRV record is dialed on.
+// DefaultCarrierTLSPort is DefaultCarrierPort for a tls carrier.
 const DefaultCarrierTLSPort = 5061
 
 // CarrierConfig is one edge.carriers value as written: the string form
@@ -216,8 +209,7 @@ type Carrier struct {
 	Addr netip.Addr
 	// Transport is udp, tcp or tls.
 	Transport string
-	// CAFile, ClientCert and ClientKey are the tls settings (paths; empty
-	// when unset).
+	// The tls settings: paths, empty when unset.
 	CAFile, ClientCert, ClientKey string
 	// SRTP is the SDES-SRTP policy: off, optional or required.
 	SRTP string
@@ -252,26 +244,23 @@ type ShieldConfig struct {
 	// admitted peers ("<n>/<s|m|h>", no per_ip). Empty = off. Hot.
 	InviteRateLimit string `yaml:"invite_rate_limit"`
 	// RegisterBan bans a public source whose failed REGISTER credential
-	// attempts pass a threshold ("<n>/<window>", e.g. "10/10m"), or "off".
-	// Default "10/10m". Hot.
+	// attempts pass a threshold ("<n>/<window>"), or "off". Hot, like the
+	// other thresholds below, which take the same syntax.
 	RegisterBan string `yaml:"register_ban"`
 	// RegisterBanAOR counts the same refused attempts per AoR across all
-	// sources ("<n>/<window>", e.g. "10/10m"), or "off". Over it, REGISTERs
-	// for that AoR from a source with no live binding of it are dropped
-	// silently for shield.ban. Default "10/10m". Hot.
+	// sources. Over it, REGISTERs for that AoR from a source with no live
+	// binding of it are dropped silently for shield.ban.
 	RegisterBanAOR string `yaml:"register_ban_aor"`
 	// AdmissionBan bans a public source whose requests admission keeps
 	// dropping (out-of-dialog INVITE, SUBSCRIBE or MESSAGE from a source that
-	// is neither a carrier nor registered) past a threshold ("<n>/<window>",
-	// e.g. "50/5m"), or "off". Default "50/5m". Hot.
+	// is neither a carrier nor registered) past a threshold.
 	AdmissionBan string `yaml:"admission_ban"`
 	// RegisterBanLong, RegisterBanAORLong and AdmissionBanLong are a second,
-	// long-window stage of the three thresholds above (same syntax, or
-	// "off"), counted in the same entries and producing the same bans and
-	// locks. They catch a source that stays under the short window's N for
-	// as long as it likes. The short key stays the master switch of its
-	// class: while it is "off" nothing is counted at either stage. Defaults
-	// "20/1h", "20/1h" and "30/1h". Hot.
+	// long-window stage of the three thresholds above, counted in the same
+	// entries and producing the same bans and locks. They catch a source that
+	// stays under the short window's N for as long as it likes. The short key
+	// stays the master switch of its class: while it is "off" nothing is
+	// counted at either stage.
 	RegisterBanLong    string `yaml:"register_ban_long"`
 	RegisterBanAORLong string `yaml:"register_ban_aor_long"`
 	AdmissionBanLong   string `yaml:"admission_ban_long"`
@@ -286,10 +275,10 @@ type AdminConfig struct {
 	AllowRemote bool `yaml:"allow_remote"`
 	// AllowedHosts are extra host names or IP literals (no port) the admin
 	// server accepts in the Host header, besides listen and, on a loopback
-	// listen, the loopback names. Optional.
+	// listen, the loopback names.
 	AllowedHosts []string `yaml:"allowed_hosts"`
-	// Pprof serves net/http/pprof under /debug/pprof/ behind the same auth
-	// (Basic or a login session) as the rest of the API. Default false.
+	// Pprof serves net/http/pprof under /debug/pprof/ behind the same auth as
+	// the rest of the API.
 	Pprof bool `yaml:"pprof"`
 }
 
@@ -316,7 +305,7 @@ type HEPConfig struct {
 	// NodeName is the capture node name (HEP chunk 0x13); optional.
 	NodeName string `yaml:"node_name"`
 	// RedactAuth masks the value of Authorization and Proxy-Authorization
-	// in the mirrored copy. Nil means the default, true (see withDefaults).
+	// in the mirrored copy. Nil means the default, true.
 	RedactAuth *bool `yaml:"redact_auth"`
 }
 
@@ -337,10 +326,9 @@ const AdminUser = "admin"
 // the cost `freesbc hash-password` generates.
 const MinBcryptCost = 10
 
-// DefaultRTP is the RTP range used when rtp is unset.
+// DefaultRTP is used when rtp is unset.
 var DefaultRTP = PortRange{Min: 20000, Max: 29999}
 
-// withDefaults fills spec-defined defaults on a freshly parsed Config.
 func withDefaults(c *Config) {
 	if c.Public.Bind == "" {
 		c.Public.Bind = c.Public.IP
@@ -393,7 +381,7 @@ func withDefaults(c *Config) {
 }
 
 // HEPRedact reports whether the hep mirror masks Authorization headers. True
-// when hep is off, so a caller never has to special-case the default.
+// when hep is off.
 func (c *Config) HEPRedact() bool {
 	return c.HEP == nil || c.HEP.RedactAuth == nil || *c.HEP.RedactAuth
 }
@@ -419,8 +407,8 @@ func (c *Config) AdvertisedPort(transport string) int {
 	return listen
 }
 
-// PortTranslated reports whether any listener advertises a port other than
-// the one it binds (edge.advertise).
+// PortTranslated reports whether any listener advertises a port other than the
+// one it binds.
 func (c *Config) PortTranslated() bool {
 	for _, tr := range Transports {
 		if c.AdvertisedPort(tr) != c.Edge.Listen.Port(tr) {
@@ -430,20 +418,18 @@ func (c *Config) PortTranslated() bool {
 	return false
 }
 
-// SharedSocket reports whether private.ip and public.bind are one address,
-// so a single UDP socket, private.ip:<edge.listen.udp> and the public udp listener, serves
-// both sides (the single-IP layout behind 1:1 NAT). On a validated Config it
-// implies every other condition of that layout (validateSharedSocket). It
-// reads the two address strings, so the answer does not depend on the order
-// validation runs in, and it is usable while a Config is still being
-// defaulted.
+// SharedSocket reports whether private.ip and public.bind are one address, so
+// a single UDP socket serves both sides (the single-IP layout behind 1:1 NAT).
+// On a validated Config it implies every other condition of that layout
+// (validateSharedSocket). It reads the two address strings, so it is usable
+// while a Config is still being defaulted or validated.
 func (c *Config) SharedSocket() bool {
 	bind, err1 := netip.ParseAddr(c.Public.Bind)
 	priv, err2 := netip.ParseAddr(c.Private.IP)
 	return err1 == nil && err2 == nil && !bind.IsUnspecified() && bind.Unmap() == priv.Unmap()
 }
 
-// PrivateIP is the private bind and advertised address.
+// PrivateIP is both the bind and the advertised address.
 func (c *Config) PrivateIP() netip.Addr { return mustAddr(c.Private.IP) }
 
 // PrivateAddr is the private SIP socket: private.ip:5060 (PrivateSIPPort),
@@ -471,10 +457,9 @@ func (c *Config) SessionPairs() int {
 	return SessionPairs(c.RTP, c.Edge.Listen.UDP, int(c.PrivateAddr().Port()), c.SharedSocket())
 }
 
-// SessionPairs is Config.SessionPairs for explicit inputs: the range, the
-// public udp port (0 if none), the private SIP socket's port and whether both
-// planes share one address. The edge calls it with its actual private socket
-// so a test seam that moves that socket is honoured.
+// SessionPairs is Config.SessionPairs for explicit inputs (publicUDP is 0 when
+// there is no public udp listener). The edge passes its actual private socket's
+// port, which a test seam can move.
 func SessionPairs(r PortRange, publicUDP, privatePort int, shared bool) int {
 	if shared {
 		return r.PairsExcluding(publicUDP, privatePort) / 2

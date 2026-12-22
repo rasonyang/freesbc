@@ -5,25 +5,20 @@ import (
 	"time"
 )
 
-// cooldownTable tracks per-name cooldowns passively: a target that produced no response at all across a
-// whole attempt (a failDial) is Penalized and then skipped in favour of
-// alternatives until the cooldown window elapses — lazily, with no
-// background sweeper — or a later successful exchange Recovers it. There is
-// deliberately no active probing (no OPTIONS): an upstream
-// switch receives only the traffic it is answering, and a
-// health-check cadence of its own is exactly the sort of unsolicited traffic
-// a carrier's edge will drop or penalize.
+// cooldownTable tracks per-name cooldowns passively: a target that produced
+// no response at all across a whole attempt is Penalized and then
+// skipped in favour of alternatives until the cooldown window elapses or a
+// later successful exchange Recovers it. There is deliberately no active
+// probing (no OPTIONS): the switch receives only the traffic it is answering.
 //
 // Keyed by NAME, never by address (a bounded, operator-chosen name set).
-// Safe for concurrent use.
 type cooldownTable struct {
 	mu    sync.Mutex
 	until map[string]time.Time // name → cooldown-until
 	// lastFail is when each name was last Penalized. Recover clears the
 	// cooldown but keeps this, so an operator still sees the last failure.
 	lastFail map[string]time.Time
-	// reg is the per-node REGISTER circuit breaker (see regBreaker).
-	reg map[string]*regBreaker
+	reg      map[string]*regBreaker
 }
 
 func newCooldownTable() *cooldownTable {
@@ -59,8 +54,7 @@ const (
 	registerWarnWindow = 30 * time.Second
 )
 
-// registerBreakerBackoff is the open window per consecutive opening: 30 s,
-// 1 m, then 5 m.
+// registerBreakerBackoff is the open window per consecutive opening.
 var registerBreakerBackoff = [...]time.Duration{30 * time.Second, time.Minute, 5 * time.Minute}
 
 // RegisterAllow reports whether a REGISTER may be dialed to the node now.
@@ -124,7 +118,6 @@ func (h *cooldownTable) RegisterUnanswered(name string, probe bool) (opened bool
 	now := time.Now()
 	b.fails++
 	if (b.open && probe) || (!b.open && b.fails >= registerBreakerThreshold) {
-		// A failed half-open probe, or the threshold reached.
 		window = registerBreakerBackoff[min(b.level, len(registerBreakerBackoff)-1)]
 		b.level++
 		b.open, opened = true, true
@@ -138,8 +131,6 @@ func (h *cooldownTable) RegisterUnanswered(name string, probe bool) (opened bool
 	return opened, window, warn
 }
 
-// Available reports whether the target may be used now — true unless it is
-// inside an unexpired cooldown window.
 func (h *cooldownTable) Available(name string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -147,7 +138,6 @@ func (h *cooldownTable) Available(name string) bool {
 	return !ok || !time.Now().Before(t) // now >= t ⇒ expired ⇒ available
 }
 
-// Penalize starts (or extends) the target's cooldown window.
 func (h *cooldownTable) Penalize(name string, cooldown time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -156,8 +146,7 @@ func (h *cooldownTable) Penalize(name string, cooldown time.Duration) {
 	h.lastFail[name] = now
 }
 
-// Recover clears any cooldown on the target, making it immediately
-// available — a target that just answered is, by construction, healthy.
+// Recover clears any cooldown on the target.
 func (h *cooldownTable) Recover(name string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -193,8 +182,8 @@ type SwitchNodeInfo struct {
 	Retiring bool
 }
 
-// snapshot reports the state of each of names, in the order given, as of
-// now. A name the table has never seen is healthy.
+// snapshot reports the state of each of names, in the order given. A name the
+// table has never seen is healthy.
 func (h *cooldownTable) snapshot(names []string, now time.Time) []SwitchNodeInfo {
 	h.mu.Lock()
 	defer h.mu.Unlock()

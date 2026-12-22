@@ -186,7 +186,7 @@ func (w *wsClient) send(c config, d *dlg, ch chan *sipMsg, method, ruri string, 
 		}
 		d.authNC++
 		auth := an + ": " + ch2.authorization(d.user, c.password, method, ruri, d.authNC)
-		if method == "INVITE" { // ACK the 401/407 first, same branch-less ACK is enough for a proxy
+		if method == "INVITE" { // ACK the 401/407 first
 			d.cseq-- // the ACK reuses the INVITE's CSeq number
 			ack := w.build(d, "ACK", ruri, nil, "")
 			_ = w.ws.Send(ack)
