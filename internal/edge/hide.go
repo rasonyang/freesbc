@@ -51,16 +51,16 @@ import (
 // inserted right after the public one (addPrivateRecordRoute): the switch,
 // as UAC, reverses the list, so its route set starts at the private socket.
 //
-// Response to a carrier (respToCarrier): any Record-Route naming the private
-// socket is removed, and a Contact, if present, is FreeSBC's public one.
+// Response to a carrier (respToCarrier): Record-Routes naming the private
+// socket or a switch are removed (FreeSBC's public entry and other hops'
+// stay), the identity rule is applied, and a Contact, if present, is
+// FreeSBC's public one. There is no allowlist.
 //
-// Response to a client (respToClient): Record-Routes naming the private
-// socket or the switch are removed, the identity rule and the allowlist are
-// applied, and a Contact is FreeSBC's public one (except in a REGISTER
-// response, whose Contact list is the client's own bindings, restored by
-// register.go). A digest challenge passes verbatim: its realm may name the
-// switch's domain, but the client's digest is computed over it, so rewriting
-// it would break the credential.
+// Response to a client (respToClient): the carrier rules, then the
+// allowlist. A Contact in a REGISTER response is the exception: that list is
+// the client's own bindings, restored by register.go. A digest challenge
+// passes verbatim: its realm may name the switch's domain, but the client's
+// digest is computed over it, so rewriting it would break the credential.
 
 // respHide selects the topology-hiding rewrite a relayed response gets.
 type respHide int
@@ -394,27 +394,19 @@ func (s *Server) hideResponse(res *sip.Response, orig *sip.Request, mode respHid
 			t.Address = *ot.Address.Clone()
 		}
 	case respToCarrier:
-		var keep []*sip.RecordRouteHeader
-		for _, h := range headersNamed(res, "Record-Route") {
-			if rr, ok := h.(*sip.RecordRouteHeader); ok && !s.isPrivateURI(rr.Address) {
-				keep = append(keep, rr)
-			}
-		}
-		fsip.RemoveHeaders(res, "Record-Route")
-		for _, rr := range keep {
-			res.AppendHeader(rr)
-		}
-		if hasHeader(res, "Contact") {
-			if pub, ok := s.publicSideFor(orig); ok {
+		s.hideRecordRoutes(res)
+		if pub, ok := s.publicSideFor(orig); ok {
+			s.maskIdentity(res, pub.advIP)
+			if hasHeader(res, "Contact") {
 				fsip.SetContact(res, pub.uri())
-			} else {
-				fsip.RemoveHeaders(res, "Contact")
 			}
+		} else {
+			fsip.RemoveHeaders(res, "Contact")
 		}
 	case respToClient:
 		// A 3xx Contact is FreeSBC's too, so a switch redirect is not usable as
 		// a redirect target.
-		s.hideRecordRoutesToClient(res)
+		s.hideRecordRoutes(res)
 		if pub, ok := s.publicSideFor(orig); ok {
 			s.maskIdentity(res, pub.advIP)
 			// A REGISTER response lists the client's own bindings, which
@@ -427,10 +419,11 @@ func (s *Server) hideResponse(res *sip.Response, orig *sip.Request, mode respHid
 	}
 }
 
-// hideRecordRoutesToClient removes every Record-Route naming the private
-// socket or a switch from a response going to a public client. Entries of
-// other hops, such as the client's own proxies, stay.
-func (s *Server) hideRecordRoutesToClient(res *sip.Response) {
+// hideRecordRoutes removes every Record-Route naming the private socket or a
+// switch from a response going to a public party, client or carrier.
+// FreeSBC's public entry stays, also where it shares a switch's IP, and so
+// do those of other hops, such as the far end's own proxies.
+func (s *Server) hideRecordRoutes(res *sip.Response) {
 	var keep []*sip.RecordRouteHeader
 	for _, h := range headersNamed(res, "Record-Route") {
 		if rr, ok := h.(*sip.RecordRouteHeader); ok && !s.isPrivateURI(rr.Address) && (s.isPublicURI(rr.Address) || !s.isSwitchHost(rr.Address.Host)) {

@@ -564,9 +564,9 @@ No public party, carrier or client, sees `private.ip`, an `edge.switch` address 
 
 **Response to the switch** (`respToSwitch`, `hideResponse`): FreeSBC's public Via is popped, then the switch's original Vias are restored from the request the relay loop still holds, so its transaction matches; From and To addresses are restored to the originals. For an INVITE's or SUBSCRIBE's response that opens a dialog, FreeSBC's private Record-Route is inserted right after the public one the far end echoed, or at the end if it dropped it (`addPrivateRecordRoute`). The switch, as UAC, reverses the list, so its route set starts at the private socket and its in-dialog requests reach it.
 
-**Response to a client** (`respToClient`, `hideResponse`): every Record-Route that names the private socket, or a switch IP other than a FreeSBC public listener, is removed; the client's own proxies' entries stay. From, To and the identity headers get the host rewrite. A Contact on any response is FreeSBC's public address, except in a REGISTER response, whose Contact list is the client's own bindings (`restoreContact`, `edge/register.go`). The allowlist then applies, which is what drops Path, Service-Route and P-Associated-URI from a REGISTER 200. A digest challenge passes verbatim: the realm may name the switch's domain, but the client's digest covers it, so rewriting it would break the credential.
+**Response to a public party** (`respToCarrier`, `respToClient`; `hideResponse`): every Record-Route that names the private socket, or a switch IP other than a FreeSBC public listener, is removed (`hideRecordRoutes`); the entries of other hops, such as the far end's own proxies, stay. From, To and the identity headers get the host rewrite, on 1xx, 2xx and failure responses, to an INVITE and to in-dialog requests. A Contact is FreeSBC's public address. A carrier gets no allowlist, so `P-Charge-Info`, `X-` and the switch's other headers pass unchanged.
 
-**Response to a carrier** (`respToCarrier`): any Record-Route naming the private socket is removed and the Contact, if present, is the public address.
+**Response to a client** (`respToClient`) differs in two ways. A REGISTER response's Contact list is the client's own bindings (`restoreContact`, `edge/register.go`). And the allowlist applies, which is what drops Path, Service-Route and P-Associated-URI from a REGISTER 200. A digest challenge passes verbatim: the realm may name the switch's domain, but the client's digest covers it, so rewriting it would break the credential.
 
 **Identity restored toward the switch.** A far end echoes the masked From and To in its own in-dialog requests. `restoreIdentity` maps each of the two tags back to the real address the dialog or subscription record kept. `restoreURI` rewrites an address only when the record's host is a switch address, the user is the same and the host is `public.ip`, so a host the far end legitimately chose is never touched. A request with no record is forwarded as received.
 
@@ -2358,7 +2358,7 @@ sequenceDiagram
     Note over H: carrierRURI: fsbc token of a carrier registration -> that node only, R-URI = the switch's original Contact. No token -> hash(lower-cased R-URI user)
     H->>FS: INVITE to node IP:switch_carrier_port (carrier's Vias kept, double Record-Route, Contact = private.ip:5060, SDP at private.ip:privPort, X-FreeSBC-Carrier: carrier-a)
     FS-->>H: 180 / 200 OK (SDP answer)
-    Note over H: respToCarrier: our private Record-Route and any private Contact removed from the response going to the carrier
+    Note over H: respToCarrier: private and switch Record-Routes removed, From, To and identity hosts masked, Contact = public side
     H-->>C: 200 OK (SDP at public.ip:pubPort)
     C->>G: ACK (matched by dialog record, stampCarrier adds the header again, sent to the carrier port)
 ```
