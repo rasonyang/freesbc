@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -341,6 +342,62 @@ func TestProblemsAllFormats(t *testing.T) {
 			t.Fatalf("ps[1] = %#v", ps[1])
 		}
 	})
+}
+
+// TestProblemLines checks that a problem's line is a line of the file or is
+// absent. A wrong-shaped shield.ban or rtp names its key and no line, and
+// repeats none of the value; the top-level decode keeps its line.
+func TestProblemLines(t *testing.T) {
+	lines := strings.Count(minimalYAML, "\n")
+	cases := []struct {
+		tail, key, message string
+		line               int
+	}{
+		{"shield:\n  ban:\n    secret: hunter2\n", "shield.ban", `want one value such as "60s"`, 0},
+		{"shield:\n  ban: [hunter2]\n", "shield.ban", `want one value such as "60s"`, 0},
+		{"rtp: {secret: hunter2}\n", "rtp", `want one value "min-max"`, 0},
+		{"rtp: [hunter2]\n", "rtp", `want one value "min-max"`, 0},
+		{"shield:\n  max_sessions: abc\n", "", "cannot unmarshal string", lines + 2},
+		{"shield:\n  max_sessions: {a: 1}\n", "", "cannot unmarshal map", lines + 2},
+	}
+	for _, c := range cases {
+		_, err := Parse([]byte(minimalYAML + c.tail))
+		text, ps := reloadFailure(err)
+		if len(ps) != 1 {
+			t.Fatalf("%q: got %#v", c.tail, ps)
+		}
+		p := ps[0]
+		if p.Key != c.key || p.Line != c.line || !strings.HasPrefix(p.Message, c.message) {
+			t.Errorf("%q: got %#v, want key %q line %d message %q", c.tail, p, c.key, c.line, c.message)
+		}
+		if strings.Contains(text, "hunter2") || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%q: the value is repeated: %q", c.tail, err)
+		}
+		if c.line == 0 && strings.HasPrefix(text, "line ") {
+			t.Errorf("%q: text claims a line: %q", c.tail, text)
+		}
+	}
+	_, err := Parse([]byte("public: { ip: 203.0.113.7 }\nprivate: { ip: 10.77.0.2 }\nedge:\n  switch: {a: 1}\n"))
+	if ps := Problems(err); len(ps) != 1 || ps[0].Line != 4 {
+		t.Errorf("edge.switch: got %#v, want line 4", ps)
+	}
+	// The two messages name a key, which holds while each type has one.
+	for typ, want := range map[reflect.Type]string{reflect.TypeFor[Duration](): "shield.ban", reflect.TypeFor[PortRange](): "rtp"} {
+		var got []string
+		var walk func([]SchemaKey)
+		walk = func(keys []SchemaKey) {
+			for _, k := range keys {
+				if k.typ == typ {
+					got = append(got, strings.Join(k.Path, "."))
+				}
+				walk(k.Children)
+			}
+		}
+		walk(Schema())
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("keys of type %s: %v, want only %s", typ, got, want)
+		}
+	}
 }
 
 // TestValidationMessagesHaveLabel checks every validation failure path produces

@@ -729,6 +729,14 @@ func TestControlResponseWireShapes(t *testing.T) {
 		return []HealthCondition{{ID: "rtp_ports", Severity: HealthDegraded, Message: "high", Detail: "90%"}}
 	}
 
+	deps.Reload = func() config.ReloadStatus {
+		return config.ReloadStatus{
+			RestartRequired: []string{}, SHA256: "aa", FailedSHA256: "bb", Watching: true,
+			LastError: "line 3: rtp: bad", LastErrorAt: time.Now(),
+			Problems: []config.Problem{{Code: config.CodeInvalidConfig, Key: "rtp", Line: 3, Column: 1, Message: "bad"}},
+		}
+	}
+
 	hash, _ := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
 	cfg := &config.AdminConfig{Listen: "127.0.0.1:0", PasswordHash: string(hash)}
 	s := New(cfg, nil, config.NewStore(mustCfg(t)), deps, nil, cfgPath)
@@ -781,10 +789,12 @@ func TestControlResponseWireShapes(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkKeys(t, r.door+" /api/status", m,
-			"active_calls", "config_path", "listener_info", "listeners", "pid", "ports", "reload", "uptime_seconds", "version")
+			"active_calls", "config_path", "listener_info", "listeners", "pid", "ports", "ready", "reload", "started", "uptime_seconds", "version")
 		checkKeys(t, r.door+" /api/status.ports", m["ports"].(map[string]any), "in_use", "total")
 		checkKeys(t, r.door+" /api/status.reload", m["reload"].(map[string]any),
-			"last_error", "last_error_at", "last_ok", "restart_required")
+			"failed_sha256", "last_error", "last_error_at", "last_ok", "problems", "restart_required", "sha256", "watching")
+		p0 := m["reload"].(map[string]any)["problems"].([]any)[0].(map[string]any)
+		checkKeys(t, r.door+" /api/status.reload.problems[0]", p0, "code", "key", "line", "message")
 		li := m["listener_info"].([]any)[0].(map[string]any)
 		checkKeys(t, r.door+" /api/status.listener_info[0]", li, "advertised", "bind", "private", "shared", "transport")
 	}

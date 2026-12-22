@@ -93,8 +93,12 @@ type Deps struct {
 	// HTTPS listener serves from. Called by Run when allow_remote is set.
 	UseTLS func() (func(*tls.ClientHelloInfo) (*tls.Certificate, error), error)
 	// Reload reports the config watcher's last outcome: the pending
-	// restart-only keys and the last failed reload. Nil reports none.
+	// restart-only keys, the last failed reload and which file is loaded. Nil
+	// reports none.
 	Reload func() config.ReloadStatus
+	// Ready reports whether the edge has bound and is serving every socket.
+	// Nil reports not ready.
+	Ready func() bool
 
 	// Live-state snapshots (state.go). Each returns copies, never internal
 	// tables. A nil closure makes its endpoint answer 404.

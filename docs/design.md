@@ -282,9 +282,10 @@ fsnotify-driven exclusively.
 
 ### 4.2 Startup order (`app.Run`)
 
-1. `config.Load(path)`: read file, `config.Parse`. Failure returns
+1. `config.LoadSnapshot(path)` (`loader.go`): read the file once, take the
+   SHA-256 of those bytes and `config.Parse` the same bytes. Failure returns
    `load config: %w` and the process exits 1. Nothing has bound.
-2. `config.NewStore(cfg)` in `Run` (`app.go`).
+2. `config.NewFileStore(cfg, sum)` (`store.go`) builds the store with both.
    When `public.bind` differs from `public.ip` (`Config.NATMode`), `Run`
    logs one WARN with the advertised address and the forwards the router
    needs (`Config.NATForwards`, `internal/config/nat.go`; the same text
@@ -378,8 +379,9 @@ with "address already in use", a 503 to the first callers after a restart.
 Stream listeners (tcp, tls, ws, wss) need no wait, since nothing is sent pinned to them. A serve
 error or the timeout during that wait makes `Run` return it. Only then does
 the unexported `ready` channel close, in `Server.Run` (`edge.go`), so `ready` means every
-socket can both receive and send. Nothing in production waits on it; it is
-the happens-before edge the test harness uses.
+socket can both receive and send. `Server.Ready` (`edge.go`) reports it as
+`ready` of `/api/status`; `freesbc started` does not wait for it. The channel
+is also the happens-before edge the test harness uses.
 
 The edge installs a transport read filter on the sipgo user agent
 (installed in `Server.Run`, `edge.go`, built by `Server.readFilter`,
@@ -415,10 +417,13 @@ Reload is driven only by `config.Watch` (`internal/config/reload.go`, `Watch` an
   other symlink swap on the way (audit P2-CFG-011). When the path resolves
   into another directory, that directory is watched too, so an in-place edit
   of the target reloads.
+- **The startup gap:** once the watch is in place, `Watch` compares the file's
+  SHA-256 with the store's and schedules a reload when they differ (or the file
+  cannot be read), so a write between startup's load and the watch is loaded.
 - **Debounce: 200 ms** (`reloadDebounce`), implemented as a `time.AfterFunc`
   that does a non-blocking send into a buffer-1 `fire` channel.
-- On fire: `loadNoPanic(abs)`, which is `Load` behind a last-resort
-  `recover()` (`noPanic`), then the pre-publish hook `prepare` that `app.Run`
+- On fire: `LoadSnapshot(abs)` (the same one read, hash and parse as at
+  startup, the parse behind a last-resort `recover()`, `noPanic`), then the pre-publish hook `prepare` that `app.Run`
   passes, the edge's `Server.PrepareReload` (`edge.go`; `config` still
   imports nothing from this module), behind the same `recover()`. On failure
   or panic of either, log `"config reload failed, keeping previous config"`
@@ -431,6 +436,10 @@ Reload is driven only by `config.Watch` (`internal/config/reload.go`, `Watch` an
   `"config reload published but not fully applied; restart to apply it"`
   and recorded as a published reload that then failed (`config_reload_failed`
   is raised), and the watcher goes on.
+- These three log lines carry `sha256`, the hash of the bytes that reload read
+  (left out when the file could not be read), which is the audit trail of an
+  edit. The `err` of the two failure lines is the text the store keeps, below,
+  not the decoder's: it carries no excerpt of the file and no password hash.
 - Event-loop errors are logged, never fatal, and the loop always returns nil.
   `Watch` itself can still fail before the loop starts: `filepath.Abs`,
   `fsnotify.NewWatcher`, `w.Add` of the config's directory. Failing to watch
@@ -484,11 +493,24 @@ from the store; the admin server likewise holds its startup `AdminConfig` and
 
 `Watch` also records its last outcome on the store for the life of the process
 (`config.ReloadStatus`, read through `Store.ReloadStatus()`, which returns a
-copy; only `Watch` writes it): the time of the last published reload, the
-sorted `RestartOnlyChanges` list after it (empty once the file is back to the
-boot values), and the last failed reload's error and time. A failure leaves
-the list as it was, because the snapshot did not change; the next success
-clears the error. Nothing is persisted. `app` hands `Store.ReloadStatus` to
+copy; only `Watch` writes it, one whole outcome per lock, so a reader never
+sees one reload's hash with another's result):
+
+- the time of the last published reload;
+- the sorted `RestartOnlyChanges` list after it (empty once the file is back to
+  the boot values);
+- `SHA256`, the hash of the file behind the current snapshot, set from startup
+  on. A published reload records it after the hook's `apply`, without a second
+  `Replace` at startup;
+- whether the watcher is running (`Watching`);
+- of the last failed reload: its time, `FailedSHA256` (empty when the file
+  could not be read), `Problems` (`config.Problems`, password hashes masked,
+  `config.MaskHashes`, `problems.go`) and `LastError`, a text built from those
+  problems (`reloadFailure`, `problems.go`).
+
+A failure leaves `SHA256` and the list as they were, because the snapshot did
+not change; the next success clears the failure members. A reload published but
+not fully applied has `SHA256` equal to `FailedSHA256`. Nothing is persisted. `app` hands `Store.ReloadStatus` to
 the admin server as `Deps.Reload`; it surfaces as the `reload` object of
 `GET /api/status`, two web UI banners and the gauges
 `freesbc_config_restart_required` and `freesbc_config_reload_failed`.
@@ -4030,7 +4052,7 @@ If the forward fails, FreeSBC makes one stateless re-send attempt and answers
 | **WebRTC leg** | `WebRTCSession` (which closes it) | `NewWebRTCLeg` in `allocateWebRTC` (`edge/media.go`) or (offerer leg) `allocateOfferedWebRTC` (`edge/media.go`) | `legAllocated → legEstablishing → legEstablished \| legFailed → legClosed` | forward-only, `legClosed` terminal; first error wins; keys set exactly once — no re-keying, no ICE restart; the Failed handler fires once, and only on an established leg | `setState`/`set` and the ICE-failure fields under `mu` (`onICEStateChange`, `setICEFailedHandler`, `reportICEFailed`) | `Close` from `WebRTCSession.Close`, the failure path in `Start`, a fingerprint mismatch, or an established leg's ICE Failed (`CloseICEFailed` through `WebRTCSession.closeWith`) | `WebRTCLeg.mu` for agent/mux/demux/contexts/state/ICE-failure callback; `readyOnce`; handles snapshotted under the lock and closed outside it; the ICE callback closes with `agent.Close`, never `GracefulClose` |
 | **shield ban entry** | `banList` (`shield/banlist.go`), three per `Shield`: `Shield.bans` (`shield/shield.go`) (bucketKey: IPv4 address or IPv6 /64, every transport), `Shield.socketBans` (`shield/shield.go`) (UDP IP:port) and `Shield.udpBans` (`shield/shield.go`) (bucketKey, UDP only) | `ban(key, dur, reason)` from `CheckScanner`'s scanner branch (`bans`, or `socketBans` for a UDP verdict), and from `Shield.Strike` and `Shield.StrikeOn` (`shield/offenders.go`), which ban into `bans` or, for a UDP strike, `udpBans` with reason `register`, `admission` or `malformed` | absent → banned (extendable) → expired (lazy) → removed | hard cap **65536** per table (`banCap`) with an overflow counter; a socket ban lasts at most 1 min (`socketBanMax`); carrier sources are never scanner-banned or struck | `ban`, `banned` (lazy delete), `prune` | lazy expiry on lookup, the 1-minute prune tick, or process exit | `banList.mu` |
 | **rate-limit bucket** | the one `rateLimiter` per `Shield` | first `allow` or `take` for that key (source IP and class, or a vouched socket's floor) | fresh (full) → drained → refilled | capacity equals rate; a fresh bucket starts full; parameters (`rate_limit` for ordinary sources, `carrier_rate_limit` for carrier sources) are passed per call so a reload applies immediately; a datagram flood cannot drain the stream-class bucket, and a vouched socket has its own floor bucket (§14.1) | `allow`, `take`, `prune` | `prune` drops a bucket once it has been idle for its own refill interval (so it is full); at **65536** buckets (`bucketCap`) the least recently used is evicted; the global bucket is never pruned | `rateLimiter.mu` |
-| **config snapshot** | `config.Store` (`config/store.go`) | `config.Load` → `NewStore` / `Replace` | published → superseded | a published `*Config` is **never mutated**; the compiled switch list, carrier list and source prefixes are populated by `validate` before publication | only `Replace` | garbage collection once no goroutine holds a reference | `atomic.Pointer[Config]` for the snapshot |
+| **config snapshot** | `config.Store` (`config/store.go`) | `config.LoadSnapshot` → `NewFileStore` / `Replace` | published → superseded | a published `*Config` is **never mutated**; the compiled switch list, carrier list and source prefixes are populated by `validate` before publication | only `Replace` | garbage collection once no goroutine holds a reference | `atomic.Pointer[Config]` for the snapshot |
 
 ---
 
@@ -4161,7 +4183,7 @@ spin.
 | `media.recoverRelayPanic` (`media/relay.go`) | every relay goroutine; closes **that session only** |
 | `Server.recoverMW` (`admin/server.go`) | every HTTP handler; logs the panic with its stack, answers 500 with no stack in the body, and re-panics `http.ErrAbortHandler` per the stdlib convention |
 | `config.unmarshalStrict` (`config/loader.go`) | the go-yaml decoder inside `Parse`; a decoder panic becomes a parse error |
-| `config.noPanic` (`config/reload.go`) | each hot reload in `Watch`: a panic in the parser (`loadNoPanic`) or the pre-publish hook is a failed reload and the previous snapshot stays; one in the hook's `apply`, after publishing, is recorded as a failed reload and the watcher goes on |
+| `config.noPanic` (`config/reload.go`) | each hot reload in `Watch`: a panic in the parser (`LoadSnapshot`, `config/loader.go`) or the pre-publish hook is a failed reload and the previous snapshot stays; one in the hook's `apply`, after publishing, is recorded as a failed reload and the watcher goes on |
 
 ---
 
@@ -4459,7 +4481,7 @@ Host and Origin checks (§14, Admin) before any auth work, on every route but
 | `/api/login` | POST (else 405 + `Allow: POST`) | **none** (it is the sign-in) | JSON `{"password"}`, at most 4 KiB; the user is always `admin`. Behind `guardMW` (Host and Origin), not `requireAuth` (`Server.handleLogin`, `admin/session.go`). Success is **204** with `Set-Cookie: freesbc_session` (§13.4); a wrong password is a generic 401 with no `WWW-Authenticate`; over the limiter's budget is 429; a malformed or oversized body is 400 and is not counted as a failure |
 | `/api/logout` | POST (else 405 + `Allow: POST`) | **none** (idempotent) | behind `guardMW`; deletes the session the cookie names, if any, and always clears the cookie (`Max-Age=0`); always **204** (`Server.handleLogout`, `admin/session.go`). A live session dropped is a `logout` event (§13.5) |
 | `/metrics` | any | Basic | Prometheus text |
-| `/api/status` | any | Basic | `{"pid","config_path","version","uptime_seconds","active_calls","ports":{"in_use","total"},"listeners":[…],"listener_info":[{"transport","bind","advertised","private","shared"}]}` (`StatusResponse`, `api.go`); `pid` is the process ID and `config_path` is the absolute config path (symlinks not resolved); `listener_info` pairs each bound socket with the address FreeSBC advertises for it (`public.ip` and the `edge.advertise` port, else the bound port, on a public listener, equal to `bind` outside NAT; `Deps.ListenerInfos`); `listeners` are the sockets the edge bound, from its startup snapshot (`Deps.Listeners`): `udp://`, `tcp://`, `tls://`, `ws://`, `wss://` on `public.bind`, then `udp://<private.ip>:5060 (private)`. In the single-IP layout there is no separate private entry: the udp listener reads `(public and private)` and its `listener_info` row has `shared: true`, `private: false`. It also carries `"reload":{"last_ok","restart_required","last_error","last_error_at"}` (`Deps.Reload`, §4.4): the times are RFC 3339 UTC and null until they apply (`last_ok` before the first reload; `last_error` and `last_error_at` while the last reload has not failed), `restart_required` is always an array |
+| `/api/status` | any | Basic | `{"pid","config_path","version","started","ready","uptime_seconds","active_calls","ports":{"in_use","total"},"listeners":[…],"listener_info":[{"transport","bind","advertised","private","shared"}]}` (`StatusResponse`, `api.go`); `pid` is the process ID and `config_path` is the absolute config path (symlinks not resolved); `started` is the instant `uptime_seconds` counts from (RFC 3339 UTC, when the admin server was built) and `ready` is true once the edge serves every socket (`Deps.Ready`, §4.3); `listener_info` pairs each bound socket with the address FreeSBC advertises for it (`public.ip` and the `edge.advertise` port, else the bound port, on a public listener, equal to `bind` outside NAT; `Deps.ListenerInfos`); `listeners` are the sockets the edge bound, from its startup snapshot (`Deps.Listeners`): `udp://`, `tcp://`, `tls://`, `ws://`, `wss://` on `public.bind`, then `udp://<private.ip>:5060 (private)`. In the single-IP layout there is no separate private entry: the udp listener reads `(public and private)` and its `listener_info` row has `shared: true`, `private: false`. It also carries `"reload":{"last_ok","restart_required","last_error","last_error_at","sha256","failed_sha256","problems":[{"code","key","message","line"}],"watching"}` (`Deps.Reload`, §4.4): the times are RFC 3339 UTC and null until they apply (`last_ok` before the first reload; `last_error` and `last_error_at` while the last reload has not failed), `restart_required` and `problems` are always arrays, and `sha256`, `failed_sha256` and a problem's `key` and `line` are left out without a value |
 | `/api/calls` | any | Basic | array of `{"id","call_id","from","to","started" (RFC 3339),"duration_seconds"}`; always an array. Confirmed edge dialogs only, the set `active_calls` counts: `id` is `edge:<Call-ID>;<caller tag>`; `from`/`to` are `edge:public` / `edge:private` for a client call, and `carrier:<name>` / `switch:<ip:port>` for a carrier call, caller first (`dialogTable.calls`, `dialog.go`) |
 | `/api/tls` | GET (else 405 + `Allow: GET`) | Basic | `{"loaded": false}` when no listener loaded the top-level `tls` pair; else `{"loaded": true, "subject" (CN), "sans", "issuer", "not_before", "not_after" (RFC 3339 UTC), "key_type", "key_size", "key_curve", "fingerprint_sha256", "cert_file", "key_file", "loaded_at", "listeners" (`tls`, `wss`, `admin`), "days_to_expiry" (whole days, truncated toward zero, negative once expired, 0 within a day), "expired", "expiring_soon" (under 30 days, not expired), "disk_differs", "disk_error"}` (`handleTLS`, `tlscert.go`). All fields come from the shared `tlsHolder` (`edge.Server.TLSCert`, wired as `Deps.TLSCert`): the served leaf (`Certificate[0]`) and its load time update on reload, and `disk_differs` / `disk_error` carry the cached outcome of the edge's 10-minute disk check (`tlsHolder.check`, `tlsholder.go`), so `/api/tls`, `/api/health` and `/metrics` never read files. Never the key or PEM |
 | `/api/registrations` | GET (else 405 + `Allow: GET`) | Basic | `?user=&limit=&offset=` (`Server.handleRegistrations`, `state.go`): `{"items":[{"aor","user","transport","source" (IP:port),"expires_in" (seconds)}],"total","limit","offset"}`. `user` is a case-insensitive substring of the user part (at most 256 bytes); `limit` defaults to 100 and is clamped to 1000; a `limit` below 1 or non-numeric, a negative or non-numeric `offset` or an over-long `user` is 400. `total` counts the matches. Sorted by AoR, source, transport. Read from `Location.Registrations` (`location.go`) under its read lock. No Contact, token or Call-ID |

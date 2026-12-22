@@ -166,8 +166,10 @@ func (res *EditResult) maskHashes() {
 		res.Warnings[i].Message = maskHashes(res.Warnings[i].Message)
 	}
 	// The entry can be of any type, so its JSON is masked.
-	if b, err := json.Marshal(res.Entry); err == nil && bcryptText.Match(b) {
-		res.Entry = json.RawMessage(maskHashes(string(b)))
+	if b, err := json.Marshal(res.Entry); err == nil {
+		if masked := maskHashes(string(b)); masked != string(b) {
+			res.Entry = json.RawMessage(masked)
+		}
 	}
 }
 

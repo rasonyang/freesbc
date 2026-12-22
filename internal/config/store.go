@@ -17,7 +17,8 @@ type Store struct {
 	reload ReloadStatus
 }
 
-// ReloadStatus is what the file watcher last did, kept for the life of the
+// ReloadStatus is what the file watcher last did and which file the current
+// snapshot came from, kept for the life of the
 // process (no persistence) so the admin surface can tell an operator whether
 // the running process and the file on disk still agree.
 type ReloadStatus struct {
@@ -27,6 +28,11 @@ type ReloadStatus struct {
 	// the last successful reload: restart-only keys whose file value the
 	// running process does not use yet. Never nil.
 	RestartRequired []string
+	// SHA256 is the Sum of the file bytes behind the current snapshot, set at
+	// startup too; empty for a store built without one (NewStore).
+	SHA256 string
+	// Watching is true while Watch is running with its watch in place.
+	Watching bool
 	// LastError and LastErrorAt describe the last reload that failed to load
 	// or validate, or that a pre-publish hook refused; both are zero after the
 	// next successful reload. A failure leaves RestartRequired as it was,
@@ -34,6 +40,12 @@ type ReloadStatus struct {
 	// apply then panicked sets LastOK and RestartRequired, then these.
 	LastError   string
 	LastErrorAt time.Time
+	// FailedSHA256 is the Sum of the bytes that failed reload read, empty
+	// when it could not read the file. Problems is what it found, password
+	// hashes masked; LastError is built from them and carries no file
+	// excerpt. Both are zero whenever LastError is.
+	FailedSHA256 string
+	Problems     []Problem
 }
 
 // ReloadStatus returns a copy of the watcher's last outcome. Safe for
@@ -46,28 +58,68 @@ func (s *Store) ReloadStatus() ReloadStatus {
 	if st.RestartRequired == nil {
 		st.RestartRequired = []string{}
 	}
+	st.Problems = slices.Clone(st.Problems)
 	return st
 }
 
-// reloadOK records a published reload. Called only by Watch.
-func (s *Store) reloadOK(at time.Time, restartRequired []string) {
+// The three recorders below are called only by Watch. Each writes a whole
+// outcome under one lock, so a reader never sees one reload's hash with
+// another's result.
+
+// reloadOK records a published reload of the bytes hashing to sum.
+func (s *Store) reloadOK(at time.Time, sum string, restartRequired []string) {
 	s.rmu.Lock()
-	s.reload = ReloadStatus{LastOK: at, RestartRequired: slices.Clone(restartRequired)}
-	s.rmu.Unlock()
+	defer s.rmu.Unlock()
+	s.reload = ReloadStatus{
+		LastOK: at, RestartRequired: slices.Clone(restartRequired),
+		SHA256: sum, Watching: s.reload.Watching,
+	}
 }
 
-// reloadFailed records a rejected reload, keeping the rest. Called only by
-// Watch.
-func (s *Store) reloadFailed(at time.Time, err error) {
+// reloadFailed records a rejected reload, keeping the rest.
+func (s *Store) reloadFailed(at time.Time, sum, text string, problems []Problem) {
 	s.rmu.Lock()
-	s.reload.LastError = err.Error()
+	defer s.rmu.Unlock()
+	s.setFailure(at, sum, text, problems)
+}
+
+// reloadPartial records a reload that was published and then failed, so sum
+// is both the current file and the failed one.
+func (s *Store) reloadPartial(at time.Time, sum string, restartRequired []string, text string, problems []Problem) {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	s.reload = ReloadStatus{
+		LastOK: at, RestartRequired: slices.Clone(restartRequired),
+		SHA256: sum, Watching: s.reload.Watching,
+	}
+	s.setFailure(at, sum, text, problems)
+}
+
+// setFailure writes the failure members; the caller holds rmu.
+func (s *Store) setFailure(at time.Time, sum, text string, problems []Problem) {
+	s.reload.LastError = text
 	s.reload.LastErrorAt = at
-	s.rmu.Unlock()
+	s.reload.FailedSHA256 = sum
+	s.reload.Problems = slices.Clone(problems)
+}
+
+func (s *Store) setWatching(on bool) {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	s.reload.Watching = on
 }
 
 func NewStore(c *Config) *Store {
 	s := &Store{}
 	s.p.Store(c)
+	return s
+}
+
+// NewFileStore is NewStore for a snapshot loaded from a file whose bytes
+// hash to sum (LoadSnapshot).
+func NewFileStore(c *Config, sum string) *Store {
+	s := NewStore(c)
+	s.reload.SHA256 = sum
 	return s
 }
 

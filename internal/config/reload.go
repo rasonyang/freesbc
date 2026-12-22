@@ -30,6 +30,11 @@ const reloadDebounce = 200 * time.Millisecond
 // settings that will only take effect on restart. The outcome of the last
 // reload is kept on the store (Store.ReloadStatus).
 //
+// When the store knows which bytes its snapshot came from (NewFileStore),
+// Watch compares them with the file once the watch is in place and schedules
+// a reload when they differ, so a write between the load and the watch is not
+// lost.
+//
 // prepare, when not nil, is the pre-publish hook of the planes that apply a
 // reload themselves rather than reading the store (app passes the edge's,
 // for edge.switch, edge.switch_carrier_port, edge.carriers and
@@ -58,6 +63,8 @@ func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, pre
 		return err
 	}
 	links := newLinkTracker(abs, w, log)
+	store.setWatching(true)
+	defer store.setWatching(false)
 
 	fire := make(chan struct{}, 1)
 	var timer *time.Timer
@@ -78,6 +85,14 @@ func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, pre
 		}
 	}()
 
+	// The watch is in place: any later write raises an event, so this covers
+	// only the ones before it.
+	if have := store.ReloadStatus().SHA256; have != "" {
+		if data, err := ReadFile(abs); err != nil || Sum(data) != have {
+			schedule()
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -95,7 +110,7 @@ func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, pre
 			}
 			log.Error("config watcher error", "err", err)
 		case <-fire:
-			cfg, err := loadNoPanic(abs)
+			cfg, sum, err := LoadSnapshot(abs)
 			var apply func()
 			if err == nil && prepare != nil {
 				err = noPanic("the config reload hook", func() (err error) {
@@ -104,8 +119,9 @@ func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, pre
 				})
 			}
 			if err != nil {
-				log.Error("config reload failed, keeping previous config", "err", err)
-				store.reloadFailed(time.Now(), err)
+				text, problems := reloadFailure(err)
+				log.Error("config reload failed, keeping previous config", sumAttr(sum, "err", text)...)
+				store.reloadFailed(time.Now(), sum, text, problems)
 				continue
 			}
 			changed := RestartOnlyChanges(boot, cfg)
@@ -117,14 +133,15 @@ func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, pre
 			if apply != nil {
 				err = noPanic("applying the reload", func() error { apply(); return nil })
 			}
-			store.reloadOK(time.Now(), changed)
 			if err != nil {
 				// Published, so recorded as such, and failed on top.
-				log.Error("config reload published but not fully applied; restart to apply it", "err", err)
-				store.reloadFailed(time.Now(), err)
+				text, problems := reloadFailure(err)
+				log.Error("config reload published but not fully applied; restart to apply it", sumAttr(sum, "err", text)...)
+				store.reloadPartial(time.Now(), sum, changed, text, problems)
 				continue
 			}
-			log.Info("config reloaded", "path", abs)
+			store.reloadOK(time.Now(), sum, changed)
+			log.Info("config reloaded", "path", abs, "sha256", sum)
 		}
 	}
 }
@@ -185,21 +202,19 @@ func (t *linkTracker) affects(name string) bool {
 	return t.follow()
 }
 
-// loadNoPanic is Load with a last-resort recover. Parse is written never to
-// panic, but the reload goroutine is the one place where a panic would kill
-// the whole process on an operator's save, so a missed case still leaves the
-// previous snapshot in place and is logged as a failed reload.
-func loadNoPanic(path string) (cfg *Config, err error) {
-	err = noPanic("config parser", func() (err error) {
-		cfg, err = Load(path)
-		return err
-	})
-	return cfg, err
+// sumAttr prefixes args with the sha256 attribute, left out for a file that
+// could not be read.
+func sumAttr(sum string, args ...any) []any {
+	if sum == "" {
+		return args
+	}
+	return append([]any{"sha256", sum}, args...)
 }
 
-// noPanic runs f behind the same last-resort recover, so a panic in the
-// parser or a reload hook costs one reload, never the watcher or the
-// process.
+// noPanic runs f behind a last-resort recover. Parse is written never to
+// panic, but the reload goroutine is the one place where a panic would kill
+// the whole process on an operator's save, so a missed case, in the parser or
+// a reload hook, costs one reload and never the watcher or the process.
 func noPanic(what string, f func() error) (err error) {
 	defer func() {
 		if r := recover(); r != nil {

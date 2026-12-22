@@ -49,7 +49,7 @@ func Run(ctx context.Context, opts Options) error {
 	// never store.Current(): the watcher starts part-way through, and a
 	// reload landing then must not give one startup two configurations
 	// (audit P2-APP-004).
-	cfg, err := config.Load(opts.ConfigPath)
+	cfg, sum, err := config.LoadSnapshot(opts.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -57,7 +57,10 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return fmt.Errorf("config path: %w", err)
 	}
-	store := config.NewStore(cfg)
+	store := config.NewFileStore(cfg, sum)
+	if testHookConfigLoaded != nil {
+		testHookConfigLoaded()
+	}
 
 	if cfg.NATMode() {
 		// Whether the router forwards these ports cannot be probed from
@@ -216,6 +219,7 @@ func adminDeps(edgeSrv *edge.Server, version string, running *config.Config, sto
 		// The startup snapshot: the baseline for restart-only comparison.
 		Running: func() *config.Config { return running },
 		Reload:  store.ReloadStatus,
+		Ready:   edgeSrv.Ready,
 		Ports:   edgeSrv.PortStats,
 		Calls: func() []admin.Call {
 			out := []admin.Call{}
@@ -368,6 +372,10 @@ func adminDeps(edgeSrv *edge.Server, version string, running *config.Config, sto
 // it, to override the fixed private socket (edge.WithPrivateAddr) with a
 // loopback port.
 var testHookEdgeOptions []edge.Option
+
+// testHookConfigLoaded, when non-nil, runs right after Run loads the config,
+// before the watcher exists. Only tests set it, to write the file in the gap.
+var testHookConfigLoaded func()
 
 // testHookWatchStarted, when non-nil, runs right after Run starts the
 // config watcher, with the store the watcher replaces snapshots in. Only
