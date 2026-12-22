@@ -78,6 +78,16 @@ func TestSwitchPublicAddressRisk(t *testing.T) {
 	if len(raised) != 2 || raised[0].Code != "switch_public_address" || raised[0].Key != "edge.switch[1]" || raised[1].Subject != "[2001:db8::1]:5060" {
 		t.Errorf("raised %+v", raised)
 	}
+
+	t.Setenv("SW", "[::ffff:198.51.100.1]:5060")
+	next := poolConfig(t, `["${SW}"]`)
+	raised, _ = EditRisks(private, next)
+	if len(raised) != 1 {
+		t.Fatalf("raised %+v", raised)
+	}
+	if msg := next.RedactEnv(raised[0].Message); !strings.HasPrefix(msg, "${SW} is not") || strings.Contains(msg, "198.51.100.1") {
+		t.Errorf("the message shows the value of ${SW}: %s", msg)
+	}
 }
 
 func TestSwitchPoolRehashWarning(t *testing.T) {

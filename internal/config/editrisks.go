@@ -36,7 +36,9 @@ func switchPublicAddress(c *Config) []Risk {
 		out = append(out, Risk{
 			Subject: node.String(),
 			Key:     fmt.Sprintf("edge.switch[%d]", i),
-			Message: fmt.Sprintf("%s is not a private, CGNAT or loopback address. edge.switch lists the switches behind FreeSBC, which are trusted and receive every registration and call; a carrier belongs in edge.carriers", node),
+			// As configured, not node: RedactEnv does not recognise another
+			// spelling of a ${VAR} value.
+			Message: fmt.Sprintf("%s is not a private, CGNAT or loopback address. edge.switch lists the switches behind FreeSBC, which are trusted and receive every registration and call; a carrier belongs in edge.carriers", c.Edge.Switch[i]),
 		})
 	}
 	return out
