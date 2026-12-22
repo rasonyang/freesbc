@@ -178,11 +178,6 @@ func (p *PlanePool) ExcludedPairs(lo, hi int) []int {
 	return out
 }
 
-func (p *PlanePool) isExcluded(port int) bool {
-	_, ok := p.excluded[port]
-	return ok
-}
-
 // allocatePairWith binds a free RTP/RTCP pair (see sweep) from params the
 // caller already read, so one allocation acts on one snapshot of the pool's
 // configuration. A pair (port, port+1) is never bound outside the configured
@@ -284,7 +279,7 @@ const (
 func (p *PlanePool) reserve(port int, now time.Time, takeQuarantined bool) reserveResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.isExcluded(port) {
+	if _, ok := p.excluded[port]; ok {
 		return reserveTaken
 	}
 	if _, used := p.inUse[port]; used {

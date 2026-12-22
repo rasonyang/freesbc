@@ -245,29 +245,39 @@ func (h *sipgoHandler) Handle(ctx context.Context, r slog.Record) error {
 		}
 		return true
 	})
-	transport := h.transport
-	if transport == "" {
-		transport = metricOther
-	}
+	transport := h.transportLabel()
 	h.st.count(transport)
 	reason := parseFailReason(cause)
 
 	// The parser's error text is not logged either: sipgo builds it from the
 	// message it rejected (the start line, a header value), so it can carry
 	// the same secrets. Only the reason class and the length are.
-	rec := slog.NewRecord(r.Time, slog.LevelDebug, "sip parse failed; message dropped", r.PC)
-	rec.AddAttrs(slog.String("transport", transport), slog.Int("len", size), slog.String("reason", reason))
+	return h.report(ctx, r, h.st, "sip parse failed; message dropped",
+		"sip parse failures: unparsable messages dropped on a public listener; payloads are never logged",
+		slog.String("transport", transport), slog.Int("len", size), slog.String("reason", reason))
+}
+
+func (h *sipgoHandler) transportLabel() string {
+	if h.transport == "" {
+		return metricOther
+	}
+	return h.transport
+}
+
+// report replaces record r: debugMsg with attrs at Debug, and at most one
+// warnMsg per parseFailWarnEvery from st's budget, with the number it
+// suppressed.
+func (h *sipgoHandler) report(ctx context.Context, r slog.Record, st *parseFailState, debugMsg, warnMsg string, attrs ...slog.Attr) error {
 	var err error
 	if h.inner.Enabled(ctx, slog.LevelDebug) {
+		rec := slog.NewRecord(r.Time, slog.LevelDebug, debugMsg, r.PC)
+		rec.AddAttrs(attrs...)
 		err = h.inner.Handle(ctx, rec)
 	}
-
-	if n, ok := h.st.takeWarn(); ok && h.inner.Enabled(ctx, slog.LevelWarn) {
-		w := slog.NewRecord(r.Time, slog.LevelWarn,
-			"sip parse failures: unparsable messages dropped on a public listener; payloads are never logged", r.PC)
-		w.AddAttrs(slog.String("transport", transport), slog.Int("len", size),
-			slog.String("reason", reason), slog.Int("suppressed", n),
-			slog.Duration("interval", parseFailWarnEvery))
+	if n, ok := st.takeWarn(); ok && h.inner.Enabled(ctx, slog.LevelWarn) {
+		w := slog.NewRecord(r.Time, slog.LevelWarn, warnMsg, r.PC)
+		w.AddAttrs(attrs...)
+		w.AddAttrs(slog.Int("suppressed", n), slog.Duration("interval", parseFailWarnEvery))
 		if werr := h.inner.Handle(ctx, w); err == nil {
 			err = werr
 		}
@@ -287,28 +297,12 @@ func (h *sipgoHandler) handleUpgradeFail(ctx context.Context, r slog.Record) err
 		}
 		return true
 	})
-	transport := h.transport
-	if transport == "" {
-		transport = metricOther
-	}
+	transport := h.transportLabel()
 	h.upgrade.count(transport)
 
-	rec := slog.NewRecord(r.Time, slog.LevelDebug, "websocket upgrade failed; connection closed", r.PC)
-	rec.AddAttrs(slog.String("transport", transport), slog.Any("error", cause))
-	var err error
-	if h.inner.Enabled(ctx, slog.LevelDebug) {
-		err = h.inner.Handle(ctx, rec)
-	}
-	if n, ok := h.upgrade.takeWarn(); ok && h.inner.Enabled(ctx, slog.LevelWarn) {
-		w := slog.NewRecord(r.Time, slog.LevelWarn,
-			"websocket upgrade failures: non-upgrade requests closed on a public listener; requests are never logged", r.PC)
-		w.AddAttrs(slog.String("transport", transport), slog.Any("error", cause),
-			slog.Int("suppressed", n), slog.Duration("interval", parseFailWarnEvery))
-		if werr := h.inner.Handle(ctx, w); err == nil {
-			err = werr
-		}
-	}
-	return err
+	return h.report(ctx, r, h.upgrade, "websocket upgrade failed; connection closed",
+		"websocket upgrade failures: non-upgrade requests closed on a public listener; requests are never logged",
+		slog.String("transport", transport), slog.Any("error", cause))
 }
 
 // handleUpgradeCloseFail rewrites the close failure that follows a failed
@@ -325,10 +319,7 @@ func (h *sipgoHandler) handleUpgradeCloseFail(ctx context.Context, r slog.Record
 		}
 		return true
 	})
-	transport := h.transport
-	if transport == "" {
-		transport = metricOther
-	}
+	transport := h.transportLabel()
 	rec := slog.NewRecord(r.Time, slog.LevelDebug, "websocket upgrade failed; closing the connection also failed", r.PC)
 	rec.AddAttrs(slog.String("transport", transport), slog.Any("error", cause))
 	return h.inner.Handle(ctx, rec)
@@ -374,46 +365,13 @@ func (h *sipgoHandler) handlePeerError(ctx context.Context, r slog.Record) error
 	})
 
 	h.peerErr.count(kind)
-
-	var err error
+	const warnMsg = "sip peer errors: transport or transaction errors from a remote peer; request text is never logged"
 	if txKind {
-		cause := peerErrorCause(kind, errText)
-		if h.inner.Enabled(ctx, slog.LevelDebug) {
-			rec := slog.NewRecord(r.Time, slog.LevelDebug, sipgoTxPeerErrMsg, r.PC)
-			rec.AddAttrs(slog.String("kind", kind), slog.String("cause", cause))
-			err = h.inner.Handle(ctx, rec)
-		}
-		if n, ok := h.peerErr.takeWarn(); ok && h.inner.Enabled(ctx, slog.LevelWarn) {
-			w := slog.NewRecord(r.Time, slog.LevelWarn,
-				"sip peer errors: transport or transaction errors from a remote peer; request text is never logged", r.PC)
-			w.AddAttrs(slog.String("kind", kind), slog.String("cause", cause),
-				slog.Int("suppressed", n), slog.Duration("interval", parseFailWarnEvery))
-			if werr := h.inner.Handle(ctx, w); err == nil {
-				err = werr
-			}
-		}
-		return err
+		return h.report(ctx, r, h.peerErr, sipgoTxPeerErrMsg, warnMsg,
+			slog.String("kind", kind), slog.String("cause", peerErrorCause(kind, errText)))
 	}
-
-	transport := h.transport
-	if transport == "" {
-		transport = metricOther
-	}
-	if h.inner.Enabled(ctx, slog.LevelDebug) {
-		rec := slog.NewRecord(r.Time, slog.LevelDebug, sipgoTransportPeerErrMsg, r.PC)
-		rec.AddAttrs(slog.String("kind", kind), slog.String("transport", transport), slog.Any("error", errVal))
-		err = h.inner.Handle(ctx, rec)
-	}
-	if n, ok := h.peerErr.takeWarn(); ok && h.inner.Enabled(ctx, slog.LevelWarn) {
-		w := slog.NewRecord(r.Time, slog.LevelWarn,
-			"sip peer errors: transport or transaction errors from a remote peer; request text is never logged", r.PC)
-		w.AddAttrs(slog.String("kind", kind), slog.String("transport", transport), slog.Any("error", errVal),
-			slog.Int("suppressed", n), slog.Duration("interval", parseFailWarnEvery))
-		if werr := h.inner.Handle(ctx, w); err == nil {
-			err = werr
-		}
-	}
-	return err
+	return h.report(ctx, r, h.peerErr, sipgoTransportPeerErrMsg, warnMsg,
+		slog.String("kind", kind), slog.String("transport", h.transportLabel()), slog.Any("error", errVal))
 }
 
 // peerErrorCause classifies a transaction-layer error into a fixed enum without

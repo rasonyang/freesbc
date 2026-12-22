@@ -97,9 +97,7 @@ type healthTracker struct {
 
 	mu     sync.Mutex
 	active map[string]ActiveCondition
-	buf    [healthRingSize]HealthEvent
-	start  int // index of the oldest event
-	n      int // number of events held
+	ring   ring[HealthEvent]
 }
 
 func (t *healthTracker) clock() time.Time {
@@ -107,17 +105,6 @@ func (t *healthTracker) clock() time.Time {
 		return t.now()
 	}
 	return time.Now()
-}
-
-// push appends an event to the ring. The caller holds mu.
-func (t *healthTracker) push(ev HealthEvent) {
-	if t.n < healthRingSize {
-		t.buf[(t.start+t.n)%healthRingSize] = ev
-		t.n++
-		return
-	}
-	t.buf[t.start] = ev
-	t.start = (t.start + 1) % healthRingSize
 }
 
 // evaluate reads the live conditions, records the transitions since the
@@ -150,10 +137,10 @@ func (t *healthTracker) evaluate() []ActiveCondition {
 		switch {
 		case !was:
 			t.active[id] = ActiveCondition{ID: id, Severity: c.Severity, Message: c.Message, Since: now, Detail: c.Detail}
-			t.push(HealthEvent{Time: now, ID: id, Event: HealthRaised, Severity: c.Severity, Message: c.Message})
+			t.ring.push(HealthEvent{Time: now, ID: id, Event: HealthRaised, Severity: c.Severity, Message: c.Message}, healthRingSize)
 		case prev.Severity != c.Severity:
 			t.active[id] = ActiveCondition{ID: id, Severity: c.Severity, Message: c.Message, Since: prev.Since, Detail: c.Detail}
-			t.push(HealthEvent{Time: now, ID: id, Event: HealthChanged, Severity: c.Severity, Message: c.Message})
+			t.ring.push(HealthEvent{Time: now, ID: id, Event: HealthChanged, Severity: c.Severity, Message: c.Message}, healthRingSize)
 		default:
 			// Same condition: the text may move (a count, an age) without
 			// being a transition.
@@ -172,7 +159,7 @@ func (t *healthTracker) evaluate() []ActiveCondition {
 	for _, id := range gone {
 		prev := t.active[id]
 		delete(t.active, id)
-		t.push(HealthEvent{Time: now, ID: id, Event: HealthCleared, Severity: prev.Severity, Message: prev.Message})
+		t.ring.push(HealthEvent{Time: now, ID: id, Event: HealthCleared, Severity: prev.Severity, Message: prev.Message}, healthRingSize)
 	}
 
 	out := make([]ActiveCondition, 0, len(t.active))
@@ -192,11 +179,7 @@ func (t *healthTracker) evaluate() []ActiveCondition {
 func (t *healthTracker) history() []HealthEvent {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	out := make([]HealthEvent, 0, t.n)
-	for i := t.n - 1; i >= 0; i-- {
-		out = append(out, t.buf[(t.start+i)%healthRingSize])
-	}
-	return out
+	return t.ring.newestFirst()
 }
 
 func healthStatus(conds []ActiveCondition) string {

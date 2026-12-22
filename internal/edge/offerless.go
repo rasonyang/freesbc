@@ -225,13 +225,7 @@ func (s *Server) applyOwed(d *dialog, o *owedAnswer, answer *sdp.Session) error 
 // said, and the media follows this fork from here on, so a retransmitted
 // 18x or the 2xx restates the offer already relayed.
 func (d *dialog) noteForkAnswered(f *earlyFork, offer *sdp.Session) {
-	var remote, rtcp netip.AddrPort
-	if a := offer.Audio; a.Address.IsValid() && !a.Address.IsUnspecified() && a.Port > 0 {
-		remote = netip.AddrPortFrom(a.Address, uint16(a.Port))
-		if a.RTCPPort > 0 {
-			rtcp = netip.AddrPortFrom(a.Address, uint16(a.RTCPPort))
-		}
-	}
+	remote, rtcp := signalledMedia(offer)
 	d.tab.mu.Lock()
 	body := f.answer
 	d.tab.mu.Unlock()
@@ -297,7 +291,7 @@ func (s *Server) offerlessFork(l *inviteLeg, f *earlyFork, res *sip.Response) ([
 }
 
 // requiresTag reports whether any Require header of m lists tag.
-func requiresTag(m headerSet, tag string) bool {
+func requiresTag(m fsip.Editable, tag string) bool {
 	for _, h := range m.GetHeaders("Require") {
 		for _, tok := range strings.Split(h.Value(), ",") {
 			if strings.EqualFold(strings.TrimSpace(tok), tag) {
@@ -318,7 +312,7 @@ func stripBody(m interface {
 }
 
 // isSDPBody reports whether m's Content-Type is SDP.
-func isSDPBody(m headerSet) bool {
+func isSDPBody(m fsip.Editable) bool {
 	for _, h := range m.GetHeaders("Content-Type") {
 		if strings.Contains(strings.ToLower(h.Value()), "application/sdp") {
 			return true

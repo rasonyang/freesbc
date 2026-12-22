@@ -61,9 +61,7 @@ type AuditEvent struct {
 // value is usable (nil logger discards the structured line).
 type auditLog struct {
 	mu    sync.Mutex
-	buf   [auditRingSize]AuditEvent
-	start int // index of the oldest event
-	n     int // number of events held
+	ring  ring[AuditEvent]
 	fails map[AuditResult]uint64
 	log   *slog.Logger
 	now   func() time.Time
@@ -88,13 +86,7 @@ func (a *auditLog) record(t AuditType, source string, res AuditResult) {
 	}
 	ev := AuditEvent{Time: now().UTC(), Type: t, Source: source, Result: res}
 	a.mu.Lock()
-	if a.n < auditRingSize {
-		a.buf[(a.start+a.n)%auditRingSize] = ev
-		a.n++
-	} else {
-		a.buf[a.start] = ev
-		a.start = (a.start + 1) % auditRingSize
-	}
+	a.ring.push(ev, auditRingSize)
 	a.mu.Unlock()
 	if a.log != nil {
 		a.log.Info("admin audit", "type", string(t), "source", source, "result", string(res), "at", ev.Time.Format(time.RFC3339))
@@ -105,9 +97,31 @@ func (a *auditLog) record(t AuditType, source string, res AuditResult) {
 func (a *auditLog) snapshot() []AuditEvent {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := make([]AuditEvent, 0, a.n)
-	for i := a.n - 1; i >= 0; i-- {
-		out = append(out, a.buf[(a.start+i)%auditRingSize])
+	return a.ring.newestFirst()
+}
+
+// ring keeps the last events pushed to it. The zero value is empty and ready
+// to use; the owner's mutex guards it.
+type ring[T any] struct {
+	buf   []T
+	start int // index of the oldest event
+}
+
+// push appends ev, dropping the oldest event once size are held.
+func (r *ring[T]) push(ev T, size int) {
+	if len(r.buf) < size {
+		r.buf = append(r.buf, ev)
+		return
+	}
+	r.buf[r.start] = ev
+	r.start = (r.start + 1) % size
+}
+
+// newestFirst copies the events; never nil.
+func (r *ring[T]) newestFirst() []T {
+	out := make([]T, 0, len(r.buf))
+	for i := len(r.buf) - 1; i >= 0; i-- {
+		out = append(out, r.buf[(r.start+i)%len(r.buf)])
 	}
 	return out
 }

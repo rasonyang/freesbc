@@ -76,11 +76,6 @@ type envRedaction struct {
 	templates map[string]string
 }
 
-func (r envRedaction) tainted(value string) bool {
-	_, ok := r.fields[value]
-	return ok
-}
-
 // args returns a copy of fmt args with every string and error redacted by
 // apply. Validation formats never contain a value; only their arguments can
 // carry an expanded one, so redacting those leaves the rest of each message
@@ -109,7 +104,7 @@ func (r envRedaction) args(args []any) []any {
 // error shows the offending fragment), which apply cannot recognise, so for
 // an expanded value the detail is withheld altogether.
 func (r envRedaction) detail(value string, err error) error {
-	if r.tainted(value) {
+	if _, ok := r.fields[value]; ok {
 		return fmt.Errorf("invalid value from %s (details withheld: it would echo the expanded environment value)", r.fields[value])
 	}
 	return err

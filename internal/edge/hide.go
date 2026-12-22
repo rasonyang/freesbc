@@ -126,13 +126,6 @@ func (s *Server) maskURI(u *sip.Uri, pub netip.Addr) {
 	}
 }
 
-type identityMsg interface {
-	fsip.Editable
-	Headers() []sip.Header
-	From() *sip.FromHeader
-	To() *sip.ToHeader
-}
-
 // identityHeaderIndex is the index of name in identityHeaders, or -1.
 func identityHeaderIndex(name string) int {
 	for i, n := range identityHeaders {
@@ -168,7 +161,7 @@ func hasHeader(m interface{ Headers() []sip.Header }, name string) bool {
 
 // maskIdentity applies the identity rule of the file comment to a message
 // going to a public party.
-func (s *Server) maskIdentity(out identityMsg, pub netip.Addr) {
+func (s *Server) maskIdentity(out fsip.Editable, pub netip.Addr) {
 	if f := out.From(); f != nil {
 		s.maskURI(&f.Address, pub)
 	}
@@ -275,7 +268,7 @@ var clientHeaderAllowlist = func() map[string]bool {
 // filterToClient removes every header outside clientHeaderAllowlist.
 // sipgo's RemoveHeader is exact-name and removes one header per call, so
 // the names are collected first, one per occurrence.
-func filterToClient(m headerSet) {
+func filterToClient(m fsip.Editable) {
 	var drop []string
 	for _, h := range m.Headers() {
 		if !allowedToClient(h.Name()) {

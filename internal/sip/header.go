@@ -2,10 +2,11 @@ package sip
 
 import "github.com/emiago/sipgo/sip"
 
-// Editable is a SIP message whose headers can be removed. sipgo's Message
-// interface has no removal, though both concrete types implement it.
+// Editable is a SIP message whose headers can be listed and removed. sipgo's
+// Message interface has neither, though both concrete types implement them.
 type Editable interface {
 	sip.Message
+	Headers() []sip.Header
 	RemoveHeader(name string) bool
 }
 

@@ -8,6 +8,8 @@ import (
 	"fmt"
 
 	"github.com/emiago/sipgo/sip"
+
+	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
 // arrival says which local socket a request came in on. It is the trust key
@@ -107,11 +109,6 @@ func (m *arrivalMarker) stamp(a arrival, data []byte) []byte {
 // message on arrival, and again on everything forwarded or relayed.
 const internalHeaderPrefix = "x-freesbc-"
 
-type headerMessage interface {
-	Headers() []sip.Header
-	RemoveHeader(name string) bool
-}
-
 // isInternalHeader reports whether name starts with internalHeaderPrefix in
 // any case. ASCII folding is enough: no non-ASCII rune lower-cases to a
 // letter of the prefix. Unlike strings.ToLower it allocates nothing, and it
@@ -153,7 +150,7 @@ func asciiEqualFold(a, b string) bool {
 
 // internalHeaderNames lists, one entry per occurrence, the exact names of
 // the X-FreeSBC-* headers m carries.
-func internalHeaderNames(m headerMessage) []string {
+func internalHeaderNames(m fsip.Editable) []string {
 	var names []string
 	for _, h := range m.Headers() {
 		if isInternalHeader(h.Name()) {
@@ -167,7 +164,7 @@ func internalHeaderNames(m headerMessage) []string {
 // sipgo's RemoveHeader is exact-name and removes one header per call, so
 // the names are collected first and removed once per occurrence. Callers
 // pass a message they own (a clone), never one shared with sipgo.
-func stripInternalHeaders(m headerMessage) {
+func stripInternalHeaders(m fsip.Editable) {
 	for _, name := range internalHeaderNames(m) {
 		m.RemoveHeader(name)
 	}

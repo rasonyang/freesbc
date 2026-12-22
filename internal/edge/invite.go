@@ -175,19 +175,18 @@ const sessionCapRetryAfter = 5
 // admission-control reason; the rest are logged at DEBUG.
 const capWarnEvery = 10 * time.Second
 
-// capWarner rate-limits the WARN for each admission-control reject reason,
-// so a flood against a full cap cannot flood the log.
-type capWarner struct {
+// warnGate lets one WARN line through per interval, so a flood against a full
+// cap cannot flood the log.
+type warnGate struct {
 	mu   sync.Mutex
-	last [numInviteRejects]time.Time
+	last time.Time
 }
 
-// allow reports whether a WARN for why may be logged now.
-func (w *capWarner) allow(why inviteReject) bool {
+func (w *warnGate) allow(every time.Duration) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if now := time.Now(); now.Sub(w.last[why]) >= capWarnEvery {
-		w.last[why] = now
+	if now := time.Now(); now.Sub(w.last) >= every {
+		w.last = now
 		return true
 	}
 	return false
@@ -198,7 +197,7 @@ func (w *capWarner) allow(why inviteReject) bool {
 func (s *Server) rejectBusy(fc *inviteFlow, req *sip.Request, tx sip.ServerTransaction, retryAfter int, why inviteReject, msg string, args ...any) {
 	args = append(args, "reason", why.String(), "retry_after", retryAfter, "sip_call_id", fsip.CallID(req))
 	failLevel := slog.LevelDebug // as the WARN: a flood against a full cap stays quiet
-	if s.capWarn.allow(why) {
+	if s.capWarn[why].allow(capWarnEvery) {
 		s.log.Warn(msg, args...)
 		failLevel = slog.LevelInfo
 	} else {

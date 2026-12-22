@@ -2,7 +2,6 @@ package edge
 
 import (
 	"errors"
-	"net/netip"
 
 	"github.com/emiago/sipgo/sip"
 
@@ -82,12 +81,6 @@ func (x *updateExchange) noteFork(answerToOfferer []byte, answer *sdp.Session) {
 	if x.offerer != x.d.callerPlane {
 		callerBody, callee = x.offerBody, x.offer
 	}
-	var remote, rtcp netip.AddrPort
-	if a := callee.Audio; a.Address.IsValid() && !a.Address.IsUnspecified() && a.Port > 0 {
-		remote = netip.AddrPortFrom(a.Address, uint16(a.Port))
-		if a.RTCPPort > 0 {
-			rtcp = netip.AddrPortFrom(a.Address, uint16(a.RTCPPort))
-		}
-	}
+	remote, rtcp := signalledMedia(callee)
 	x.d.noteForkUpdate(x.fork, callerBody, remote, rtcp, x.d.session().negotiated())
 }

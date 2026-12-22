@@ -869,6 +869,12 @@ func (d *dialog) noteForkUpdate(f *earlyFork, callerBody []byte, remote, rtcp ne
 func (d *dialog) fork(tag string) *earlyFork {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
+	return d.forkLocked(tag)
+}
+
+// forkLocked returns the fork tagged tag, creating it on first use. The
+// caller holds the table's mutex.
+func (d *dialog) forkLocked(tag string) *earlyFork {
 	f, ok := d.forks[tag]
 	if !ok {
 		// A fresh o= identity per fork: each is a separate dialog, and so a
@@ -888,11 +894,7 @@ func (d *dialog) setForkRoute(tag string, r dialogRoute) {
 	if d.state != dialogEarly || d.forks == nil {
 		return
 	}
-	f, ok := d.forks[tag]
-	if !ok {
-		f = &earlyFork{origin: newSDPOrigin()}
-		d.forks[tag] = f
-	}
+	f := d.forkLocked(tag)
 	f.route, f.routed = r, true
 }
 
@@ -904,11 +906,7 @@ func (d *dialog) setForkTo(tag string, u sip.Uri) {
 	if d.state != dialogEarly || d.forks == nil {
 		return
 	}
-	f, ok := d.forks[tag]
-	if !ok {
-		f = &earlyFork{origin: newSDPOrigin()}
-		d.forks[tag] = f
-	}
+	f := d.forkLocked(tag)
 	f.to, f.toSet = u, true
 }
 

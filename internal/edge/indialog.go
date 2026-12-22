@@ -278,17 +278,24 @@ func (s *Server) applyReInvite(d *dialog, offerer plane, offer *sdp.Session, ans
 		if x.body == nil {
 			continue
 		}
-		a := x.body.Audio
-		if !a.Address.IsValid() || a.Address.IsUnspecified() || a.Port <= 0 {
-			continue
+		if remote, rtcp := signalledMedia(x.body); remote.IsValid() {
+			s.pointMedia(sess, x.p, remote, rtcp)
 		}
-		remote := netip.AddrPortFrom(a.Address, uint16(a.Port))
-		var rtcp netip.AddrPort
-		if a.RTCPPort > 0 {
-			rtcp = netip.AddrPortFrom(a.Address, uint16(a.RTCPPort))
-		}
-		s.pointMedia(sess, x.p, remote, rtcp)
 	}
+}
+
+// signalledMedia is the RTP address body signals and its explicit RTCP
+// address, if any. Both are invalid when it signals no usable address: port
+// 0, or the hold address 0.0.0.0.
+func signalledMedia(body *sdp.Session) (remote, rtcp netip.AddrPort) {
+	a := body.Audio
+	if !a.Address.IsValid() || a.Address.IsUnspecified() || a.Port <= 0 {
+		return remote, rtcp
+	}
+	if a.RTCPPort > 0 {
+		rtcp = netip.AddrPortFrom(a.Address, uint16(a.RTCPPort))
+	}
+	return netip.AddrPortFrom(a.Address, uint16(a.Port)), rtcp
 }
 
 // onAck forwards an ACK. A 2xx ACK is a separate end-to-end transaction

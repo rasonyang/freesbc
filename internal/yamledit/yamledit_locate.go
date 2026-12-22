@@ -570,7 +570,7 @@ func findMappingKey(m *ast.MappingNode, key string, parentPath Path) (*ast.Mappi
 		if mv.Key == nil {
 			continue
 		}
-		if err := checkKeyNotAnchorAlias(mv.Key, parentPath); err != nil {
+		if err := checkNodeNotAnchorAlias(mv.Key, parentPath); err != nil {
 			return nil, err
 		}
 		if keyString(mv.Key) == key {
@@ -590,7 +590,7 @@ func findLongestKey(m *ast.MappingNode, rem string, parentPath Path) (*ast.Mappi
 		if mv.Key == nil {
 			continue
 		}
-		if err := checkKeyNotAnchorAlias(mv.Key, parentPath); err != nil {
+		if err := checkNodeNotAnchorAlias(mv.Key, parentPath); err != nil {
 			return nil, "", 0, err
 		}
 		k := keyString(mv.Key)
@@ -611,21 +611,6 @@ func findLongestKey(m *ast.MappingNode, rem string, parentPath Path) (*ast.Mappi
 		}
 	}
 	return bestMV, bestKey, bestLen, nil
-}
-
-func checkKeyNotAnchorAlias(k ast.MapKeyNode, parentPath Path) error {
-	switch kn := k.(type) {
-	case *ast.AnchorNode:
-		line, col := tokenPos(kn.Start)
-		return refuse(ErrAnchor, parentPath, line, col, "")
-	case *ast.AliasNode:
-		line, col := tokenPos(kn.Start)
-		return refuse(ErrAlias, parentPath, line, col, "")
-	case *ast.TagNode:
-		line, col := tokenPos(kn.Start)
-		return refuse(ErrTag, parentPath, line, col, "")
-	}
-	return nil
 }
 
 func keyString(k ast.MapKeyNode) string {

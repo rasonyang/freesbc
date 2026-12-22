@@ -90,7 +90,7 @@ type Server struct {
 
 	drain   drainState
 	subs    *subTable
-	subWarn subCapWarner
+	subWarn [2]warnGate // 0 table full, 1 per-binding cap
 	// afterSubBegin is a test seam, called between the insertion of a
 	// subscription record and the re-check of its binding.
 	afterSubBegin atomic.Pointer[func()]
@@ -158,7 +158,7 @@ type Server struct {
 	// shield.invite_rate_limit; capWarn rate-limits the WARN of each
 	// admission-control reject (invite.go beginDialog).
 	inviteLimiter *shield.Limiter
-	capWarn       capWarner
+	capWarn       [numInviteRejects]warnGate
 
 	dropWarned  *warnOnce
 	dropSummary *dropSummary

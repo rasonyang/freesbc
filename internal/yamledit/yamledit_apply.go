@@ -1140,29 +1140,26 @@ func splice(src []byte, start, end int, repl string) []byte {
 }
 
 func flowCollectionSpan(li *lineIndex, node ast.Node) (startOff, endOff int, ok bool) {
+	var start, end *token.Token
 	switch n := node.(type) {
 	case *ast.SequenceNode:
-		if !n.IsFlowStyle || n.Start == nil || n.End == nil {
-			return 0, 0, false
+		if n.IsFlowStyle {
+			start, end = n.Start, n.End
 		}
-		s, ok1 := li.tokenOffset(n.Start)
-		e, ok2 := li.tokenOffset(n.End)
-		if !ok1 || !ok2 || e < s {
-			return 0, 0, false
-		}
-		return s, e + 1, true
 	case *ast.MappingNode:
-		if !n.IsFlowStyle || n.Start == nil || n.End == nil {
-			return 0, 0, false
+		if n.IsFlowStyle {
+			start, end = n.Start, n.End
 		}
-		s, ok1 := li.tokenOffset(n.Start)
-		e, ok2 := li.tokenOffset(n.End)
-		if !ok1 || !ok2 || e < s {
-			return 0, 0, false
-		}
-		return s, e + 1, true
 	}
-	return 0, 0, false
+	if start == nil || end == nil {
+		return 0, 0, false
+	}
+	s, ok1 := li.tokenOffset(start)
+	e, ok2 := li.tokenOffset(end)
+	if !ok1 || !ok2 || e < s {
+		return 0, 0, false
+	}
+	return s, e + 1, true
 }
 
 func flowItemEndOffset(li *lineIndex, node ast.Node) (int, error) {

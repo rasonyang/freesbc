@@ -352,22 +352,6 @@ func (t *subTable) closeAll() {
 	}
 }
 
-// subCapWarner rate-limits the WARN of a subscription cap reject.
-type subCapWarner struct {
-	mu   sync.Mutex
-	last [2]time.Time // per scope: 0 total, 1 per binding
-}
-
-func (w *subCapWarner) allow(scope int) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if now := time.Now(); now.Sub(w.last[scope]) >= subCapWarnEvery {
-		w.last[scope] = now
-		return true
-	}
-	return false
-}
-
 // onSubscribe proxies a SUBSCRIBE.
 //
 //   - A public out-of-dialog SUBSCRIBE must pass admitPublicOutOfDialog. It
@@ -532,7 +516,7 @@ func (s *Server) beginSubscription(req *sip.Request, tx sip.ServerTransaction, e
 		scope, msg = 1, "too many subscriptions on one registration; refusing SUBSCRIBE"
 	}
 	args := []any{"sip_call_id", fsip.CallID(req), "retry_after", subCapRetryAfter, "event", event}
-	if s.subWarn.allow(scope) {
+	if s.subWarn[scope].allow(subCapWarnEvery) {
 		s.log.Warn(msg, args...)
 	} else {
 		s.log.Debug(msg, args...)

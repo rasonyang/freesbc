@@ -39,11 +39,7 @@ func main() {
 }
 
 func run(args []string) int {
-	return runIO(args, os.Stdin, os.Stdout, os.Stderr)
-}
-
-func runIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	return dispatch(args, stdin, stdout, stderr)
+	return dispatch(args, os.Stdin, os.Stdout, os.Stderr)
 }
 
 func skillCmd(args []string, out, errw io.Writer) int {

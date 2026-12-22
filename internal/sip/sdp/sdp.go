@@ -104,23 +104,14 @@ func (c Codec) channels() int {
 	return c.Channels
 }
 
-// sameName reports strings.ToLower(a) == strings.ToLower(b) without
+// sameName reports strings.ToLower(a) == strings.ToLower(b), without
 // allocating when both names are ASCII, which every parsed name is
-// (validEncodingName). A caller-built name with other bytes takes the
-// exact ToLower comparison, so the result is the same for every input.
+// (validEncodingName). EqualFold alone would also match the Kelvin sign to k.
 func sameName(a, b string) bool {
-	if !isASCII(a) || !isASCII(b) {
-		return strings.ToLower(a) == strings.ToLower(b)
+	if isASCII(a) && isASCII(b) {
+		return strings.EqualFold(a, b)
 	}
-	if len(a) != len(b) {
-		return false
-	}
-	for i := 0; i < len(a); i++ {
-		if lowerASCII(a[i]) != lowerASCII(b[i]) {
-			return false
-		}
-	}
-	return true
+	return strings.ToLower(a) == strings.ToLower(b)
 }
 
 func isASCII(s string) bool {

@@ -67,7 +67,7 @@ func runCLI(args ...string) (code int, stdout, stderr string) {
 
 func runCLIWithStdin(in io.Reader, args ...string) (code int, stdout, stderr string) {
 	var outb, errb bytes.Buffer
-	code = runIO(args, in, &outb, &errb)
+	code = dispatch(args, in, &outb, &errb)
 	return code, outb.String(), errb.String()
 }
 
