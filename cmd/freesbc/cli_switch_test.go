@@ -120,17 +120,17 @@ func TestSwitchListAndGet(t *testing.T) {
 		e, _ := runJSON(t, exit, "", append(switchCmd(path, args), "--env-file", env)...)
 		return e
 	}
-	if got := string(run(0, "list").Result); got != `{"nodes":["10.77.0.10:5060","${SW}:5060"]}` {
+	if got := string(run(0, "list").Result); got != `{"nodes":["10.77.0.10:5060","${SW}:5060"],"draining":{"${SW}:5060":false,"10.77.0.10:5060":false}}` {
 		t.Errorf("list = %s", got)
 	}
-	if got := string(run(0, "get 10.77.0.11:5060").Result); got != `{"node":"${SW}:5060","key":"edge.switch[1]","line":6}` {
+	if got := string(run(0, "get 10.77.0.11:5060").Result); got != `{"node":"${SW}:5060","key":"edge.switch[1]","line":6,"draining":false}` {
 		t.Errorf("get = %s", got)
 	}
 	if e := run(3, "get 10.77.0.11:5070").Errors[0]; e.Code != app.CodeNotFound || e.Key != "edge.switch" {
 		t.Errorf("get of a missing node: %+v", e)
 	}
 	run(0, "update --carrier-port 5080")
-	if got := string(run(0, "list").Result); got != `{"nodes":["10.77.0.10:5060","${SW}:5060"],"carrier_port":5080}` {
+	if got := string(run(0, "list").Result); got != `{"nodes":["10.77.0.10:5060","${SW}:5060"],"carrier_port":5080,"draining":{"${SW}:5060":false,"10.77.0.10:5060":false}}` {
 		t.Errorf("list = %s", got)
 	}
 	if code, out, _ := runCLI(switchCmd(path, "list")...); code != 0 || out != "10.77.0.10:5060\n${SW}:5060\ncarrier port: 5080\n" {
@@ -145,7 +145,7 @@ func TestSwitchListAndGet(t *testing.T) {
 		t.Errorf("list of a file that is not YAML: %+v", e.Errors)
 	}
 	empty := writeFile(t, t.TempDir(), "empty.yaml", "edge: {}\n")
-	if e, _ := runJSON(t, 0, "", switchCmd(empty, "list")...); string(e.Result) != `{"nodes":[]}` {
+	if e, _ := runJSON(t, 0, "", switchCmd(empty, "list")...); string(e.Result) != `{"nodes":[],"draining":{}}` {
 		t.Errorf("list without a pool = %s", e.Result)
 	}
 }
@@ -164,7 +164,7 @@ func TestSwitchSetIsDeclarative(t *testing.T) {
 	if res["changed"] != false || len(env.Warnings) != 0 || !os.SameFile(before, after) {
 		t.Errorf("reordered set: %v %+v", res, env.Warnings)
 	}
-	if want := map[string]any{"nodes": []any{"10.77.0.10:5060", "[fd00:0::10]:5060"}}; !reflect.DeepEqual(res["switch"], want) {
+	if want := map[string]any{"nodes": []any{"10.77.0.10:5060", "[fd00:0::10]:5060"}, "draining": map[string]any{"10.77.0.10:5060": false, "[fd00:0::10]:5060": false}}; !reflect.DeepEqual(res["switch"], want) {
 		t.Errorf("switch = %v", res["switch"])
 	}
 }
@@ -339,5 +339,107 @@ func TestSwitchProblemLineAfterShift(t *testing.T) {
 	env, _ = runJSON(t, 4, "", switchCmd(path, "set 203.0.113.8:5060 203.0.113.9:5060")...)
 	if len(env.Errors) != 2 || env.Errors[0].Line != 6 || env.Errors[1].Key != "edge.switch[1]" || env.Errors[1].Line != 0 {
 		t.Errorf("a new item: %+v", env.Errors)
+	}
+}
+
+func TestSwitchDrainGolden(t *testing.T) {
+	_, example := exampleConfig(t)
+	body := strings.Replace(example, "switch: [10.77.0.10:5060]", "switch: [10.77.0.10:5060, 10.77.0.11:5060]", 1)
+	path := writeFile(t, t.TempDir(), "freesbc.yaml", body)
+	env, res := runJSON(t, 0, "", switchCmd(path, "drain 10.77.0.11:5060")...)
+	if res["changed"] != true || !slices.Equal(warningCodes(env), []string{"switch_pool_rehash"}) ||
+		res["reload"].(map[string]any)["class"] != "hot" {
+		t.Fatalf("drain: %v, warnings %v", res, env.Warnings)
+	}
+	drained := fileText(t, path)
+	if !strings.Contains(drained, "  switch_drain: [10.77.0.11:5060]\n") {
+		t.Fatalf("drain did not create the list:\n%s", drained)
+	}
+	_, res = runJSON(t, 0, "", switchCmd(path, "drain [::ffff:10.77.0.11]:5060")...)
+	if res["changed"] != false || fileText(t, path) != drained {
+		t.Fatal("repeat drain changed the file")
+	}
+	_, res = runJSON(t, 0, "", switchCmd(path, "get 10.77.0.11:5060")...)
+	if res["draining"] != true {
+		t.Fatalf("get: %v", res)
+	}
+	_, res = runJSON(t, 0, "", switchCmd(path, "list")...)
+	if !reflect.DeepEqual(res["draining"], map[string]any{"10.77.0.10:5060": false, "10.77.0.11:5060": true}) {
+		t.Fatalf("list: %v", res)
+	}
+	for _, tc := range []struct {
+		args      string
+		exit      int
+		code, key string
+	}{
+		{"drain 10.77.0.12:5060", 3, app.CodeNotFound, "edge.switch"},
+		{"undrain 10.77.0.12:5060", 3, app.CodeNotFound, "edge.switch"},
+		{"drain 10.77.0.10:5060", 1, app.CodeInvalidConfig, "edge.switch_drain"},
+	} {
+		env, _ := runJSON(t, tc.exit, "", switchCmd(path, tc.args)...)
+		if e := env.Errors[0]; e.Code != tc.code || e.Key != tc.key || fileText(t, path) != drained {
+			t.Fatalf("%s: %+v", tc.args, e)
+		}
+	}
+	runJSON(t, 0, "", switchCmd(path, "undrain 10.77.0.11:5060")...)
+	if fileText(t, path) != body {
+		t.Fatal("undrain did not restore the file")
+	}
+	_, res = runJSON(t, 0, "", switchCmd(path, "undrain 10.77.0.11:5060")...)
+	if res["changed"] != false {
+		t.Fatal("repeat undrain changed the file")
+	}
+	runJSON(t, 0, "", switchCmd(path, "update --add-node 10.77.0.12:5060 --drain-node 10.77.0.12:5060")...)
+	runJSON(t, 0, "", switchCmd(path, "delete 10.77.0.12:5060")...)
+	if fileText(t, path) != body {
+		t.Fatal("deleting a drained node did not restore the file")
+	}
+}
+
+func TestSwitchDrainEnvNode(t *testing.T) {
+	body := blockConfig("  switch: [10.77.0.10:5060, \"${SW}\"]\n")
+	path := writeFile(t, t.TempDir(), "freesbc.yaml", body)
+	env := writeFile(t, t.TempDir(), "env", "SW=[fd00:0::10]:5060\n")
+	run := func(args string) map[string]any {
+		t.Helper()
+		_, res := runJSON(t, 0, "", append(switchCmd(path, args), "--env-file", env)...)
+		return res
+	}
+	run("drain [fd00::10]:5060")
+	if got := fileText(t, path); !strings.Contains(got, `switch_drain: ["${SW}"]`) {
+		t.Fatal(got)
+	}
+	if res := run("get [fd00::10]:5060"); res["draining"] != true {
+		t.Fatalf("get: %v", res)
+	}
+	run("undrain [fd00::10]:5060")
+	if fileText(t, path) != body {
+		t.Fatal("undrain did not restore the file")
+	}
+}
+
+func TestSwitchDrainListStyle(t *testing.T) {
+	for _, tc := range []struct{ pool, marker string }{
+		{"  switch: ['10.77.0.10:5060', '10.77.0.11:5060']\n", "  switch_drain: ['10.77.0.11:5060']\n"},
+		{"  switch:\n    - 10.77.0.10:5060\n    - 10.77.0.11:5060\n", "  switch_drain:\n    - 10.77.0.11:5060\n"},
+	} {
+		path := writeFile(t, t.TempDir(), "freesbc.yaml", blockConfig(tc.pool))
+		runJSON(t, 0, "", switchCmd(path, "drain 10.77.0.11:5060")...)
+		if !strings.Contains(fileText(t, path), tc.marker) {
+			t.Errorf("want %q in file:\n%s", tc.marker, fileText(t, path))
+		}
+	}
+	path := writeFile(t, t.TempDir(), "freesbc.yaml", blockConfig("  switch: [10.77.0.10:5060, 10.77.0.11:5060, 10.77.0.12:5060]\n  switch_drain: ['10.77.0.11:5060'] # maintenance\n"))
+	runJSON(t, 0, "", switchCmd(path, "drain 10.77.0.12:5060")...)
+	if !strings.Contains(fileText(t, path), "switch_drain: ['10.77.0.11:5060', '10.77.0.12:5060'] # maintenance") {
+		t.Fatal(fileText(t, path))
+	}
+	runJSON(t, 0, "", switchCmd(path, "set 10.77.0.10:5060 10.77.0.12:5060")...)
+	if !strings.Contains(fileText(t, path), "switch_drain: ['10.77.0.12:5060'] # maintenance") {
+		t.Fatal(fileText(t, path))
+	}
+	runJSON(t, 0, "", switchCmd(path, "update --remove-node 10.77.0.12:5060")...)
+	if strings.Contains(fileText(t, path), "switch_drain:") {
+		t.Fatal(fileText(t, path))
 	}
 }

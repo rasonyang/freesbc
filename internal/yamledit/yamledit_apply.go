@@ -998,8 +998,17 @@ func renderNewNestedEntry(keys []string, val Value, indent, step int, eol string
 		b.WriteByte(' ')
 		b.WriteString(formatScalar(val.scalar, quotePlain, ctxBlock))
 	case valueList:
-		b.WriteByte(' ')
-		b.WriteString(formatFlowList(val.items, quotePlain, ctxFlowSeq))
+		if val.blockList && len(val.items) > 0 {
+			for _, item := range val.items {
+				b.WriteString(eol)
+				b.WriteString(strings.Repeat(" ", leafIndent+val.listIndent))
+				b.WriteString("- ")
+				b.WriteString(formatScalar(item, val.listQuote, ctxBlock))
+			}
+		} else {
+			b.WriteByte(' ')
+			b.WriteString(formatFlowList(val.items, val.listQuote, ctxFlowSeq))
+		}
 	case valueMapping:
 		if len(val.fields) == 0 {
 			b.WriteString(" {}")
@@ -1042,7 +1051,7 @@ func formatFlowValue(val Value) string {
 	case valueScalar:
 		return formatScalar(val.scalar, quotePlain, ctxFlowMap)
 	case valueList:
-		return formatFlowList(val.items, quotePlain, ctxFlowMap)
+		return formatFlowList(val.items, val.listQuote, ctxFlowMap)
 	case valueMapping:
 		if len(val.fields) == 0 {
 			return "{}"

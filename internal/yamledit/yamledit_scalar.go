@@ -57,10 +57,13 @@ const (
 // Value is a YAML value written by Set: a scalar, an ordered block mapping of
 // scalars, or a flow list of scalars.
 type Value struct {
-	kind   valueKind
-	scalar Scalar
-	fields []Field
-	items  []Scalar
+	kind       valueKind
+	scalar     Scalar
+	fields     []Field
+	items      []Scalar
+	listQuote  quoteStyle
+	blockList  bool
+	listIndent int
 }
 
 // ScalarValue wraps a Scalar as a Value.
@@ -86,6 +89,33 @@ func ListValue(items ...Scalar) Value {
 	cp := make([]Scalar, len(items))
 	copy(cp, items)
 	return Value{kind: valueList, items: cp}
+}
+
+// ListValueLike creates a list value in the style of the sequence at path.
+// It is intended for creating a sibling key; an absent or non-sequence
+// template defaults to a plain flow list.
+func ListValueLike(src []byte, path Path, items ...Scalar) (Value, error) {
+	val := ListValue(items...)
+	f, _, err := parseSource(src)
+	if err != nil {
+		return val, err
+	}
+	res, err := resolvePath(docRoot(f), path)
+	if err != nil {
+		return val, err
+	}
+	seq, ok := res.node.(*ast.SequenceNode)
+	if !ok || !res.found {
+		return val, nil
+	}
+	val.blockList = !seq.IsFlowStyle
+	if len(seq.Values) > 0 {
+		val.listQuote = tokenQuoteStyle(seq.Values[0].GetToken())
+	}
+	if val.blockList && res.entry != nil {
+		val.listIndent = seq.GetToken().Position.Column - res.entry.Key.GetToken().Position.Column
+	}
+	return val, nil
 }
 
 type quoteStyle uint8

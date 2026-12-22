@@ -768,7 +768,9 @@ Usage:
         add nodes to the pool, or make it exactly these nodes
   freesbc switch delete IP:PORT... [-c freesbc.yaml] [--if-exists] [--dry-run]
         [--confirm-risk CODE[,CODE]]
+  freesbc switch drain|undrain IP:PORT... [-c freesbc.yaml] [--dry-run] [--apply]
   freesbc switch update [--add-node IP:PORT]... [--remove-node IP:PORT]...
+        [--drain-node IP:PORT]... [--undrain-node IP:PORT]...
         [--carrier-port N | --no-carrier-port] [-c freesbc.yaml] [--dry-run]
         [--confirm-risk CODE[,CODE]]   several changes in one edit, such as a node swap
   freesbc status [-c freesbc.yaml] [--wait DURATION]

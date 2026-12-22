@@ -217,3 +217,32 @@ func TestApplyOnRunningProcess(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchDrainApplyOnRunningProcess(t *testing.T) {
+	a := startRunningApp(t, nil)
+	a.wait(t, func(st admin.StatusResponse) bool { return st.Reload.Watching })
+	node := "127.0.0.1:5060"
+	opts := EditOptions{Path: a.path, Apply: &RuntimeOptions{Socket: a.sock, Timeout: 5 * time.Second, Wait: 10 * time.Second}}
+	if _, err := SwitchAdd(opts, []string{node}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := SwitchDrain(opts, []string{node})
+	if err != nil || !res.Changed || !res.Reload.Apply.Applied || res.Reload.Class != ReloadHot {
+		t.Fatalf("drain apply: %+v, %v", res, err)
+	}
+	var nodes []struct {
+		Address  string
+		Draining bool
+	}
+	if err := a.cli.Get(context.Background(), "/api/switch-nodes", &nodes); err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 2 {
+		t.Fatalf("nodes = %+v", nodes)
+	}
+	for _, n := range nodes {
+		if n.Draining != (n.Address == node) {
+			t.Errorf("node = %+v", n)
+		}
+	}
+}
