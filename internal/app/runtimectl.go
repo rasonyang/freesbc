@@ -32,7 +32,7 @@ type RuntimeOptions struct {
 	ConfigPath string
 	Socket     string        // empty applies the path rule of docs/cli.md
 	Timeout    time.Duration // one request
-	Wait       time.Duration // the whole command, polling; 0 asks once
+	Wait       time.Duration // polling; 0 asks once
 }
 
 // ReloadSummary says whether the process has loaded the file on disk.
@@ -74,16 +74,18 @@ type DrainResult struct {
 }
 
 // Status reports the running process. With Wait it first waits for the
-// process to answer and be ready. binary is the CLI's own version.
+// process to answer and be ready; the rest is read under Timeout alone, so a
+// process that turns ready as the wait ends is not a failure. binary is the
+// CLI's own version.
 func Status(ctx context.Context, o RuntimeOptions, binary string) (StatusResult, []Warning, error) {
-	ctx, cancel := o.bound(ctx)
+	waitCtx, cancel := o.bound(ctx)
 	defer cancel()
 	cli := o.client()
 
 	var inSync bool
-	st, ready, err := await(ctx, o.Wait, func() (admin.StatusResponse, error) {
+	st, ready, err := await(waitCtx, o.Wait, func() (admin.StatusResponse, error) {
 		var st admin.StatusResponse
-		err := cli.Get(ctx, "/api/status", &st)
+		err := cli.Get(waitCtx, "/api/status", &st)
 		return st, err
 	}, func(st admin.StatusResponse) bool { return o.Wait <= 0 || st.Ready })
 	if err != nil {
@@ -111,10 +113,6 @@ func Status(ctx context.Context, o RuntimeOptions, binary string) (StatusResult,
 		{"/api/registrations?limit=1", &regs},
 	} {
 		if err := cli.Get(ctx, q.path, q.out); err != nil {
-			if ctx.Err() != nil {
-				return StatusResult{}, nil, &Error{Code: CodeWaitTimeout,
-					Message: fmt.Sprintf("the status was not read within %s", o.Wait)}
-			}
 			return StatusResult{}, nil, runtimeError(err)
 		}
 	}

@@ -4888,7 +4888,8 @@ matches nothing). Failures return a typed `*ControlError` with code
 the precedence is `instance_mismatch` > `permission_denied` > `no_response` >
 `not_running`. `freesbc status`, `reload` and `drain` are its callers
 (`internal/app/runtimectl.go`); their `--wait` puts one deadline on the whole
-command and asks again every `runtimePoll`.
+command (`app.Status`: on the wait for `ready`) and asks again every
+`runtimePoll`.
 
 ---
 

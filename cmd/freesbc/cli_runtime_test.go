@@ -31,6 +31,7 @@ type stubProcess struct {
 	draining bool
 	calls    int
 	health   []admin.HealthCondition
+	slow     time.Duration // how long /api/registrations takes
 }
 
 // set changes the stub's state.
@@ -100,7 +101,13 @@ func startStub(t *testing.T) *stubProcess {
 			p.draining = on
 			return changed
 		},
-		Registrations: func(string, int, int) ([]admin.Registration, int) { return nil, 7 },
+		Registrations: func(string, int, int) ([]admin.Registration, int) {
+			p.mu.Lock()
+			d := p.slow
+			p.mu.Unlock()
+			time.Sleep(d)
+			return nil, 7
+		},
 		Health: func() []admin.HealthCondition {
 			p.mu.Lock()
 			defer p.mu.Unlock()
@@ -226,6 +233,15 @@ func TestStatusWait(t *testing.T) {
 	if code != ExitOK || resultMap(t, env)["ready"] != true {
 		t.Errorf("exit %d, %+v", code, env)
 	}
+
+	// The wait ends between the ready answer and the rest of the status.
+	p.set(func() { p.slow = 600 * time.Millisecond })
+	code, env = p.run(t, "status", "--wait", "300ms")
+	if code != ExitOK || resultMap(t, env)["ready"] != true {
+		t.Errorf("wait over once ready: exit %d, %+v", code, env)
+	}
+	code, env = p.run(t, "status", "--wait", "300ms", "--timeout", "200ms")
+	wantError(t, code, env, ExitUnreachable, "no_response")
 }
 
 // A process that starts after the command is found.

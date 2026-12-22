@@ -393,7 +393,8 @@ hash its bytes to compare them with what the process loaded.
 - **`--wait DURATION`** asks again every 200 ms until the command's condition
   holds, through failures to reach the process, so a process that starts later
   is found. It bounds the whole command, also when the process accepts the
-  connection and never answers. Without it the command asks once.
+  connection and never answers; only `status`, once it has seen `ready`, reads
+  the rest under `--timeout` alone. Without it the command asks once.
 - A member a process does not send is never good news: without `ready` it is
   not ready, without `sha256` not in sync.
 
