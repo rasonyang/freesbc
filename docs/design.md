@@ -261,6 +261,7 @@ gone once the handshake ends) and a `<-closed` DTLS closer
 | `run [-c path] [--control-socket PATH\|off]` | `app.Run` under `signal.NotifyContext(SIGINT, SIGTERM)` (`withSignals`, `cmd/freesbc/main.go`); takes no `--json` | 0 / 1 |
 | `init [-c path] [--non-interactive] [--dry-run] [--json] [--switch …]` | `app.InitConfig` (`internal/app/init.go`): detects `private.ip` (UDP connect toward the switch), `public.bind` (UDP connect toward the default route) and `public.ip` (echo service, then instance metadata; announced on stderr and skippable), prompts only when stdin is a terminal (`stdinIsTerminal`, `cmd/freesbc/main.go`) and neither `--non-interactive` nor `--json` is set, validates the bytes with `config.Parse` and creates the file `O_EXCL`, mode 0600 (`--dry-run` prints the YAML without writing); refuses an existing file (`file_exists`) and `private.ip == public.bind` | 0 / 1 |
 | `config get KEY`, `config set KEY=VALUE...`, `config unset KEY...` (`[-c path] [--env-file FILE] [--json]`; the last two also `[--dry-run] [--confirm-risk CODE,…]`) | `app.ConfigGet`, `app.ConfigSet`, `app.ConfigUnset` (`internal/app/configkeys.go`): read one schema key or edit the file in one locked, validated, atomic transaction (`editConfig`, `internal/app/configedit.go`; steps in [docs/cli.md](cli.md#editing-the-config-file)). The running process takes no part: its watcher sees one rename | 0 / 1 / 2 / 3 / 4 |
+| `status`, `reload`, `drain [status\|on\|off]` (`[-c path] [--socket PATH] [--timeout D] [--json]`; `status`, `reload` and `drain on` also `[--wait D]`) | `app.Status`, `app.Reload`, `app.Drain`, `app.DrainOn`, `app.DrainOff` (`internal/app/runtimectl.go`): ask the running process over the control socket (§13.7); they do not parse the config, and `status` and `reload` hash its bytes against `reload.sha256` (§4.4). Contract in [docs/cli.md](cli.md#commands-that-ask-the-running-process) | 0 / 1 / 2 / 5 / 6 |
 | `version [--json]` | prints `freesbc <version> <go version> <os>/<arch>` (for example `freesbc v1.2.3 go1.27.2 linux/amd64`) to stdout, or JSON `{version, go, os, arch}` under `--json` (`versionCmd`, `cmd/freesbc/cli_info.go`) | 0 |
 | `version` with any argument or unsupported flag (`freesbc version -c x`) | usage error (text to stderr, or JSON envelope under `--json`) | 2 |
 | `hash-password` | prints the bcrypt hash (cost `config.MinBcryptCost`) of a password to stdout, for `admin.password_hash`. On a terminal it prompts twice on stderr without echo and the entries must match; otherwise it reads one line of stdin (a trailing `\n` or `\r\n` is stripped, nothing else). An empty password, a mismatch or a password over bcrypt's 72 bytes is an error on stderr. It takes no `-c`, no `--json` and never the password as an argument: any argument but `-h`/`--help` is a usage error | 0 / 1 / 2 |
@@ -517,7 +518,7 @@ the admin server as `Deps.Reload`; it surfaces as the `reload` object of
 
 ### 4.5 Shutdown
 
-A graceful restart first enters drain mode (§7.1, `POST /api/drain`), waits
+A graceful restart first enters drain mode (§7.1, `freesbc drain on --wait` or `POST /api/drain`), waits
 until `active_calls` reaches 0 (or a timeout of the operator's choosing) and
 only then stops the process; drain is not a shutdown step and nothing exits
 the process on its own.
@@ -4885,7 +4886,9 @@ matches nothing). Failures return a typed `*ControlError` with code
 `not_running`, `no_response`, `permission_denied` or `instance_mismatch`
 (naming the running process's config file); across multiple failing candidates
 the precedence is `instance_mismatch` > `permission_denied` > `no_response` >
-`not_running`.
+`not_running`. `freesbc status`, `reload` and `drain` are its callers
+(`internal/app/runtimectl.go`); their `--wait` puts one deadline on the whole
+command and asks again every `runtimePoll`.
 
 ---
 
@@ -5554,6 +5557,7 @@ code constant.
 | admin shutdown drain `adminShutdownTimeout` (`controlsocket.go`) | 5 s | in-flight HTTP requests on both the TCP and control-socket doors |
 | `controlProbeTimeout` (`controlsocket.go`) | 500 ms | liveness dial when checking whether an existing control socket file is stale |
 | `controlClientTimeout` (`controlclient.go`) | 5 s | default per-request timeout in `ControlClient` (`DialControl`) |
+| `runtimePoll` (`app/runtimectl.go`) | 200 ms | how often `--wait` of `status`, `reload` and `drain on` asks again |
 | admin auth-failure window | 1 min | 10 failures per source |
 | admin verified-credential memory | 1 h after last use | at most 16 entries |
 | `sessionIdleTimeout` (`admin/session.go`) | 30 min after the last request | an admin session cookie (§13.4) |

@@ -129,20 +129,21 @@ Use this for an upgrade, or a config change that is restart-only (everything exc
 
 While an upgrade is in progress, one node may run the old version and the other the new version. The old version's modulo pool hash and the new version's rendezvous hash choose differently for the same user, so the two nodes send a given user to different switch nodes until both run the new version. That is the same situation as running different `edge.switch` lists; a phone re-registers through whichever node receives its next REGISTER, and the window ends when the rolling restart finishes. On the first start of a version whose pool hash changed, every user is placed anew, which costs one re-registration per phone; a restart already drops bindings and calls.
 
-1. Make sure node B is up and healthy (`GET /api/health` on B).
-2. `POST /api/drain` on A. New carrier calls move to B (`503` to the carrier and to the switch's gateway; FreeSWITCH also takes the gateway DOWN through its ping). Agents attached to A keep taking and placing calls, and registrations keep refreshing.
-3. Poll `GET /api/drain` on A until `active_calls` is 0, or give up after a timeout of your choice. `active_calls` is also in `GET /api/status` and the metric is `freesbc_active_calls`; `freesbc_edge_draining` is 1 while draining.
-4. Restart A. A call still up on A at the restart (when the poll gave up) gets a BYE at both ends (see "Media timeout"). A starts not draining. Its clients reconnect and register again; the switch's stale Contacts on A fail until they do (see "Agents").
-5. Wait until A is back (health ok; on FreeSWITCH the next ping brings the gateways UP, about 40 s; on Asterisk the next INVITE to A succeeds). Repeat from step 2 for B.
+The commands run on the node they act on, as root or as the service user ([cli.md](cli.md#commands-that-ask-the-running-process)). **Upgrading from v0.9.7 or older:** that process has no control socket, so `freesbc drain` cannot reach it; follow the procedure in the `docs/two-node.md` of the running version's tag.
+
+1. Make sure node B is up and healthy (`freesbc status` on B: `ready`, health `ok`).
+2. `freesbc drain on --wait 5m` on A. New carrier calls move to B (`503` to the carrier and to the switch's gateway; FreeSWITCH also takes the gateway DOWN through its ping). Agents attached to A keep taking and placing calls, and registrations keep refreshing.
+3. The command returns once `active_calls` on A is 0. At the deadline it exits 6 and A stays draining: restart anyway, or `freesbc drain off`. The metrics are `freesbc_active_calls` and `freesbc_edge_draining` (1 while draining).
+4. Restart A. A call still up on A at the restart (when the wait ran out) gets a BYE at both ends (see "Media timeout"). A starts not draining. Its clients reconnect and register again; the switch's stale Contacts on A fail until they do (see "Agents").
+5. Wait until A is back (`freesbc status --wait 60s`, health `ok`; on FreeSWITCH the next ping brings the gateways UP, about 40 s; on Asterisk the next INVITE to A succeeds). Repeat from step 2 for B.
 
 ```sh
-A=http://127.0.0.1:8080; O='Origin: http://127.0.0.1:8080'
-curl -su admin:PASSWORD -X POST -H "$O" $A/api/drain
-until [ "$(curl -su admin:PASSWORD $A/api/drain | jq .active_calls)" = 0 ]; do sleep 5; done
-systemctl restart freesbc
+# On A, as root. Stops before the restart if calls are still up after 5 minutes.
+C=/etc/freesbc/freesbc.yaml
+freesbc drain on -c $C --wait 5m && systemctl restart freesbc && freesbc status -c $C --wait 60s
 ```
 
-Add a deadline to the loop if a stuck call must not block the restart. Details of drain: [`docs/edge.md`](edge.md#admission-and-abuse-controls).
+Details of drain: [`docs/edge.md`](edge.md#admission-and-abuse-controls).
 
 ## Known limits
 
