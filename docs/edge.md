@@ -75,7 +75,7 @@ See [`freesbc.example.yaml`](../freesbc.example.yaml) for a complete annotated c
   freesbc drain on -c $C --wait 5m && systemctl restart freesbc && freesbc status -c $C --wait 60s
   ```
 
-  The deadline keeps a stuck call from blocking the script: at it the command exits 6 and the drain stays on. The Overview page of the WebUI has the same controls. With two FreeSBC nodes, drain one at a time while the other carries the new carrier calls: see [`two-node.md`](two-node.md).
+  The deadline keeps a stuck call from blocking the script: at it the command exits 6 and the drain stays on. The Overview page of the WebUI has the same controls. With a standby node, drain the active one before a planned switchover: see [`two-node.md`](two-node.md).
 - **Header hygiene.** Every `X-FreeSBC-*` header arriving on a public socket is removed before anything else; only FreeSBC adds them, and only on the private side.
 - A handler panic is contained, counted (`freesbc_sip_handler_panics_total`), and answered 500 only if no final response went out.
 

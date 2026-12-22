@@ -10,13 +10,12 @@
 # starts everything on the documented subnets, runs the checks and removes everything.
 # Do not run it while a lab already uses 10.77.0.0/24 or 203.0.113.0/24.
 #
-#   private 10.77.0.0/24:   FreeSBC node A .2, node B .3, switch .10, intruder .99
-#   public  203.0.113.0/24: node A .7, node B .8, phone .50 (client 1000), carrier .60 (:5060
-#                           registrar for acct-a and acct-a2, :5061 answers 503)
+#   private 10.77.0.0/24:   FreeSBC .2, switch .10, intruder .99
+#   public  203.0.113.0/24: FreeSBC .7, phone .50 (client 1000), carrier .60 (:5060
+#                           registrar for acct-a, :5061 answers 503)
 #
-# Parts 1-4 exercise one node (A). Part 5 is the two-node HA run (docs/two-node.md): the switch
-# has gateways through both nodes, the phone moves from A to B, A is restarted and stopped,
-# then drained.
+# Parts 1-4 exercise normal service. Part 5 restarts, kills and drains FreeSBC. The
+# active/standby takeover is in ../../asterisk/test/run.sh (docs/two-node.md).
 #
 # Env: IMG (default safarov/freeswitch:1.10.12, the version the README verifies), WORK (default ~/.cache/freesbc-freeswitch-test,
 # must be under a path docker can bind-mount), KEEP=1 to leave the containers running.
@@ -32,7 +31,7 @@ fail=0
 
 cleanup() {
   [ "${KEEP:-0}" = 1 ] && return
-  docker rm -f $P-switch $P-carrier $P-phone $P-sbc $P-sbcb $P-probe $P-tmp >/dev/null 2>&1
+  docker rm -f $P-switch $P-carrier $P-phone $P-sbc $P-probe $P-tmp >/dev/null 2>&1
   docker network rm $P-priv $P-pub >/dev/null 2>&1
 }
 trap cleanup EXIT
@@ -45,9 +44,8 @@ check() { # description, command...
 fsx() { docker exec "$P-$1" fs_cli -x "$2"; }
 flog() { docker exec "$P-$1" cat /tmp/log/freeswitch.log 2>/dev/null; }
 has() { flog "$1" | grep -Eq "$2"; }                       # FreeSWITCH container, regex
-sbc_has() { docker logs $P-sbc 2>&1 | grep -Eq "$1"; }        # node A log
-sbcb_has() { docker logs $P-sbcb 2>&1 | grep -Eq "$1"; }      # node B log
-adm() { # container, method, path -> response (admin API on the node's loopback, basic auth)
+sbc_has() { docker logs $P-sbc 2>&1 | grep -Eq "$1"; }        # FreeSBC log
+adm() { # container, method, path -> response (admin API on FreeSBC's loopback, basic auth)
   printf "$2 $3 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080\r\nAuthorization: Basic $(printf 'admin:labpw' | base64)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" |
     docker exec -i "$1" nc -w3 127.0.0.1 8080 | tr -d '\r'
 }
@@ -67,7 +65,7 @@ sip() { # container, method, src ip, dst ip:port -> response status line
   printf "$2 sip:9196@$dst SIP/2.0\r\nVia: SIP/2.0/UDP $3:5099;branch=z9hG4bKprobe$$\r\nMax-Forwards: 70\r\nFrom: <sip:probe@$3>;tag=abc\r\nTo: <sip:9196@$dst>\r\nCall-ID: probe-$$-$RANDOM@$3\r\nCSeq: 1 $2\r\nContact: <sip:probe@$3:5099>\r\nContent-Type: application/sdp\r\nContent-Length: $len\r\n\r\n$body" |
     docker exec -i "$1" sh -c "nc -u -w3 -p 5099 ${dst%:*} ${dst#*:}" | head -1 | tr -d '\r'
 }
-rtp_moved() { # FreeSBC node A relayed RTP in both directions
+rtp_moved() { # FreeSBC relayed RTP in both directions
   docker exec $P-sbc wget -qO- --header "Authorization: Basic $(printf 'admin:labpw' | base64)" http://127.0.0.1:8080/metrics |
     awk '/^freesbc_rtp_packets_(rx|tx)_total/ {n++; if ($2+0 > 0) ok++} END {exit !(n == 2 && ok == 2)}'
 }
@@ -107,31 +105,7 @@ done
     <condition field="destination_number" expression="^(15559990000)$">
       <action application="set" data="continue_on_fail=true"/>
       <action application="set" data="hangup_after_bridge=true"/>
-      <action application="bridge" data="sofia/gateway/carrier-b-n1/$1|sofia/gateway/carrier-a-n1/$1"/>
-      <action application="hangup" data="${originate_disposition}"/>
-    </condition>
-  </extension>
-</include>
-Y
-  # test only: a number whose first leg is a gateway through node A WITHOUT ping, so a draining
-  # node is reached and answers 503 before the gateway ping could mark it down (part 5)
-  cat > sip_profiles/external/zz-test-noping.xml <<'Y'
-<include>
-  <gateway name="test-noping-n1">
-    <param name="proxy" value="203.0.113.60:5060"/>
-    <param name="outbound-proxy" value="$${freesbc_a_ip}:5060"/>
-    <param name="register-proxy" value="$${freesbc_a_ip}:5060"/>
-    <param name="register" value="false"/>
-  </gateway>
-</include>
-Y
-  cat > dialplan/default/00_a_test_503.xml <<'Y'
-<include>
-  <extension name="test-503">
-    <condition field="destination_number" expression="^(15559990001)$">
-      <action application="set" data="continue_on_fail=true"/>
-      <action application="set" data="hangup_after_bridge=true"/>
-      <action application="bridge" data="sofia/gateway/test-noping-n1/$1|sofia/gateway/carrier-a-n2/$1"/>
+      <action application="bridge" data="sofia/gateway/carrier-b/$1|sofia/gateway/carrier-a/$1"/>
       <action application="hangup" data="${originate_disposition}"/>
     </condition>
   </extension>
@@ -155,7 +129,7 @@ Y
 # phone simulator: user 1000 registers through FreeSBC with a gateway, answers with echo
 simvars cli 203.0.113.50
 rm -f cli/sip_profiles/internal.xml cli/sip_profiles/external.xml cli/sip_profiles/*-ipv6.xml
-phone_profile() { # extra gateway XML (part 5 adds one through node B)
+phone_profile() { # extra gateway XML (part 5 adds a second one for 1000)
   cat > cli/sip_profiles/phone.xml <<Y
 <profile name="phone"><gateways>
 <gateway name="fsbc"><param name="username" value="1000"/><param name="password" value="CHANGE-ME-NOW"/>
@@ -218,14 +192,6 @@ cat > car/directory/default/acct-a.xml <<'Y'
   </user>
 </include>
 Y
-cat > car/directory/default/acct-a2.xml <<'Y'
-<include>
-  <user id="acct-a2">
-    <params><param name="password" value="CHANGE-ME"/></params>
-    <variables><variable name="user_context" value="public"/></variables>
-  </user>
-</include>
-Y
 cat > car/dialplan/public.xml <<'Y'
 <include>
 <context name="public">
@@ -245,10 +211,9 @@ cat > car/dialplan/public.xml <<'Y'
 </include>
 Y
 
-# One file for both nodes; the addresses come from the environment (docs/two-node.md)
 cat > freesbc.yaml <<'Y'
-public: {ip: "${PUBLIC_IP}"}
-private: {ip: "${PRIVATE_IP}"}
+public: {ip: 203.0.113.7}
+private: {ip: 10.77.0.2}
 rtp: 20000-20999
 edge:
   switch: [10.77.0.10:5060]
@@ -274,14 +239,10 @@ fs() { # name, network, ip, config dir
 fs carrier $P-pub 203.0.113.60 car
 # Create, attach both networks, then start: FreeSBC checks at startup that both bind
 # addresses are assigned to a local interface.
-sbc() { # container suffix, private ip, public ip
-  docker create --name $P-$1 --network $P-priv --ip $2 -e PRIVATE_IP=$2 -e PUBLIC_IP=$3 -v "$WORK":/w:ro \
-    --entrypoint /w/freesbc alpine:3 run -c /w/freesbc.yaml >/dev/null
-  docker network connect --ip $3 $P-pub $P-$1
-  docker start $P-$1 >/dev/null
-}
-sbc sbc 10.77.0.2 203.0.113.7
-sbc sbcb 10.77.0.3 203.0.113.8
+docker create --name $P-sbc --network $P-priv --ip 10.77.0.2 -v "$WORK":/w:ro \
+  --entrypoint /w/freesbc alpine:3 run -c /w/freesbc.yaml >/dev/null
+docker network connect --ip 203.0.113.7 $P-pub $P-sbc
+docker start $P-sbc >/dev/null
 fs switch $P-priv 10.77.0.10 sw
 fs phone $P-pub 203.0.113.50 cli
 docker run -d --name $P-probe --network $P-priv --ip 10.77.0.99 alpine:3 sleep 3600 >/dev/null
@@ -293,8 +254,7 @@ wait_for ready phone 'phone[[:space:]]+profile.*RUNNING' || { echo "FAIL  phone 
 for c in switch phone carrier; do fsx $c 'sofia global siptrace on' >/dev/null; fsx $c 'console loglevel 7' >/dev/null; done
 echo "FreeSWITCH: $(fsx switch version | head -1)"
 gw_up() { fsx_has "$1" "sofia status gateway $2" 'State[[:space:]]+REGED'; }
-WAIT=120 wait_for gw_up switch carrier-a-n1 || { echo "retrying carrier-a registration"; fsx switch 'sofia profile external killgw carrier-a-n1' >/dev/null; fsx switch 'sofia profile external rescan' >/dev/null; WAIT=90 wait_for gw_up switch carrier-a-n1; }
-WAIT=120 wait_for gw_up switch carrier-a-n2 || { fsx switch 'sofia profile external killgw carrier-a-n2' >/dev/null; fsx switch 'sofia profile external rescan' >/dev/null; WAIT=90 wait_for gw_up switch carrier-a-n2; }
+WAIT=120 wait_for gw_up switch carrier-a || { echo "retrying carrier-a registration"; fsx switch 'sofia profile external killgw carrier-a' >/dev/null; fsx switch 'sofia profile external rescan' >/dev/null; WAIT=90 wait_for gw_up switch carrier-a; }
 WAIT=120 wait_for gw_up phone fsbc || { fsx phone 'sofia profile phone killgw fsbc' >/dev/null; fsx phone 'sofia profile phone rescan' >/dev/null; WAIT=90 wait_for gw_up phone fsbc; }
 
 # --- 1. clients -----------------------------------------------------------
@@ -310,7 +270,7 @@ fsx switch 'originate user/1000@203.0.113.7 &playback(tone_stream://%(2000,0,440
 check "switch -> registered client call rang the phone (via the stored Contact)" has phone 'PHONE-SIM incoming to=1000'
 
 # --- 2. carriers ----------------------------------------------------------
-check "carrier-a-n1 gateway REGED through FreeSBC node A" fsx_has switch 'sofia status gateway carrier-a-n1' 'State[[:space:]]+REGED'
+check "carrier-a gateway REGED through FreeSBC" fsx_has switch 'sofia status gateway carrier-a' 'State[[:space:]]+REGED'
 check "  ... FreeSBC logged the carrier registration" sbc_has 'carrier registration.*carrier=carrier-a'
 fsx phone 'bgapi originate {origination_uuid=s2,ignore_early_media=true}sofia/gateway/fsbc/15551230001 &playback(tone_stream://%(30000,0,440))' >/dev/null; sleep 6
 check "outbound via carrier-a; carrier saw FreeSBC's public address in Via and Contact" \
@@ -396,10 +356,8 @@ rm -f cli/sip_profiles/phone/zz-limit.xml
 fsx switch 'sofia profile internal flush_inbound_reg 1001@203.0.113.7' >/dev/null
 WAIT=30 wait_for bash -c "[ \"\$(docker exec $P-switch fs_cli -x 'sofia status profile internal reg' | grep -c '^Contact:')\" = 1 ]"
 
-# --- 5. two nodes: restart, stop and drain node A -------------------------
-# Everything above ran through node A. Now the switch has gateways through both nodes
-# (carrier-a-n1/-n2, carrier-b-n1/-n2) and the phone can register through either.
-echo; echo "== two-node failover (docs/two-node.md) =="
+# --- 5. restart, kill and drain FreeSBC ------------------------------------
+echo; echo "== restart, outage and drain =="
 metric() { # container, regex -> value of the first matching sample
   docker exec "$1" wget -qO- --header "Authorization: Basic $(printf 'admin:labpw' | base64)" http://127.0.0.1:8080/metrics | awk -v re="$2" '$0 ~ re {print $2; exit}'
 }
@@ -408,138 +366,98 @@ gw_status() { fsx switch "sofia status gateway $1" | awk '$1=="Status" {print $2
 gw_is() { [ "$(gw_status "$1")" = "$2" ]; }
 gw_reged() { fsx_has switch "sofia status gateway $1" 'State[[:space:]]+REGED'; }
 phone_in() { flog phone | grep -c 'PHONE-SIM incoming'; }
-carrier_calls() { flog carrier | grep -c "CARRIER-SIM got call to=$1"; }
-phone_regate() { # re-register the phone's gateway $1 (fsbc = through A, fsbc-b = through B)
+phone_regate() { # re-register the phone's gateway $1
   fsx phone "sofia profile phone killgw $1" >/dev/null; sleep 1; fsx phone 'sofia profile phone rescan' >/dev/null
   WAIT=60 wait_for gw_up phone "$1"   # the phone's own gateway is REGED (a call needs that, not only the switch's row)
 }
-contact_via() { reg_contacts | grep -q "Contact:.*@$1:5060"; }   # the stored Contact of 1000 names this node
 contact_token() { reg_contacts | sed -n 's/.*fsbc=\([^;>]*\).*/\1/p' | head -1; }
-new_contact_via() { contact_via "$1" && [ "$(contact_token)" != "$2" ]; }
-one_contact_via() { [ "$(reg_contacts | grep -c '^Contact:')" = 1 ] && contact_via "$1"; }
+new_contact() { [ -n "$(contact_token)" ] && [ "$(contact_token)" != "$1" ]; }
+one_new_contact() { [ "$(reg_contacts | grep -c '^Contact:')" = 1 ] && new_contact "$1"; }
 echo_has() { echo "$1" | grep -q "$2"; }
 gt() { [ "$1" -gt "$2" ]; }
-all_gw_up() { gw_is carrier-a-n1 UP && gw_is carrier-a-n2 UP && gw_is carrier-b-n1 UP && gw_is carrier-b-n2 UP; }
+all_gw_up() { gw_is carrier-a UP && gw_is carrier-b UP; }
 no_external_channel() { ! fsx switch 'show channels' | grep -q 'sofia/external'; }
 reject_count() { metric $P-sbc 'invite_rejects_total.*draining'; }
 count_gt_ref() { gt "$(reject_count)" "$1"; }
 
-check "both nodes: carrier-a-n1 and carrier-a-n2 registered, carrier-b-n1 and carrier-b-n2 pinged UP (through their own node)" all_gw_up
-check "node B registered carrier-a-n2 (own carrier account acct-a2)" sbcb_has 'carrier registration.*carrier=carrier-a '
+check "carrier-a registered and carrier-b pinged UP (through FreeSBC)" all_gw_up
 
-# 5.1 A restarts and loses its bindings. The switch still holds a Contact with A's old fsbc= token.
+# 5.1 FreeSBC restarts and loses its bindings. The switch still holds a Contact with the old fsbc= token.
 t0=$(date +%s)
 docker restart $P-sbc >/dev/null; sleep 3
 r=$(fsx switch 'originate user/1000@203.0.113.7 &playback(tone_stream://%(2000,0,440))' 2>&1); t1=$(date +%s)
-check "stale Contact (node A restarted, unknown fsbc= token, 404): the call to 1000 fails at once [$r in $((t1-t0))s]" \
+check "stale Contact (FreeSBC restarted, unknown fsbc= token, 404): the call to 1000 fails at once [$r in $((t1-t0))s]" \
   echo_has "$r" UNALLOCATED_NUMBER
 check "  ... in under 20 s" gt 20 $((t1-t0))
 
-# 5.2 media timeout: a carrier call through A bridged to the phone, then A dies
-old=$(contact_token)
+# 5.2 media timeout: a carrier call bridged to the phone, then FreeSBC is killed
 phone_regate fsbc
-WAIT=60 wait_for new_contact_via 10.77.0.2 "$old"   # the stale row is replaced by a fresh registration
-n0=$(phone_in)
-fsx carrier 'bgapi originate {origination_uuid=c9}sofia/carrier/1555010003@203.0.113.7:5060 &playback(tone_stream://%(600000,0,440))' >/dev/null; sleep 6
-check "carrier call through node A is up on both switch profiles (2 channels)" fsx_has switch 'show channels count' '^[[:space:]]*2 total'
-check "  ... and bridged to the phone" gt "$(phone_in)" "$n0"
-tstop=$(date +%s); docker stop $P-sbc >/dev/null
-# 5.3 stop A: the Contact is stale and names a dead node; an INVITE to it times out (about 32 s)
-fsx switch 'bgapi originate user/1000@203.0.113.7 &playback(tone_stream://%(2000,0,440))' >/dev/null
-# the phone moves to node B (client failover: the second gateway registers through B)
-phone_profile '<gateway name="fsbc-b"><param name="username" value="1000"/><param name="password" value="CHANGE-ME-NOW"/>
-<param name="realm" value="203.0.113.7"/><param name="proxy" value="203.0.113.8:5060"/><param name="register" value="true"/>
+# one Contact per AoR: a second registration of 1000 with another Contact replaces the first
+old=$(contact_token)
+phone_profile '<gateway name="fsbc-2"><param name="username" value="1000"/><param name="password" value="CHANGE-ME-NOW"/>
+<param name="realm" value="203.0.113.7"/><param name="proxy" value="203.0.113.7:5060"/><param name="register" value="true"/>
 <param name="expire-seconds" value="3600"/><param name="extension" value="1000"/></gateway>'
 fsx phone 'sofia profile phone rescan' >/dev/null
-WAIT=60 wait_for gw_up phone fsbc-b
-WAIT=60 wait_for contact_via 10.77.0.3
-check "one Contact per AoR: after registering through B the switch holds exactly one Contact for 1000, and it names node B" one_contact_via 10.77.0.3
-# outbound from the agent through B; the first bridge leg is node A, which is dead but may not be pinged DOWN yet
-nc0=$(carrier_calls 15551230001)
-t2=$(date +%s)
-fsx phone 'bgapi originate {origination_uuid=o1,ignore_early_media=true}sofia/gateway/fsbc-b/15551230001 &playback(tone_stream://%(60000,0,440))' >/dev/null
-WAIT=100 wait_for bash -c "[ \"\$(docker exec $P-carrier cat /tmp/log/freeswitch.log | grep -c 'CARRIER-SIM got call to=15551230001')\" -gt $nc0 ]"; t3=$(date +%s)
-check "stop A: agent call to a carrier completes through B (carrier saw acct-a2 and node B's public address) after $((t3-t2))s" \
-  has carrier 'CARRIER-SIM got call to=15551230001 from_user=acct-a2 .*via=203.0.113.8'
-fsx phone 'uuid_kill o1' >/dev/null
-if [ $((t3-t2)) -ge 25 ]; then echo "INFO  carrier-a-n1 was not yet DOWN: the dead node cost an INVITE timeout of $((t3-t2))s before the bridge moved on"
-else echo "INFO  carrier-a-n1 was already DOWN (ping): the bridge skipped it at once ($((t3-t2))s)"; fi
-[ $((t3-t2)) -lt 100 ] || { echo "DIAG  switch log for the outbound call:"; flog switch | grep -E '15551230001|GATEWAY_DOWN|RECOVERY_ON|Ping failed carrier-a-n1|Cannot create' | cut -c1-220 | tail -25;
-  echo "DIAG  phone:"; flog phone | grep -E '^(INVITE|SIP/2.0|REGISTER)|Originate|Cannot create|originate' | cut -c1-200 | tail -30
-  echo "DIAG  node B:"; docker logs $P-sbcb 2>&1 | tail -15 | cut -c1-250; }
-WAIT=60 wait_for has switch 'Standard HANGUP, cause: RECOVERY_ON_TIMER_EXPIRE'
-check "  ... the stale-Contact call placed before the phone moved timed out on the dead node (RECOVERY_ON_TIMER_EXPIRE)" \
-  has switch 'Standard HANGUP, cause: RECOVERY_ON_TIMER_EXPIRE'
-WAIT=90 wait_for gw_is carrier-a-n1 DOWN
-check "gateway ping marked carrier-a-n1 DOWN once node A stopped answering" gw_is carrier-a-n1 DOWN
-r=$(fsx switch 'originate sofia/gateway/carrier-a-n1/15551230009 &echo' 2>&1)
+WAIT=60 wait_for gw_up phone fsbc-2
+WAIT=60 wait_for new_contact "$old"
+check "one Contact per AoR: after a second registration of 1000 the switch holds exactly one Contact, the new one" one_new_contact "$old"
+fsx phone 'sofia profile phone killgw fsbc-2' >/dev/null; phone_profile ""; phone_regate fsbc
+n0=$(phone_in)
+fsx carrier 'bgapi originate {origination_uuid=c9}sofia/carrier/1555010003@203.0.113.7:5060 &playback(tone_stream://%(600000,0,440))' >/dev/null; sleep 6
+check "carrier call is up on both switch profiles (2 channels)" fsx_has switch 'show channels count' '^[[:space:]]*2 total'
+check "  ... and bridged to the phone" gt "$(phone_in)" "$n0"
+tstop=$(date +%s); docker kill $P-sbc >/dev/null   # SIGKILL: no BYE is sent
+# 5.3 the Contact now names a silent address: an INVITE to it times out (about 32 s)
+dead_fails() { flog switch | grep -cE 'Standard HANGUP, cause: (RECOVERY_ON_TIMER_EXPIRE|NORMAL_TEMPORARY_FAILURE)'; }
+nf=$(dead_fails)
+fsx switch 'bgapi originate user/1000@203.0.113.7 &playback(tone_stream://%(2000,0,440))' >/dev/null
+WAIT=100 wait_for bash -c "[ \$(docker exec $P-switch grep -cE 'Standard HANGUP, cause: (RECOVERY_ON_TIMER_EXPIRE|NORMAL_TEMPORARY_FAILURE)' /tmp/log/freeswitch.log) -gt $nf ]"
+check "a call to the registered Contact while FreeSBC is down fails (timeout, or ICMP unreachable from the Docker network)" \
+  gt "$(dead_fails)" "$nf"
+WAIT=90 wait_for gw_is carrier-a DOWN
+check "gateway ping marked carrier-a DOWN once FreeSBC stopped answering" gw_is carrier-a DOWN
+r=$(fsx switch 'originate sofia/gateway/carrier-a/15551230009 &echo' 2>&1)
 check "  ... and a DOWN gateway is skipped at once [$r]" echo_has "$r" GATEWAY_DOWN
-# next carrier calls and agent calls
-n0=$(phone_in)
-fsx carrier 'originate sofia/carrier/1555010004@203.0.113.8:5060 &playback(tone_stream://%(3000,0,440))' >/dev/null; sleep 4
-check "stop A: next inbound carrier call (to node B's public address) reached the switch" has switch 'inbound carrier=carrier-a did=1555010004'
-check "  ... and was bridged to the agent" gt "$(phone_in)" "$n0"
-n0=$(phone_in)
-fsx switch 'originate user/1000@203.0.113.7 &playback(tone_stream://%(2000,0,440))' >/dev/null; sleep 3
-check "stop A: next switch -> agent call rang the phone through node B" gt "$(phone_in)" "$n0"
-fsx phone 'bgapi originate {origination_uuid=s5,ignore_early_media=true}sofia/gateway/fsbc-b/9196 &playback(tone_stream://%(30000,0,440))' >/dev/null; sleep 6
-check "stop A: next agent -> switch call (9196) completed through B" fsx_has switch 'show channels' '9196'
-fsx phone 'uuid_kill s5' >/dev/null
-# 5.2 (cont.): media timeout of the call that was up on A when it died
 WAIT=150 wait_for no_external_channel
 tend=$(date +%s)
-check "media timeout: the carrier call that lost node A was torn down by the switch (rtp-timeout-sec=60) after $((tend-tstop))s" \
+check "media timeout: the carrier call that lost FreeSBC was torn down by the switch (rtp-timeout-sec=60) after $((tend-tstop))s" \
   has switch 'hanging up, cause: MEDIA_TIMEOUT'
 check "  ... within 140 s" gt 140 $((tend-tstop))
 fsx phone 'hupall' >/dev/null; fsx carrier 'hupall' >/dev/null
 
-# 5.4 drain A: new carrier calls go to B, an agent attached to A still takes calls
+# 5.4 FreeSBC is back, then drains: new carrier calls are refused, client calls are not
 docker start $P-sbc >/dev/null; sleep 3
 phone_regate fsbc
-WAIT=60 wait_for contact_via 10.77.0.2
-check "one Contact per AoR: the phone moved back to node A and the switch holds one Contact, naming A" one_contact_via 10.77.0.2
-WAIT=150 wait_for gw_is carrier-a-n1 UP
-check "node A is back: carrier-a-n1 UP" gw_is carrier-a-n1 UP
-WAIT=100 wait_for gw_reged carrier-a-n1
-check "  ... and registered again" gw_reged carrier-a-n1
+WAIT=150 wait_for gw_is carrier-a UP
+check "FreeSBC is back: carrier-a UP" gw_is carrier-a UP
+WAIT=100 wait_for gw_reged carrier-a
+check "  ... and registered again" gw_reged carrier-a
 d0=$(reject_count); d0=${d0:-0}
 r=$(adm $P-sbc POST /api/drain | tail -1)
-check "POST /api/drain on node A [$r]" echo_has "$r" '"draining":true'
-# deterministic 503: this route's first leg is a gateway through A with no ping
-fsx phone 'bgapi originate {origination_uuid=o2,ignore_early_media=true}sofia/gateway/fsbc/15559990001 &playback(tone_stream://%(20000,0,440))' >/dev/null; sleep 8
-check "drain A: bridge failover on 503 (first leg through A refused, second leg through B reached the carrier)" \
-  has carrier 'CARRIER-SIM got call to=15559990001 from_user=acct-a2 .*via=203.0.113.8'
-check "  ... node A counted the refusal (reason draining)" count_gt_ref "$d0"
-fsx phone 'uuid_kill o2' >/dev/null
-# the configured route: carrier-a-n1 (503) or, once the ping saw the 503, GATEWAY_DOWN; either way the call goes through B
-fsx phone 'bgapi originate {origination_uuid=o3,ignore_early_media=true}sofia/gateway/fsbc/15551230002 &playback(tone_stream://%(20000,0,440))' >/dev/null; sleep 8
-check "drain A: agent call to a carrier over the configured route completes via B" \
-  has carrier 'CARRIER-SIM got call to=15551230002 from_user=acct-a2 .*via=203.0.113.8'
-fsx phone 'uuid_kill o3' >/dev/null
+check "POST /api/drain [$r]" echo_has "$r" '"draining":true'
+r=$(fsx phone 'originate {ignore_early_media=true}sofia/gateway/fsbc/15551230002 &echo' 2>&1)
+check "drain: a new agent call to a carrier fails [$r]" bash -c "! echo '$r' | grep -q '^+OK'"
 r=$(fsx carrier 'originate sofia/carrier/1555010005@203.0.113.7:5060 &playback(tone_stream://%(3000,0,440))' 2>&1)
-check "drain A: a new inbound carrier call to node A is refused [$r]" bash -c "! echo '$r' | grep -q '^+OK'"
-n0=$(phone_in)
-fsx carrier 'originate sofia/carrier/1555010006@203.0.113.8:5060 &playback(tone_stream://%(3000,0,440))' >/dev/null; sleep 4
-check "drain A: the same call to node B reaches the switch" has switch 'inbound carrier=carrier-a did=1555010006'
-check "  ... and is bridged to the agent" gt "$(phone_in)" "$n0"
+check "drain: a new inbound carrier call is refused [$r]" bash -c "! echo '$r' | grep -q '^+OK'"
+check "  ... FreeSBC counted the refusals (reason draining)" count_gt_ref "$d0"
 n0=$(phone_in)
 fsx switch 'originate user/1000@203.0.113.7 &playback(tone_stream://%(2000,0,440))' >/dev/null; sleep 3
-check "drain A: an agent attached to A still receives a call from the switch" gt "$(phone_in)" "$n0"
+check "drain: a registered agent still receives a call from the switch" gt "$(phone_in)" "$n0"
 fsx phone 'bgapi originate {origination_uuid=s6,ignore_early_media=true}sofia/gateway/fsbc/9196 &playback(tone_stream://%(30000,0,440))' >/dev/null; sleep 6
-check "drain A: an agent call from the phone through A to the switch (9196) is still admitted" fsx_has switch 'show channels' '9196'
+check "drain: an agent call from the phone to the switch (9196) is still admitted" fsx_has switch 'show channels' '9196'
 fsx phone 'uuid_kill s6' >/dev/null
-WAIT=60 wait_for gw_is carrier-a-n1 DOWN
-check "gateway ping: OPTIONS 503 from the draining node marks carrier-a-n1 DOWN" has switch 'Ping failed carrier-a-n1 with code 503'
-check "  ... carrier-a-n1 Status is DOWN" gw_is carrier-a-n1 DOWN
-check "  ... carrier-b-n1 (register=false, register-proxy set) goes DOWN with it" has switch 'Ping failed carrier-b-n1 with code 503'
-check "  ... client Contacts on A are unaffected: the OPTIONS ping to the phone's Contact is still answered" \
+WAIT=60 wait_for gw_is carrier-a DOWN
+check "gateway ping: OPTIONS 503 from the draining FreeSBC marks carrier-a DOWN" has switch 'Ping failed carrier-a with code 503'
+check "  ... carrier-a Status is DOWN" gw_is carrier-a DOWN
+check "  ... carrier-b (register=false, register-proxy set) goes DOWN with it" has switch 'Ping failed carrier-b with code 503'
+check "  ... client Contacts are unaffected: the OPTIONS ping to the phone's Contact is still answered" \
   fsx_has switch 'sofia status profile internal reg' 'Ping-Status:.*Reachable'
 r=$(adm $P-sbc DELETE /api/drain | tail -1)
-check "DELETE /api/drain on node A [$r]" echo_has "$r" '"draining":false'
-WAIT=120 wait_for gw_is carrier-a-n1 UP
-check "  ... the next ping succeeds and carrier-a-n1 is UP" gw_is carrier-a-n1 UP
-WAIT=100 wait_for gw_reged carrier-a-n1
-check "  ... and registered" gw_reged carrier-a-n1
+check "DELETE /api/drain [$r]" echo_has "$r" '"draining":false'
+WAIT=120 wait_for gw_is carrier-a UP
+check "  ... the next ping succeeds and carrier-a is UP" gw_is carrier-a UP
+WAIT=100 wait_for gw_reged carrier-a
+check "  ... and registered" gw_reged carrier-a
 
 echo; [ $fail = 0 ] && echo "ALL PASS" || echo "SOME CHECKS FAILED"
 exit $fail

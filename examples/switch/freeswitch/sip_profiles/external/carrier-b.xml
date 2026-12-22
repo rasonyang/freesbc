@@ -1,0 +1,16 @@
+<include>
+  <!-- Second carrier line, IP-authenticated (no registration), through FreeSBC;
+       used for failover. The carrier allowlists FreeSBC's public.ip.
+         edge.carriers: { carrier-b: "203.0.113.60:5061" } -->
+  <gateway name="carrier-b">
+    <param name="proxy" value="203.0.113.60:5061"/>
+    <param name="outbound-proxy" value="$${freesbc_ip}:5060"/>
+    <!-- The gateway ping (OPTIONS) goes to register-proxy, not to outbound-proxy; with
+         no register-proxy it goes straight to the carrier, around FreeSBC. Set it even
+         though register is false. -->
+    <param name="register-proxy" value="$${freesbc_ip}:5060"/>
+    <param name="register" value="false"/>
+    <!-- OPTIONS health check of the path through FreeSBC. -->
+    <param name="ping" value="15"/>
+  </gateway>
+</include>
