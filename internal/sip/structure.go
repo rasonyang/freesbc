@@ -6,10 +6,9 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// Structural caps of one SIP message (issue #405). MaxReadSize bounds a
-// message's bytes, not its shape: 24 KiB holds thousands of two-byte
-// headers, hundreds of Via entries or one header of 24 KiB, each of which
-// the next hop parses again. These cap the shape.
+// Structural caps of one SIP message. MaxReadSize bounds a message's bytes,
+// not its shape: 24 KiB holds thousands of two-byte headers, hundreds of Via
+// entries or one header of 24 KiB, each of which the next hop parses again.
 //
 // They count what sipgo parsed, which is what a proxy forwards: sipgo
 // writes one header line per parsed header, so a comma-separated Via,
@@ -85,8 +84,7 @@ var limitMax = [NumLimits]int{
 	limitHeaders:     maxHeaders,
 }
 
-// String is the limit's name: none, via, route, record_route, header_line or
-// headers.
+// String is the limit's name.
 func (l Limit) String() string {
 	if l < 0 || l >= NumLimits {
 		return "unknown"

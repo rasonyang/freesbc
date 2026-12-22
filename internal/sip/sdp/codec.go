@@ -36,13 +36,12 @@ func HasMedia(in []Codec) bool {
 //     actually generate). That narrowed form is what must reach the
 //     original offerer.
 //
-// It fails with ErrNoCommonCodec when nothing usable is shared (a list
-// that intersected down to telephone-event alone counts as nothing: it
-// would "succeed" and then carry silence), and with ErrRenumbered when a
-// codec both sides named sits on different payload numbers — some stacks
-// use the SHOULD's latitude to renumber, and honouring that would mean
-// rewriting the PT byte of every RTP packet. Refusing is this package's
-// policy, not an RFC requirement.
+// It fails with ErrNoCommonCodec when nothing usable is shared, telephone-event
+// alone included (see HasMedia), and with ErrRenumbered when a codec both
+// sides named sits on different payload numbers — some stacks use the
+// SHOULD's latitude to renumber, and honouring that would mean rewriting the
+// PT byte of every RTP packet. Refusing is this package's policy, not an RFC
+// requirement.
 func Negotiate(offer, answer []Codec) ([]Codec, error) {
 	// One encoding may sit on several payload numbers in an offer
 	// (RFC 3264 §6.1: opus on 111 and on 96 with other parameters), so a
@@ -50,9 +49,9 @@ func Negotiate(offer, answer []Codec) ([]Codec, error) {
 	// renumbered only when its encoding was offered and none of the
 	// numbers the offer gave that encoding is the one it answered on.
 	//
-	// Codec lists are short (Parse caps them at MaxCodecs), so the offer
-	// is scanned linearly and the answer accepted on each payload number
-	// is kept in a fixed table: no map and no key string per codec.
+	// Codec lists are short (MaxCodecs), so the offer is scanned linearly
+	// and the answer accepted on each payload number is kept in a fixed
+	// table: no map and no key string per codec.
 	var byPT [256]int32 // 1 + index in answer of the codec accepted on that PT; 0 = none
 	for i, a := range answer {
 		at, enc := offered(offer, a)

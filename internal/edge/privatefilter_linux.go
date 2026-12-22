@@ -13,14 +13,14 @@ import (
 
 // Linux's weak host model delivers a datagram for any local address on any
 // interface, so a datagram addressed to private.ip and sent into the public
-// NIC reaches the private socket, where a spoofed switch source is believed
-// (issue #90). SO_BINDTODEVICE would fix that too, but it pins the send path
-// to the private interface as well: a switch node that is not reachable
-// there would then look like a silent one and hide the transport error the
-// passive failover relies on. The private socket therefore carries a classic
-// BPF receive filter on the ingress device instead: only datagrams that
-// arrived on the interface owning private.ip (or were delivered locally, for
-// a co-located switch) are queued, and the send path is untouched.
+// NIC reaches the private socket, where a spoofed switch source is believed.
+// SO_BINDTODEVICE would fix that too, but it pins the send path to the
+// private interface as well: a switch node that is not reachable there would
+// then look like a silent one and hide the transport error the passive
+// failover relies on. The private socket therefore carries a classic BPF
+// receive filter on the ingress device instead: only datagrams that arrived
+// on the interface owning private.ip (or were delivered locally, for a
+// co-located switch) are queued.
 //
 // The filter reads skb->dev->ifindex: the kernel's SKF_AD_IFINDEX loads the
 // device, not the original skb->skb_iif (see convert_skb_access in
@@ -36,11 +36,10 @@ import (
 // traffic on the same NIC, so an ingress-interface rule could not separate the
 // sides, and the switch is told apart by its source IP in readFilter instead.
 
-// privateSocketFilter is a variable so the wiring test can observe that
-// openListener asks for the filter on udp-private and nowhere else; see the
-// same seam on media.listenUDP. It returns a net.ListenConfig.Control that
-// installs the ingress filter on the private socket, with ifname the
-// interface that owns private.ip.
+// privateSocketFilter returns a net.ListenConfig.Control that installs the
+// ingress filter on the private socket; ifname is the interface that owns
+// private.ip. It is a variable so the wiring test can observe that
+// openListener asks for the filter on udp-private and nowhere else.
 var privateSocketFilter = func(ifname string) (func(network, address string, c syscall.RawConn) error, error) {
 	priv, err := net.InterfaceByName(ifname)
 	if err != nil {
@@ -77,9 +76,8 @@ func attachFilter(prog []unix.SockFilter) func(network, address string, c syscal
 	}
 }
 
-// ifindexFilter is the BPF program: load the ingress device index and
-// accept when it equals one of ifindexes; every other datagram is dropped
-// before it can be queued to the socket.
+// ifindexFilter is the BPF program: accept when the ingress device index
+// equals one of ifindexes, drop every other datagram.
 func ifindexFilter(ifindexes ...int) ([]unix.SockFilter, error) {
 	// 0:              ld  skb->dev->ifindex
 	// 1..n:           jeq ifindexes[i] -> accept, else the next test
@@ -88,8 +86,6 @@ func ifindexFilter(ifindexes ...int) ([]unix.SockFilter, error) {
 	insns := make([]bpf.Instruction, 0, len(ifindexes)+3)
 	insns = append(insns, bpf.LoadExtension{Num: bpf.ExtInterfaceIndex})
 	for i, idx := range ifindexes {
-		// A match skips to the accept; a miss falls through to the next
-		// test, and the last test's miss skips the accept to the drop.
 		jf := uint8(0)
 		if i == len(ifindexes)-1 {
 			jf = 1

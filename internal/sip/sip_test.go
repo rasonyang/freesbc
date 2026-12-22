@@ -127,7 +127,6 @@ func TestSameAddrExactMatch(t *testing.T) {
 	}
 }
 
-// audit: P2-SIP-004
 // A read belongs to a listener only when the transport and the address both
 // match. A wildcard bind matches any host on its port, but only for its own
 // transport: a WebSocket (TCP) read on the private UDP bind's port number
@@ -152,7 +151,6 @@ func TestSameListener(t *testing.T) {
 	}
 }
 
-// audit: P2-SIP-007
 // TestDefaultPort pins the RFC 3261 defaults and RFC 7118 §5's HTTP ports
 // for SIP over WebSocket: 80 for ws, 443 for wss.
 func TestDefaultPort(t *testing.T) {
@@ -337,7 +335,6 @@ func TestReadFilterDoesNotCapByteStreams(t *testing.T) {
 	}
 }
 
-// audit: P2-SIP-002
 // The cap planes use must be reachable: sipgo reads into a buffer of
 // TransportBufferReadSize bytes, so a cap at or above it never fires. A
 // read longer than the cap and no longer than that buffer is dropped.
@@ -459,7 +456,6 @@ func TestTeardownRequestAndContactOrSource(t *testing.T) {
 	}
 }
 
-// audit: P2-SIP-005
 // The teardown follows the route set: loose routers become Route headers
 // and the request goes to the first of them; a strict router becomes the
 // Request-URI with the remote target appended as the last Route; the
@@ -533,7 +529,6 @@ func TestTeardownRequestRouteSet(t *testing.T) {
 	}
 }
 
-// audit: P2-SIP-001
 // A 2xx to REGISTER lists every binding of the AoR. With a matcher, only
 // this binding's Contact is read; values are delta-seconds, so a negative
 // or malformed one is skipped and an oversized one clamped to 2**32-1.
@@ -568,7 +563,6 @@ func TestGrantedExpiresPerBinding(t *testing.T) {
 	}
 }
 
-// audit: P2-SIP-001
 func TestDeltaSeconds(t *testing.T) {
 	for v, want := range map[string]time.Duration{"0": 0, "3600": time.Hour, " 60 ": time.Minute, "4294967296": maxDeltaSeconds * time.Second} {
 		if got, ok := DeltaSeconds(v); !ok || got != want {

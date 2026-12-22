@@ -17,14 +17,9 @@ import (
 
 // mediaSession is one call's anchored media. Exactly one of rtp and webrtc
 // is set: a plain SIP phone gets an RTP↔RTP relay, a browser gets a
-// DTLS-SRTP leg on the public side.
-//
-// The two are kept as distinct types rather than hidden behind one
-// interface because their packet paths genuinely differ — four sockets
-// with symmetric latching versus one ICE-muxed socket — and an interface
-// wide enough to cover both would have to expose that difference anyway.
-// What they DO share is this wrapper's lifecycle contract, which is the
-// part the signaling plane actually depends on.
+// DTLS-SRTP leg on the public side. They are distinct types rather than one
+// interface because their packet paths differ: four sockets with symmetric
+// latching versus one ICE-muxed socket.
 type mediaSession struct {
 	rtp    *media.Session
 	webrtc *media.WebRTCSession
@@ -36,15 +31,14 @@ type mediaSession struct {
 	publicPort  int
 	privatePort int
 
-	// mu guards codecs and applied, which the INVITE path, re-INVITEs from
-	// either side and the logs all touch.
+	// mu guards codecs and applied.
 	mu sync.Mutex
-	// codecs is the list negotiated for this call, for logs and metrics.
+	// codecs is the list negotiated for this call.
 	codecs []sdp.Codec
 	// applied is the media address each side was last pointed at from
-	// signaling, indexed by plane. It is what tells an answer or re-offer
-	// that MOVES a side's media (which re-arms the latch) from one that
-	// restates it (which must not: re-latching mid-call drops audio).
+	// signaling, indexed by plane. It tells an answer or re-offer that MOVES
+	// a side's media (which re-arms the latch) from one that restates it
+	// (which must not: re-latching mid-call drops audio).
 	applied [2]netip.AddrPort
 
 	closeOnce sync.Once
@@ -57,7 +51,6 @@ func (m *mediaSession) negotiated() []sdp.Codec {
 	return m.codecs
 }
 
-// setNegotiated records a newly agreed codec list.
 func (m *mediaSession) setNegotiated(cs []sdp.Codec) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -85,9 +78,8 @@ func (m *mediaSession) Close() error {
 	return nil
 }
 
-// Done is closed when the media session ends — including by its own
-// silence watchdog, which is how a call whose signaling was lost still
-// gets reclaimed.
+// Done is closed when the media session ends, including by its own silence
+// watchdog, which reclaims a call whose signaling was lost.
 func (m *mediaSession) Done() <-chan struct{} {
 	if m.webrtc != nil {
 		return m.webrtc.Done()
@@ -114,10 +106,8 @@ func (m *mediaSession) Cause() media.CloseCause {
 // IsWebRTC reports whether the public leg is a browser leg.
 func (m *mediaSession) IsWebRTC() bool { return m.webrtc != nil }
 
-// rtpLeg returns the plain RTP↔RTP relay behind this session. It fails
-// when the session is a browser leg instead, so a caller whose correctness
-// rests on "this leg is never WebRTC" states that invariant and has it
-// checked rather than dereferencing a nil.
+// rtpLeg returns the plain RTP↔RTP relay behind this session, or an error
+// when the session is a browser leg.
 func (m *mediaSession) rtpLeg() (*media.Session, error) {
 	if m.rtp == nil {
 		return nil, errors.New("proxy: expected a plain RTP session, got a WebRTC leg")
@@ -125,29 +115,25 @@ func (m *mediaSession) rtpLeg() (*media.Session, error) {
 	return m.rtp, nil
 }
 
-// offerResult is what buildUpstreamOffer produces: the SDP to send on and
-// the dialog it belongs to.
+// offerResult is the SDP to send on for one offer and the dialog it belongs to.
 type offerResult struct {
-	// dialog owns the media session this offer allocated, the o= identity
-	// its bodies are built with and the answer already sent. The offer
-	// result itself is per-exchange; the dialog outlives it.
+	// dialog owns the media session this offer allocated and outlives the
+	// offerResult, which is per-exchange.
 	dialog *dialog
 
 	sdp []byte
-	// offer is the parsed offer this exchange is answering — the public
-	// client's for an outbound call, FreeSWITCH's for an inbound one. It
-	// is retained so the answer can be built with the same media-section
-	// count (RFC 3264 §6) and intersected against the right codec list.
+	// offer is the parsed offer this exchange is answering: the public
+	// client's for an outbound call, FreeSWITCH's for an inbound one. The
+	// answer is built with the same media-section count (RFC 3264 §6) and
+	// intersected against its codec list.
 	offer *sdp.Session
 }
 
 var (
-	// errNoUsableCodec maps to 488: the two sides share no codec and
-	// FreeSBC does not transcode.
+	// errNoUsableCodec maps to 488: the two sides share no codec.
 	errNoUsableCodec = errors.New("proxy: no usable codec in common")
-	// errRenumbered maps to 488 as well: an answerer that renumbered a
-	// payload type would need every RTP packet's PT byte rewritten, which
-	// is transcoding-adjacent work this phase does not do.
+	// errRenumbered maps to 488: an answerer that renumbered a payload type
+	// would need every RTP packet's PT byte rewritten.
 	errRenumbered = errors.New("proxy: answer renumbered a payload type")
 )
 
@@ -164,10 +150,9 @@ func negotiateError(err error) error {
 // RTP offer FreeSWITCH will see, allocating the media session behind it.
 //
 // The upstream body is CONSTRUCTED, never derived: nothing is copied from
-// the public offer except the negotiated codec list. That is what makes
-// "do not pass browser ICE candidates to FreeSWITCH" and "FreeSWITCH never
-// learns the public endpoint's address" structural properties rather than
-// a list of attributes someone remembered to strip.
+// the public offer except the negotiated codec list and the direction. So
+// FreeSWITCH structurally cannot see browser ICE candidates or the public
+// endpoint's address.
 //
 // src is the IP the client's INVITE came from (see allocateRTP).
 func (s *Server) buildUpstreamOffer(ctx context.Context, d *dialog, offerBody []byte, src netip.Addr) (*offerResult, error) {
@@ -199,8 +184,8 @@ func (s *Server) buildUpstreamOffer(ctx context.Context, d *dialog, offerBody []
 		return nil, err
 	}
 	sess.codecs = codecs
-	// From here the session belongs to the dialog: every failure below
-	// leaves it to the dialog's own end(), which is the single teardown.
+	// From here the session belongs to the dialog, whose end() is the
+	// single teardown for every failure below.
 	if err := d.attach(sess); err != nil {
 		return nil, err
 	}
@@ -213,10 +198,8 @@ func (s *Server) buildUpstreamOffer(ctx context.Context, d *dialog, offerBody []
 		}
 	}
 
-	// A fresh session identity: the upstream body is FreeSBC's own offer,
-	// not a relay of the client's, so it must not reuse the client's o=
-	// line (which would leak the client's session id and, in some stacks,
-	// its address).
+	// A fresh session identity: reusing the client's o= line would leak its
+	// session id and, in some stacks, its address.
 	id, version := d.nextOrigin(planePrivate)
 	body, err := sdp.Build{
 		Address:        s.topo.privateMediaIP,
@@ -235,11 +218,6 @@ func (s *Server) buildUpstreamOffer(ctx context.Context, d *dialog, offerBody []
 // allocateRTP builds the RTP↔RTP session for a plain SIP phone: side A in
 // the public plane, side B in the private one.
 //
-// With the shared socket (single-IP layout) both pools bind one address over
-// the one range, so a call takes two pairs from it and each pool's sweep moves
-// on past a port the other holds; sessionLimit counts half the range so
-// overload is refused before ports run out.
-//
 // src is the IP the phone's SIP came from; pin (a registered client, not a
 // carrier) sends its early media to src rather than to the address its SDP
 // names.
@@ -248,17 +226,16 @@ func (s *Server) allocateRTP(offer *sdp.Session, src netip.Addr, pol srtpPolicy,
 		return nil, errSDESInsecure
 	}
 	sess, err := media.AllocateAcross(s.pubPool, s.privPool, media.SessionConfig{
-		// Loose latching on the PUBLIC leg (media.LatchLoose, the config
-		// name for "symmetric RTP"): a phone behind a hard NAT cannot be
-		// trusted to signal the source address its RTP actually comes from
-		// — some put an unroutable fake IP in c=/Via and send from the
-		// NATed one — so a source signalling never named is still
-		// accepted and fixes the send-destination. It is only a fallback,
-		// though: a later packet from the exact SDP address, or from the
+		// Loose latching on the PUBLIC leg ("symmetric RTP"): a phone behind
+		// a hard NAT cannot be trusted to signal the source address its RTP
+		// actually comes from (some put an unroutable fake IP in c=/Via and
+		// send from the NATed one), so a source signalling never named is
+		// still accepted and fixes the send-destination. It is only a
+		// fallback: a later packet from the exact SDP address, or from the
 		// IP the phone's SIP came from, takes the latch back from whoever
-		// sent first (media.latchRank, P2-EDG-001). The PRIVATE leg stays
-		// strict: FreeSWITCH's signalled address over wg0 is trustworthy,
-		// and strict mode already tolerates a NAT-rewritten port.
+		// sent first (media.latchRank). The PRIVATE leg stays strict:
+		// FreeSWITCH's signalled address is trustworthy, and strict mode
+		// already tolerates a NAT-rewritten port.
 		Latch: [2]media.LatchMode{media.LatchLoose, media.LatchStrict},
 		Log:   log,
 	})
@@ -299,9 +276,9 @@ func (s *Server) parseSDP(body []byte) (*sdp.Session, error) {
 }
 
 // allocateWebRTC builds the browser leg and its private RTP pair, and
-// starts ICE/DTLS in the background so the SDP answer can go out
-// immediately — the browser cannot begin its connectivity checks until it
-// has our ICE credentials, so waiting here would deadlock.
+// starts ICE/DTLS in the background: the browser cannot begin its
+// connectivity checks until it has our ICE credentials from the SDP answer, so
+// waiting here would deadlock.
 func (s *Server) allocateWebRTC(ctx context.Context, offer *sdp.Session, log *slog.Logger) (*mediaSession, error) {
 	a := offer.Audio
 	iceDisconnected, iceFailed := s.iceTimeouts()
@@ -333,9 +310,8 @@ func (s *Server) allocateWebRTC(ctx context.Context, offer *sdp.Session, log *sl
 		_ = leg.Close()
 		return nil, err
 	}
-	// Establishment runs on its own context, not the request's: the
-	// INVITE transaction finishes as soon as the answer is sent, long
-	// before the browser has finished ICE.
+	// Its own context, not the request's: the INVITE transaction finishes
+	// as soon as the answer is sent, long before ICE does.
 	s.startWebRTC(context.WithoutCancel(ctx), sess, a.Fingerprint)
 	return &mediaSession{
 		webrtc:      sess,
@@ -345,15 +321,10 @@ func (s *Server) allocateWebRTC(ctx context.Context, offer *sdp.Session, log *sl
 }
 
 // startWebRTC starts a browser leg's ICE/DTLS establishment (bounded by
-// the leg's 30 s default deadline) and, in the background, waits for it:
-// on success the relay runs and "webrtc media established" is logged; on
+// the leg's 30 s default deadline) and waits for it in the background. On
 // failure the session is closed, which ends the dialog through its Done
-// channel, and the failure is counted. It is the one establishment path
-// for both directions of a browser call — the browser's own offer
-// (allocateWebRTC) and the browser's answer to FreeSBC's offer
-// (startOfferedWebRTC).
-//
-// fingerprint is the browser's signalled a=fingerprint.
+// channel, and the failure is counted. fingerprint is the browser's
+// signalled a=fingerprint.
 func (s *Server) startWebRTC(ctx context.Context, sess *media.WebRTCSession, fingerprint *sdp.Fingerprint) {
 	leg := sess.Leg()
 	leg.Start(ctx, 0)
@@ -366,8 +337,7 @@ func (s *Server) startWebRTC(ctx context.Context, sess *media.WebRTCSession, fin
 		// The a=fingerprint from signaling is the only thing binding the
 		// DTLS peer to the call. The handshake already refused a
 		// mismatched peer (sess.Start then fails with
-		// ErrFingerprintMismatch); this re-check is defence in depth, and
-		// the relay carries no media for a leg that was never verified.
+		// ErrFingerprintMismatch); this re-check is defence in depth.
 		if fingerprint != nil {
 			if err := leg.VerifyFingerprint(fingerprint.Hash, fingerprint.Value); err != nil {
 				// The message deliberately does not echo either
@@ -388,10 +358,8 @@ func (s *Server) startWebRTC(ctx context.Context, sess *media.WebRTCSession, fin
 
 // allocateOfferedWebRTC builds the browser leg for a call placed TO a
 // browser: an offerer leg on the public pool and its private RTP pair.
-// Nothing is started — the browser's ICE credentials, DTLS role and
-// fingerprint arrive only in its answer, and startOfferedWebRTC takes it
-// from there. Until then the leg has its socket and local credentials,
-// which is all the offer needs.
+// Nothing is started: the browser's ICE credentials, DTLS role and
+// fingerprint arrive only in its answer (startOfferedWebRTC).
 func (s *Server) allocateOfferedWebRTC(log *slog.Logger) (*media.WebRTCSession, error) {
 	iceDisconnected, iceFailed := s.iceTimeouts()
 	leg, err := media.NewWebRTCLeg(s.pubPool, media.WebRTCLegConfig{
@@ -421,10 +389,9 @@ func (s *Server) allocateOfferedWebRTC(log *slog.Logger) (*media.WebRTCSession, 
 var errNotWebRTCAnswer = errors.New("proxy: answer to a WebRTC offer is not a DTLS-SRTP answer with a=rtcp-mux")
 
 // checkOfferedWebRTC validates a browser's answer to FreeSBC's DTLS-SRTP
-// offer: it must be a complete WebRTC body (ICE credentials, fingerprint,
-// secure profile), with a=rtcp-mux — the leg is one ICE component, so an
-// answer that declined the mux FreeSBC offered cannot be served — and a
-// DTLS role an answer may take.
+// offer: a complete WebRTC body, with a=rtcp-mux (the leg is one ICE
+// component, so an answer that declined the mux cannot be served) and a DTLS
+// role an answer may take.
 func checkOfferedWebRTC(answer *sdp.Session) error {
 	a := answer.Audio
 	if !a.WebRTC() || !a.RTCPMux {
@@ -452,7 +419,6 @@ func (s *Server) startOfferedWebRTC(sess *media.WebRTCSession, answer *sdp.Sessi
 	if err := sess.Leg().SetRemote(r); err != nil {
 		return fmt.Errorf("proxy: browser answer: %w", err)
 	}
-	// Start is a no-op on a leg already started by an earlier answer.
 	s.startWebRTC(context.Background(), sess, a.Fingerprint)
 	return nil
 }
@@ -462,15 +428,13 @@ func (s *Server) startOfferedWebRTC(sess *media.WebRTCSession, answer *sdp.Sessi
 // To tag) sends a body.
 //
 // Every fork's answer is its own (RFC 3264 §6): negotiated against the
-// ORIGINAL offer — never against a previous fork's agreement, whose narrow
-// taste must not cost this one its codecs — built with the fork's own o=
-// identity, and restated byte for byte whenever the same fork repeats it.
-// Whichever fork's answer was seen last is the one the anchored media
-// follows, so a 2xx from a fork that is not the one ringing re-points the
-// media to the address it signalled.
+// ORIGINAL offer, never against a previous fork's agreement, built with the
+// fork's own o= identity, and restated byte for byte whenever the same fork
+// repeats it. The anchored media follows the fork whose answer was seen last,
+// so a 2xx from a fork that is not the one ringing re-points it.
 //
 // A nil body with a nil error means there is nothing to put in the relayed
-// response (a body-less provisional).
+// response.
 func (s *Server) forkAnswer(l *inviteLeg, res *sip.Response) ([]byte, error) {
 	d := l.dialog()
 	f := d.fork(fsip.ToTag(res))
@@ -478,10 +442,9 @@ func (s *Server) forkAnswer(l *inviteLeg, res *sip.Response) ([]byte, error) {
 		return nil, nil
 	}
 	if prev := d.forkAnswer(f); prev != nil {
-		// A restated answer (the 200 echoing a body-bearing 183, say): the
-		// body this fork already has — re-negotiating would re-latch media
-		// under it. An offer whose answer is still owed has no media to
-		// follow yet.
+		// A restated answer (the 200 echoing a body-bearing 183, say):
+		// re-negotiating would re-latch media under it. An offer whose answer
+		// is still owed has no media to follow yet.
 		if !d.owedOnFork(f) {
 			s.followFork(l, f)
 		}
@@ -532,9 +495,8 @@ func (s *Server) negotiateFork(l *inviteLeg, f *earlyFork, answerBody []byte) ([
 		}
 	case l.callee != calleeUpstream:
 		// A carrier leg, and a client leg that was not offered WebRTC, is
-		// always the plain RTP relay — checked rather than assumed,
-		// because reaching into the wrong leg would be a nil dereference
-		// on the call path.
+		// always the plain RTP relay: checked, because the wrong leg would be
+		// a nil dereference on the call path.
 		if _, err := sess.rtpLeg(); err != nil {
 			return nil, err
 		}
@@ -638,12 +600,10 @@ func (s *Server) followFork(l *inviteLeg, f *earlyFork) {
 //
 // Seeding the latch is what lets the side's first packet be accepted and
 // gives the reverse direction a destination. When the side was already
-// pointed somewhere else — another fork's answer, a failed gateway, a
-// re-offer that moved the far end's port — the latch is re-armed first:
-// once latched, an unsolicited packet cannot move it, and neither can a
-// plain seed, so an authorised change of address has to say so. An answer
-// that restates the address the side already follows leaves the latch
-// alone.
+// pointed somewhere else (another fork's answer, a re-offer that moved the
+// far end's port), the latch is re-armed first: once latched, neither an
+// unsolicited packet nor a plain seed can move it. An answer that restates
+// the address the side already follows leaves the latch alone.
 func (s *Server) pointMedia(sess *mediaSession, p plane, remote, rtcp netip.AddrPort) {
 	sess.mu.Lock()
 	prev := sess.applied[p]
@@ -673,8 +633,7 @@ func (s *Server) pointMedia(sess *mediaSession, p plane, remote, rtcp netip.Addr
 	if rtcp.IsValid() {
 		sess.rtp.SetRTCPRemote(side, rtcp)
 	}
-	// Start is idempotent: the first anchored answer starts the relay, and
-	// every later one (another fork, another gateway) is a no-op.
+	// Idempotent: a later answer (another fork) starts nothing new.
 	sess.rtp.Start()
 }
 
@@ -682,21 +641,17 @@ func (s *Server) pointMedia(sess *mediaSession, p plane, remote, rtcp netip.Addr
 // FROM FreeSWITCH: the private body is the offer, and the client sees a
 // constructed public one.
 //
-// toBrowser selects the public leg's shape. A UDP phone gets a plain RTP↔RTP relay and an RTP/AVP offer. A client
-// registered over ws or wss is a browser, which accepts only DTLS-SRTP: it
-// gets an offerer WebRTC leg on the public pool and an offer with the
-// browser-facing block — UDP/TLS/RTP/SAVPF, a=ice-lite, one host
-// candidate at the public media address, FreeSBC's a=fingerprint,
-// a=rtcp-mux and a=setup:actpass. That leg is allocated here, so the offer
-// carries its local credentials and socket, but it starts only when the
-// browser's answer arrives (negotiateFork → startOfferedWebRTC). The
-// caller must not ask for a browser leg while WebRTC is not enabled:
-// there is no DTLS identity to offer (inviteToClient refuses with 488).
+// toBrowser selects the public leg's shape. A UDP phone gets a plain RTP↔RTP
+// relay and an RTP/AVP offer. A browser (ws or wss) accepts only DTLS-SRTP: it
+// gets an offerer WebRTC leg and an offer with the browser-facing block:
+// UDP/TLS/RTP/SAVPF, a=ice-lite, one host candidate at the public media
+// address, FreeSBC's a=fingerprint, a=rtcp-mux and a=setup:actpass. That leg
+// is allocated here but starts only when the browser's answer arrives
+// (negotiateFork → startOfferedWebRTC).
 //
 // src is the IP the public caller's INVITE came from when this builds the
 // offer for an offerless INVITE from it, else the zero Addr: a public
 // callee's address is recorded with each fork's answer (negotiateFork).
-// The public side is pinned to it when the party is a client, not a carrier.
 func (s *Server) buildPublicOffer(d *dialog, offerBody []byte, toBrowser bool, src netip.Addr) (*offerResult, error) {
 	offer, err := s.parseSDP(offerBody)
 	if err != nil {
@@ -737,12 +692,7 @@ func (s *Server) buildPublicOffer(d *dialog, offerBody []byte, toBrowser bool, s
 			return nil, errSDESInsecure
 		}
 		sess, err := media.AllocateAcross(s.pubPool, s.privPool, media.SessionConfig{
-			// Same policy as allocateRTP: the public leg (the answering
-			// phone) latches loosely so a hard-NAT phone's real RTP
-			// source — which may differ from the IP it signalled — can fix
-			// the send-destination, below any source signalling vouches
-			// for (negotiateFork records the phone's SIP address); the
-			// private FreeSWITCH leg stays strict.
+			// Same policy as allocateRTP.
 			Latch: [2]media.LatchMode{media.LatchLoose, media.LatchStrict},
 			Log:   s.log.With("sip_call_id", d.callID),
 		})
@@ -770,8 +720,6 @@ func (s *Server) buildPublicOffer(d *dialog, offerBody []byte, toBrowser bool, s
 		}
 	}
 	ms.seedApplied(planePrivate, remote)
-	// From here the session belongs to the dialog: every failure below
-	// leaves it to the dialog's own end(), which is the single teardown.
 	if err := d.attach(ms); err != nil {
 		return nil, err
 	}
@@ -798,21 +746,20 @@ func (s *Server) buildPublicOffer(d *dialog, offerBody []byte, toBrowser bool, s
 	return &offerResult{dialog: d, sdp: body, offer: offer}, nil
 }
 
-// errWebRTCDisabled: a call to a browser needs a DTLS-SRTP offer, which
-// cannot be built without edge.listen.ws or edge.listen.wss (there is no DTLS identity).
+// errWebRTCDisabled: a call to a browser needs a DTLS-SRTP offer, and without
+// edge.listen.ws or edge.listen.wss there is no DTLS identity to build it with.
 var errWebRTCDisabled = errors.New("proxy: the client is a WebSocket (browser) client and WebRTC is not enabled, so no DTLS-SRTP offer can be built")
 
 // isBrowserTransport reports whether a client registered over this public
-// transport is a browser, which accepts only DTLS-SRTP media. ws and wss
-// are one case: whether TLS was terminated by FreeSBC (wss) or by a
-// reverse proxy in front of it (ws) says nothing about the media.
+// transport is a browser, which accepts only DTLS-SRTP media. Whether TLS was
+// terminated by FreeSBC (wss) or by a reverse proxy in front of it (ws) says
+// nothing about the media.
 func isBrowserTransport(transport string) bool {
 	return transport == "ws" || transport == "wss"
 }
 
-// anchorFor is the address and port this session presents on one plane —
-// what a body built toward that plane must advertise. It is what keeps a
-// re-negotiation on the ports it already holds: nothing here allocates.
+// anchorFor is the address and port a body built toward plane p must
+// advertise.
 func (s *Server) anchorFor(m *mediaSession, p plane) (netip.Addr, int) {
 	if p == planePublic {
 		return s.topo.publicMediaIP, m.publicPort
@@ -835,17 +782,13 @@ func requireRTCPMux(offer *sdp.Session) error {
 // setWebRTCBlock fills in the browser-facing half of a body: the ICE-Lite
 // credentials, the DTLS role and FreeSBC's own fingerprint.
 //
-// Every in-dialog body toward the browser — the answer to its re-offer and
-// a re-offer FreeSWITCH makes to it — must restate exactly these values:
+// Every in-dialog body toward the browser must restate exactly these values:
 // changing any of them would look like an ICE restart or a new DTLS
-// association and tear down the media path the session is still using.
-// That is why the initial body (FreeSBC's answer to a browser's offer, or
-// its offer to a browser) and every in-dialog body are built by the same
-// function rather than side by side.
+// association and tear down the media path the session is still using. So the
+// initial body and every in-dialog body are built by this one function.
 //
 // The DTLS role is the leg's DTLSSetup: actpass in the initial offer to a
-// browser, whose answer has not picked a role yet; after that, and in
-// every answer, the role the leg actually plays (active or passive).
+// browser; after that, and in every answer, the role the leg actually plays.
 func (s *Server) setWebRTCBlock(build *sdp.Build, leg *media.WebRTCLeg) {
 	ufrag, pwd := leg.LocalCredentials()
 	build.DTLS, build.RTCPMux = true, true
@@ -857,15 +800,10 @@ func (s *Server) setWebRTCBlock(build *sdp.Build, leg *media.WebRTCLeg) {
 	}
 }
 
-// rebuildInDialogOffer rewrites a re-INVITE's offer body for the far side.
-//
-// This exists because forwarding an in-dialog body unchanged would hand
-// each side the other's media address MID-CALL — the anchor would simply
-// fall away on the first hold, unhold or session-timer refresh, and for a
-// browser the body would carry its ICE candidates and DTLS fingerprint
-// straight to FreeSWITCH. Like the initial offer, the outgoing body is
-// CONSTRUCTED rather than derived; unlike it, nothing is allocated: the
-// session keeps the ports it already holds.
+// rebuildInDialogOffer rewrites an in-dialog offer (a re-INVITE's or an
+// UPDATE's) for the far side. Like the initial offer, the outgoing body is
+// CONSTRUCTED rather than derived (see onReInvite); unlike it, nothing is
+// allocated: the session keeps the ports it already holds.
 //
 // Codec changes ARE conveyed (the offerer's list, filtered to what the
 // proxy relays, with its payload numbers), so a re-offer that drops or
@@ -910,9 +848,9 @@ func (s *Server) rebuildInDialogOffer(d *dialog, f *earlyFork, body []byte, towa
 		Address: addr,
 		Port:    port,
 		Codecs:  codecs,
-		// The direction passes through unreversed: FreeSBC is a relay in
-		// the middle, so a caller putting the call on hold (sendonly) must
-		// present as sendonly to the far end too.
+		// Unreversed: FreeSBC is a relay in the middle, so a caller putting
+		// the call on hold (sendonly) must present as sendonly to the far
+		// end too.
 		Direction:      offer.Audio.Direction,
 		SessionID:      id,
 		SessionVersion: version,
@@ -939,10 +877,9 @@ func (s *Server) rebuildInDialogOffer(d *dialog, f *earlyFork, body []byte, towa
 	return out, offer, nil
 }
 
-// rebuildInDialogAnswer rewrites the answer to a re-INVITE for the near
-// side, and records the newly agreed codec list on the session. It also
-// returns the far end's answer as parsed, for the media update the 2xx
-// applies.
+// rebuildInDialogAnswer rewrites the answer to an in-dialog offer for the
+// near side, and records the newly agreed codec list on the session. It also
+// returns the far end's answer as parsed.
 func (s *Server) rebuildInDialogAnswer(d *dialog, f *earlyFork, offer *sdp.Session, body []byte, toward plane) ([]byte, *sdp.Session, error) {
 	answer, err := s.parseSDP(body)
 	if err != nil {

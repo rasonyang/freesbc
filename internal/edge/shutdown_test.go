@@ -18,7 +18,6 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// audit: P2-EDG-027
 // An INVITE handler still in flight when shutdown begins must not allocate
 // media afterwards, and must not leak a session it allocated just before:
 // once the dialog table is closed, begin refuses, allocation is skipped,

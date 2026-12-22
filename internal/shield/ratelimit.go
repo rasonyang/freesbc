@@ -10,9 +10,8 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// bucketCap is the hard ceiling on per-source buckets, the same bound as
-// the ban table (banCap): a flood of distinct sources must not grow the
-// map without bound. At the cap the least recently used bucket is evicted.
+// bucketCap bounds the per-source buckets against a flood of distinct
+// sources. At the cap the least recently used bucket is evicted.
 const bucketCap = banCap
 
 // bucket is a token bucket: tokens refill continuously toward capacity.
@@ -39,8 +38,7 @@ type rateKey struct {
 // rateLimiter is a per-source (or single global) token-bucket limiter.
 // The rate/interval/perIP parameters are passed per call so a hot-reloaded
 // config takes effect without rebuilding the limiter (only the buckets carry
-// state). Per-source buckets are keyed by bucketKey (an IPv6 source by its
-// /64) and held in an LRU capped at bucketCap. now is injectable for tests.
+// state).
 type rateLimiter struct {
 	mu      sync.Mutex
 	buckets map[rateKey]*list.Element // of *bucket

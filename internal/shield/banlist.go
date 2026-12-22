@@ -8,10 +8,9 @@ import (
 	"time"
 )
 
-// banCap is the hard ceiling on distinct banned sources (an IPv6 /64 is one): a
-// unique-source flood within one shield.ban window (default 1h) must
-// not grow the table without bound. 64k entries is far beyond any realistic
-// deployment's distinct-source count while bounding memory to ~a few MiB.
+// banCap is the hard ceiling on distinct banned sources (an IPv6 /64 is one),
+// so a unique-source flood within one shield.ban window does not grow the
+// table without bound. At 64k entries a table is a few MiB.
 const banCap = 65536
 
 // sweepEvery bounds how often a full expired-entry sweep runs at the cap:
@@ -21,21 +20,16 @@ const banCap = 65536
 // pruneLoop keeps clearing expired entries regardless.
 const sweepEvery = time.Second
 
-// Ban reasons recorded at insert: a scanner User-Agent verdict, and a
-// source over a strike threshold (Strike). Rate limiting and REGISTER
-// enumeration only drop.
+// Ban reasons recorded at insert. Rate limiting and REGISTER enumeration
+// only drop.
 const (
 	BanReasonScanner  = "scanner"
 	BanReasonRegister = "register"
-	// BanReasonAdmission is a source whose requests admission kept
-	// dropping (shield.admission_ban).
+	// BanReasonAdmission: see StrikeAdmission.
 	BanReasonAdmission = "admission"
-	// BanReasonMalformed is a source whose malformed datagrams crossed
-	// shield.admission_ban (a budget shared with BanReasonAdmission).
+	// BanReasonMalformed: see StrikeMalformed.
 	BanReasonMalformed = "malformed"
-	// BanReasonConnection is a source whose failed tls, ws or wss connection
-	// setups crossed shield.admission_ban (a budget shared with
-	// BanReasonAdmission).
+	// BanReasonConnection: see StrikeConnection.
 	BanReasonConnection = "connection"
 )
 
@@ -48,34 +42,28 @@ const (
 	BanKindUDPIP = "udp_ip"
 )
 
-// banEntry is one ban: when it expires, when it was first recorded and why.
 type banEntry struct {
 	until  time.Time
 	since  time.Time
 	reason string
 }
 
-// banList is an in-memory ban table: a source key mapped to the instant
-// its ban expires (plus when and why it started), with lazy expiry on read.
-// The Shield keeps three: sources (an IPv4 address, an IPv6 /64: bucketKey)
-// banned on every transport (a scanner
-// verdict on a connection-oriented transport, or a strike; see Shield.Strike),
-// UDP source sockets (see Shield.CheckFrom) and sources banned on UDP only
-// (a strike that arrived over UDP; see Shield.StrikeOn). Separate tables
-// mean a forged-datagram flood that fills the socket or UDP-only table can
-// never keep a real scanner's IP out of the IP table.
+// banList is an in-memory ban table with lazy expiry on read. The Shield
+// keeps three: sources (bucketKey) banned on every transport, UDP source
+// sockets (see Shield.CheckScanner) and sources banned on UDP only (see
+// Shield.StrikeOn). Separate tables mean a forged-datagram flood that fills
+// the socket or UDP-only table can never keep a real scanner's IP out of the
+// IP table.
 type banList[K comparable] struct {
 	mu    sync.Mutex
 	until map[K]banEntry
 	now   func() time.Time
 
-	// lastSweep is the (b.now-based) instant of the most recent full sweep
-	// at the cap; zero value means "never", so the first refusal always
-	// sweeps.
+	// lastSweep is the most recent full sweep at the cap; the zero value
+	// makes the first refusal sweep.
 	lastSweep time.Time
 
-	// overflow counts ban additions refused at the hard cap (cumulative,
-	// exposed via Shield.Stats).
+	// overflow counts ban additions refused at the cap (cumulative).
 	overflow atomic.Int64
 }
 
@@ -86,10 +74,8 @@ func newBanTable[K comparable]() *banList[K] {
 }
 
 // ban blocks key for dur. An existing ban is extended, never shortened: the
-// expiry becomes the later of the two (P2-SHD-008). It reports whether
-// the ban was recorded: when the table is at banCap and key is not already
-// banned, expired entries are swept lazily first, and if the table is still
-// full the addition is refused (the overflow counter increments).
+// expiry becomes the later of the two. It reports whether the ban was
+// recorded: a full table refuses a new key.
 func (b *banList[K]) ban(key K, dur time.Duration, reason string) bool {
 	b.mu.Lock()
 	old, tracked := b.until[key]
@@ -121,12 +107,8 @@ func (b *banList[K]) ban(key K, dur time.Duration, reason string) bool {
 	return true
 }
 
-// overflowed returns the cumulative number of ban additions refused at the
-// hard cap.
 func (b *banList[K]) overflowed() int64 { return b.overflow.Load() }
 
-// banned reports whether key is currently banned, deleting the entry once its
-// ban has expired (lazy expiry).
 func (b *banList[K]) banned(key K) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -141,16 +123,7 @@ func (b *banList[K]) banned(key K) bool {
 	return true
 }
 
-// size returns the number of currently-tracked (possibly expired) ban entries.
-func (b *banList[K]) size() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.until)
-}
-
 // liveCount returns the number of unexpired entries, without deleting any.
-// It walks the table under the lock (at most banCap entries), unlike size,
-// which also counts expired entries not yet swept.
 func (b *banList[K]) liveCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -164,7 +137,6 @@ func (b *banList[K]) liveCount() int {
 	return n
 }
 
-// prune drops expired entries.
 func (b *banList[K]) prune() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -176,14 +148,13 @@ func (b *banList[K]) prune() {
 	}
 }
 
-// listed is one live ban copied out of the table.
 type listed[K comparable] struct {
 	key K
 	banEntry
 }
 
-// live copies the unexpired entries out under the lock, without deleting
-// any. The caller sorts and slices outside it.
+// live copies the unexpired entries out so the caller sorts and slices
+// outside the lock.
 func (b *banList[K]) live() []listed[K] {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -209,4 +180,13 @@ func sortBans(in []BanInfo) {
 		}
 		return in[i].Kind < in[j].Kind
 	})
+}
+
+// banKeyString renders a bucketKey for display: an IPv4 address as is, an
+// IPv6 key as its /64 prefix.
+func banKeyString(key netip.Addr) string {
+	if key.Is6() {
+		return netip.PrefixFrom(key, 64).String()
+	}
+	return key.String()
 }

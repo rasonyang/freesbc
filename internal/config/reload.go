@@ -19,35 +19,29 @@ const reloadDebounce = 200 * time.Millisecond
 // any link on the way to the file (a Kubernetes ConfigMap renames a new
 // "..data" link into place and never touches the visible file) and an
 // in-place edit of the target in another directory both reload. An invalid
-// config is logged and the previous one stays active — the process never
-// dies from a bad reload. Blocks until ctx is cancelled.
+// config is logged and the previous one stays active. Blocks until ctx is
+// cancelled.
 //
 // Watch must start before anything else replaces the store's snapshot (it
 // is the only caller of Replace): the snapshot current when it starts is
 // the one the process started with, and every reload is diffed against it
 // with RestartOnlyChanges. A reload that edits restart-only settings is
 // still published, for its hot settings, with a warning naming the
-// settings that will only take effect on restart. The outcome of the last
-// reload is kept on the store (Store.ReloadStatus).
+// settings that will only take effect on restart.
 //
 // When the store knows which bytes its snapshot came from (NewFileStore),
-// Watch compares them with the file once the watch is in place and schedules
-// a reload when they differ, so a write between the load and the watch is not
-// lost.
+// Watch compares them with the file once the watch is in place, so a write
+// between the load and the watch is not lost.
 //
 // prepare, when not nil, is the pre-publish hook of the planes that apply a
-// reload themselves rather than reading the store (app passes the edge's,
-// for edge.switch, edge.switch_carrier_port, edge.carriers and
-// edge.carrier_sources, issues #424 and #425). It is called with
-// a config that parsed and validated, before anything is published, and
-// must change nothing: an error fails the reload like a bad file, so the
-// previous snapshot stays published and the failure is recorded. On success
-// the config is published and then apply, when not nil, is called from this
-// goroutine, one reload at a time. A panic in either is contained like one
-// in the parser (noPanic): in prepare it fails the reload; in apply, which
-// runs after the config is published, the reload is recorded as published
-// and then as failed, because the plane may hold only part of the change
-// until a restart.
+// reload themselves rather than reading the store (app passes the edge's).
+// It is called with a config that parsed and validated, before anything is
+// published, and must change nothing: an error fails the reload like a bad
+// file. On success the config is published and then apply, when not nil, is
+// called from this goroutine, one reload at a time. A panic in prepare fails
+// the reload. After a panic in apply the reload is recorded as published and
+// then as failed, because the plane may hold only part of the change until a
+// restart.
 func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, prepare func(next *Config) (apply func(), err error)) error {
 	boot := store.Current()
 	abs, err := filepath.Abs(path)
@@ -134,7 +128,6 @@ func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, pre
 				err = noPanic("applying the reload", func() error { apply(); return nil })
 			}
 			if err != nil {
-				// Published, so recorded as such, and failed on top.
 				text, problems := reloadFailure(err)
 				log.Error("config reload published but not fully applied; restart to apply it", sumAttr(sum, "err", text)...)
 				store.reloadPartial(time.Now(), sum, changed, text, problems)
@@ -168,8 +161,8 @@ func newLinkTracker(abs string, w *fsnotify.Watcher, log *slog.Logger) *linkTrac
 	return t
 }
 
-// follow re-resolves the path and watches the target's directory. It
-// reports whether the target changed.
+// follow re-resolves the path, watches the target's directory and reports
+// whether the target changed.
 func (t *linkTracker) follow() bool {
 	target, err := filepath.EvalSymlinks(t.abs)
 	if err != nil {
@@ -180,9 +173,8 @@ func (t *linkTracker) follow() bool {
 	}
 	t.target = target
 	if target != "" && filepath.Dir(target) != t.dir {
-		// Add is idempotent. A directory left behind by an earlier
-		// target stays watched; its events no longer match and are
-		// ignored.
+		// Add is idempotent. The directory of an earlier target stays
+		// watched; its events no longer match.
 		if err := t.w.Add(filepath.Dir(target)); err != nil {
 			t.log.Warn("config watcher: cannot watch the symlink target's directory; in-place edits there will not reload",
 				"target", target, "err", err)
@@ -197,13 +189,12 @@ func (t *linkTracker) affects(name string) bool {
 		t.follow()
 		return true
 	}
-	// Any other entry: only a change of where the path resolves counts
-	// (e.g. a ConfigMap's "..data" link renamed over).
+	// Any other entry (e.g. a ConfigMap's "..data" link renamed over) counts
+	// only when it changes where the path resolves.
 	return t.follow()
 }
 
-// sumAttr prefixes args with the sha256 attribute, left out for a file that
-// could not be read.
+// sumAttr adds the sha256 attribute, unless the file could not be read.
 func sumAttr(sum string, args ...any) []any {
 	if sum == "" {
 		return args
@@ -214,7 +205,7 @@ func sumAttr(sum string, args ...any) []any {
 // noPanic runs f behind a last-resort recover. Parse is written never to
 // panic, but the reload goroutine is the one place where a panic would kill
 // the whole process on an operator's save, so a missed case, in the parser or
-// a reload hook, costs one reload and never the watcher or the process.
+// a reload hook, costs one reload.
 func noPanic(what string, f func() error) (err error) {
 	defer func() {
 		if r := recover(); r != nil {

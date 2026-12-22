@@ -1,11 +1,10 @@
 package edge
 
-// Phase 3 SDP leak property test. The edge must build every
-// SDP body from scratch: nothing learned from one leg's SDP (addresses,
-// ports, free text) may appear in the body it sends to the other leg
-// (docs/edge.md:65 "constructed, never derived"; AGENTS.md topology
-// hiding). Each leg's SDP is seeded with sentinel values in c=, o=, m= port,
-// a=rtcp, a=candidate, a=fmtp, a=tool and a video section, while codecs,
+// SDP leak property test. The edge must build every SDP body from scratch:
+// nothing learned from one leg's SDP (addresses, ports, free text) may appear
+// in the body it sends to the other leg (AGENTS.md, "Topology hiding"). Each
+// leg's SDP is seeded with sentinel values in c=, o=, m= port, a=rtcp,
+// a=candidate, a=fmtp, a=tool and a video section, while codecs,
 // payload-type numbers, section order, direction and extra attributes are
 // randomised. The sentinel must never cross.
 
@@ -221,12 +220,10 @@ func (l *auditLeakLog) report(t *testing.T) {
 		t.Logf("checked %d bodies: %s", n, d)
 	}
 	for _, k := range keys {
-		t.Errorf("P2-EDG-030/P2-SDP-003 leak: %s — %d times; first body:\n%s", k, l.counts[k], l.samples[k])
+		t.Errorf("leak: %s — %d times; first body:\n%s", k, l.counts[k], l.samples[k])
 	}
 }
 
-// audit: P2-EDG-030
-// audit: P2-SDP-003
 func TestAuditSDPLeakProperty(t *testing.T) {
 	seed := time.Now().UnixNano()
 	t.Logf("seed %d", seed)

@@ -19,18 +19,16 @@ import (
 // a session-timer refresh from FreeSWITCH, a codec change from either.
 //
 // The body MUST be rewritten. Forwarding it unchanged would hand each side
-// the other's media address mid-call, so the anchor would simply fall away
-// on the first refresh and (for a browser) FreeSWITCH would receive ICE
-// candidates and a DTLS fingerprint. What is NOT re-done is allocation:
-// the session keeps the ports and, for a WebRTC leg, the ICE and DTLS
-// state it already holds, so a renegotiation never interrupts media.
+// the other's media address mid-call and, for a browser, hand FreeSWITCH its
+// ICE candidates and DTLS fingerprint. Nothing is re-allocated: the session
+// keeps its ports and, for a WebRTC leg, its ICE and DTLS state, so a
+// renegotiation never interrupts media.
 func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivate bool) {
-	snap := s.carriers.snapshot() // once per request (issue #424)
+	snap := s.carriers.snapshot() // once per request
 	from, to, dest, d, ok := s.directionFor(snap, req, onPrivate)
 	if !ok || d == nil || d.session() == nil {
 		// No confirmed dialog with these tags, or no anchored session to
-		// renegotiate against. Forwarding the body as-is here would be the
-		// exact leak this function exists to prevent, so refuse instead.
+		// renegotiate against. Forwarding the body as it is would leak it.
 		s.reject(req, tx, 481, "Call/Transaction Does Not Exist")
 		return
 	}
@@ -70,7 +68,7 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 		return
 	}
 	s.noteOutbound(req, d, hide)
-	s.restoreToSwitch(req, out, from, to, d)
+	s.restoreToSwitch(out, from, to, d)
 	s.retargetInDialog(req, out, to, d)
 	if !onPrivate {
 		s.stampCarrier(snap, out, req, d)
@@ -92,10 +90,9 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 		return
 	}
 
-	// The answer built for THIS transaction — never another re-INVITE's,
-	// which may be crossing this one from the other side (glare) — and the
-	// answer as the far end sent it. A 200 restating the answer an earlier
-	// provisional carried gets the same body again.
+	// The answer built for THIS transaction, never for a re-INVITE crossing it
+	// from the other side (glare), and the answer as the far end sent it. A 200
+	// restating the answer an earlier provisional carried gets the same body.
 	var answer []byte
 	var farAnswer *sdp.Session
 	// The relayed 2xx, for its retransmissions: as with the initial INVITE
@@ -135,11 +132,9 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 		select {
 		case res, ok := <-responses:
 			if !ok {
-				// sipgo never closes this channel — it ends a transaction
-				// through Done() — so this arm is unreachable. A closed
-				// channel is permanently ready, so stop selecting on it and
-				// let the loop end the way it ends for any transaction
-				// that produced no further response.
+				// Unreachable: sipgo ends a transaction through Done() and never
+				// closes this channel. A closed channel is always ready, so stop
+				// selecting on it.
 				responses = nil
 				continue
 			}
@@ -211,9 +206,8 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 					// The far end accepted a session FreeSBC cannot anchor.
 					// Its 2xx must still be ACKed (RFC 3261 §13.3.1.4) or it
 					// retransmits and then drops the call; and the two ends
-					// now disagree about the session — media would flow in a
-					// form one of them never agreed to — so the call is ended
-					// on both sides rather than left half-renegotiated.
+					// now disagree about the session, so the call is ended on
+					// both sides.
 					finalised = true
 					mu.Lock()
 					refused = true
@@ -237,12 +231,8 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 			return
 		case <-ctx.Done():
 			// The backstop expired with only provisionals seen. sipgo uses
-			// ctx only to send, so the client transaction is still live:
-			// CANCEL it (RFC 3261 §16.8, as giveUp does for an initial
-			// INVITE) and answer the requester 408, or it waits out its own
-			// timer and the far end keeps an open INVITE transaction that
-			// 491s every later re-INVITE (§14.1). The transaction is
-			// abandonReInvite's from here: the deferred Terminate must not
+			// ctx only to send, so the client transaction is still live. It
+			// is abandonReInvite's from here: the deferred Terminate must not
 			// cut short its wait for a 2xx that crossed the CANCEL.
 			finalised = true
 			s.abandonReInvite(req, tx, out, clTx, to, func() {
@@ -256,16 +246,13 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 }
 
 // abandonReInvite ends a re-INVITE whose backstop expired: the requester is
-// answered 408 and the forwarded re-INVITE is CANCELled. CANCEL is built
-// from out, the request as it went on the wire, so a carrier leg's CANCEL
-// carries the same hidden identity as the re-INVITE (hide.go). The
-// transaction is then kept for the final the CANCEL provokes, as for a
-// cancelled INVITE (lingerForFinal: cancelDrain inline, then up to
-// cancelLinger in the background), so a 487 is ACKed by the transaction
-// layer and a 2xx that crossed the CANCEL, however late, is ACKed here
-// rather than retransmitted until the far end gives up on the dialog. The
-// dialog itself is live, so that 2xx is only ACKed, never BYEd; acked runs
-// first, so the relay's retransmission hook re-ACKs it too.
+// answered 408 and the forwarded re-INVITE is CANCELled (RFC 3261 §16.8).
+// Left alone, the far end would keep an open INVITE transaction and 491 every
+// later re-INVITE (§14.1). The CANCEL is built from out, the request as it
+// went on the wire, so it carries the same hidden identity (hide.go). The
+// transaction is kept for the final the CANCEL provokes (lingerForFinal). The
+// dialog itself is live, so a 2xx that crossed the CANCEL is only ACKed, never
+// BYEd; acked runs first, so the relay's retransmission hook re-ACKs it too.
 func (s *Server) abandonReInvite(req *sip.Request, tx sip.ServerTransaction, out *sip.Request,
 	clTx sip.ClientTransaction, to side, acked func()) {
 	s.reject(req, tx, 408, "Request Timeout")
@@ -291,25 +278,31 @@ func (s *Server) applyReInvite(d *dialog, offerer plane, offer *sdp.Session, ans
 		if x.body == nil {
 			continue
 		}
-		a := x.body.Audio
-		if !a.Address.IsValid() || a.Address.IsUnspecified() || a.Port <= 0 {
-			continue
+		if remote, rtcp := signalledMedia(x.body); remote.IsValid() {
+			s.pointMedia(sess, x.p, remote, rtcp)
 		}
-		remote := netip.AddrPortFrom(a.Address, uint16(a.Port))
-		var rtcp netip.AddrPort
-		if a.RTCPPort > 0 {
-			rtcp = netip.AddrPortFrom(a.Address, uint16(a.RTCPPort))
-		}
-		s.pointMedia(sess, x.p, remote, rtcp)
 	}
 }
 
+// signalledMedia is the RTP address body signals and its explicit RTCP
+// address, if any. Both are invalid when it signals no usable address: port
+// 0, or the hold address 0.0.0.0.
+func signalledMedia(body *sdp.Session) (remote, rtcp netip.AddrPort) {
+	a := body.Audio
+	if !a.Address.IsValid() || a.Address.IsUnspecified() || a.Port <= 0 {
+		return remote, rtcp
+	}
+	if a.RTCPPort > 0 {
+		rtcp = netip.AddrPortFrom(a.Address, uint16(a.RTCPPort))
+	}
+	return netip.AddrPortFrom(a.Address, uint16(a.Port)), rtcp
+}
+
 // onAck forwards an ACK. A 2xx ACK is a separate end-to-end transaction
-// (RFC 3261 §17.1.1.3) and must be sent statelessly, not through a client
-// transaction — sipgo enforces this by refusing an ACK in
+// (RFC 3261 §17.1.1.3) and must be sent statelessly; sipgo refuses an ACK in
 // TransactionRequest.
 func (s *Server) onAck(req *sip.Request, tx sip.ServerTransaction, in inbound) {
-	snap := s.carriers.snapshot() // once per request (issue #424)
+	snap := s.carriers.snapshot() // once per request
 	from, to, dest, d, ok := s.directionFor(snap, req, in.private())
 	if !ok {
 		return // nothing to forward it to; an ACK gets no response
@@ -320,7 +313,7 @@ func (s *Server) onAck(req *sip.Request, tx sip.ServerTransaction, in inbound) {
 		return
 	}
 	s.noteOutbound(req, d, hide)
-	s.restoreToSwitch(req, out, from, to, d)
+	s.restoreToSwitch(out, from, to, d)
 	s.retargetInDialog(req, out, to, d)
 	if d == nil && !in.private() {
 		s.restoreCarrierRURI(snap, req, out)
@@ -384,67 +377,40 @@ func (s *Server) onCancel(req *sip.Request, tx sip.ServerTransaction, _ inbound)
 		s.respond(req, tx, sip.NewResponseFromRequest(req, 200, "OK", nil))
 		return
 	}
-	// RFC 3261 §9.2: a CANCEL matching no transaction is answered 481, not
-	// 200. Answering 200 would tell the sender its request was cancelled
-	// when nothing was.
+	// RFC 3261 §9.2: a CANCEL matching no transaction is answered 481. A 200
+	// would tell the sender its request was cancelled when nothing was.
 	s.reject(req, tx, 481, "Call/Transaction Does Not Exist")
 }
 
 // onInDialog forwards BYE, INFO, NOTIFY, REFER, MESSAGE, PRACK and UPDATE
-// (MESSAGE also out of dialog from the switch, see below). Direction is
-// decided by the dialog the request's tags name, and a BYE additionally
-// tears the media session down — but only the dialog it names, and only
-// once its far end has agreed the dialog is over.
+// (MESSAGE also out of dialog from the switch). Direction is decided by the
+// dialog the request's tags name. A BYE also tears the media session down, but
+// only of the dialog it names, and only once its far end has agreed the dialog
+// is over.
 //
-// NOTIFY is forwarded whatever its Event: the proxy carries no policy, and
-// the endpoint interprets talk, hold, conference or refer itself. A NOTIFY
-// from FreeSWITCH on an EARLY dialog (Event: talk answering a ringing
-// phone) matches no confirmed dialog; directionFor routes it by the fsbc=
-// binding token its Request-URI carries, exactly as it routes the INVITE.
+// NOTIFY is forwarded whatever its Event: the endpoint interprets talk, hold,
+// conference or refer itself. It is first matched against the SUBSCRIBE
+// dialogs FreeSBC carried (subTable, subscribe.go), then against the INVITE
+// dialogs. One from FreeSWITCH on an EARLY dialog (Event: talk answering a
+// ringing phone) matches no confirmed dialog and is routed by the fsbc=
+// binding token in its Request-URI, as the INVITE was; one directionFor cannot
+// route goes by Call-ID alone (relaxedNotifyDirection). BYE, INFO, ACK and
+// every NOTIFY from the public plane keep exact tag matching.
 //
-// A NOTIFY is first matched against the SUBSCRIBE dialogs FreeSBC carried
-// (subTable, subscribe.go) by Call-ID and both tags, from either plane, and
-// forwarded along the subscription; a terminated Subscription-State or a
-// 481 ends the record. Only a NOTIFY that matches no subscription goes on
-// to the rules below.
-//
-// Out-of-dialog NOTIFY (no To tag) is decided per plane, on purpose:
-//   - From the private plane (FreeSWITCH, trusted) it is forwarded when its
-//     Request-URI carries the token of a binding FreeSBC holds — the MWI
-//     case, Event: message-summary. Without such a binding directionFor
-//     finds no target and it is answered 481, which is what RFC 6665
-//     §4.1.3 prescribes for a NOTIFY that matches no subscription.
+// Out-of-dialog NOTIFY (no To tag) is decided per plane:
+//   - From the private plane it is forwarded when its Request-URI carries the
+//     token of a binding FreeSBC holds (MWI, Event: message-summary). A token
+//     that names no live binding is answered 481 (RFC 6665 §4.1.3), no token
+//     404.
 //   - From the public plane it is answered 481: a NOTIFY needs a
 //     subscription, and an unsolicited one from the internet would only add
 //     load on a switch.
 //
-// A private-plane NOTIFY that HAS a To tag but that directionFor cannot
-// route (issue #84) is forwarded by Call-ID alone, through
-// relaxedNotifyDirection: FreeSWITCH's uuid_phone_event NOTIFY copies its
-// To from a channel variable, so the tag can be another leg's. It is
-// answered 481 only when no dialog with a public route carries the
-// Call-ID. BYE, INFO and ACK, and every NOTIFY from the public plane, keep
-// exact tag matching.
-//
-// A public NOTIFY that matches neither a subscription nor an INVITE dialog
-// (the refer sipfrag NOTIFY of a transfer rides the call's dialog) is
-// answered 481, not hashed upstream. The no-To-tag rule above is separate
-// and unchanged.
-//
 // REFER (RFC 3515) is in-dialog only and forwarded unchanged, so Refer-To,
 // Referred-By and Replaces reach the other end as written; the transfer
-// target's call is that endpoint's own INVITE, admitted like any other. It
-// is answered 481 with no To tag or no matching dialog, and 603 on a
-// carrier dialog (never forwarded).
-//
-// A MESSAGE from the public plane that names no dialog is likewise 481: the
-// generic fallback that hashes an unmatched public in-dialog request
-// upstream would let a made-up To tag carry it past admission. A MESSAGE
-// from the switch with no To tag is classified by Request-URI above and
-// delivered to the client its token names, or answered 404 when the token
-// names no live binding (onMessage sends everything else here).
+// target's call is that endpoint's own INVITE, admitted like any other.
 func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbound) {
-	snap := s.carriers.snapshot() // once per request (issue #424)
+	snap := s.carriers.snapshot() // once per request
 	if req.Method == sip.NOTIFY && fsip.ToTag(req) == "" && !in.private() {
 		s.reject(req, tx, 481, "Subscription Does Not Exist")
 		return
@@ -502,19 +468,17 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 		return
 	}
 	// directionFor forwards a public in-dialog request that names no
-	// dialog to the hashed switch (FreeSWITCH answers 481 itself). That is
-	// right for a BYE or INFO, but a REFER, MESSAGE or NOTIFY would then
+	// dialog to the hashed switch. A REFER, MESSAGE or NOTIFY would then
 	// reach the switch past admission with nothing but a made-up To tag,
-	// so these are answered 481 here. A switch REFER is refused the same way: it
-	// has no dialog to refer. A private MESSAGE with no dialog is the
+	// so these are answered 481 here. So is a switch REFER, which has no
+	// dialog to refer. A private MESSAGE with no dialog is the
 	// out-of-dialog case, routed by its client token.
 	if d == nil && (req.Method == sip.REFER || ((req.Method == sip.MESSAGE || req.Method == sip.NOTIFY) && !in.private())) {
 		s.reject(req, tx, 481, "Call/Transaction Does Not Exist")
 		return
 	}
 	// A BYE or INFO that names no dialog is forwarded to the hashed switch
-	// only for a source that is a registered client or a carrier; any
-	// other public sender is answered 481 here, with nothing sent upstream.
+	// only for a registered client or a carrier.
 	if d == nil && !in.private() && (req.Method == sip.BYE || req.Method == sip.INFO) && !s.admitDialogless(req, in.src) {
 		s.reject(req, tx, 481, "Call/Transaction Does Not Exist")
 		return
@@ -531,9 +495,8 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 	if d != nil {
 		d.noteCSeq(req)
 	}
-	// An UPDATE with SDP is an offer: its body is rebuilt like a
-	// re-INVITE's and the answer in its 2xx the same way (update.go).
-	// onPrackUpdate has established that d is a dialog it belongs to.
+	// An UPDATE with SDP is an offer (update.go). onPrackUpdate has
+	// established that d is a dialog it belongs to.
 	var ux *updateExchange
 	if req.Method == sip.UPDATE && len(req.Body()) > 0 {
 		var err error
@@ -571,7 +534,7 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 		return
 	}
 	s.noteOutbound(req, d, hide)
-	s.restoreToSwitch(req, out, from, to, d)
+	s.restoreToSwitch(out, from, to, d)
 	s.retargetInDialog(req, out, to, d)
 	if d == nil && !in.private() {
 		s.restoreCarrierRURI(snap, req, out)
@@ -657,16 +620,12 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 		s.log.Warn("forward in-dialog request failed", "err", err,
 			"method", req.Method.String(), "sip_call_id", fsip.CallID(req))
 		// The far side never answered, or the request never got out. For a
-		// BYE the dialog is over either way, and answering 408 tells the
-		// switch its hangup FAILED when the proxy is the one that could
-		// not deliver — sofia treats that as a failed BYE and keeps the
-		// leg. Answer 200 instead: the dialog IS being ended, which the
-		// teardown below reflects. And make one stateless attempt to put
-		// the BYE on the wire toward the far side ourselves, so a phone
-		// that never saw it is told the call is over and stops sending
-		// media. A duplicate BYE is harmless (a dialog is only ended once);
-		// the far end's answer to it has no transaction left to match and
-		// is absorbed by the transport layer.
+		// BYE the dialog is over either way, and answering 408 would tell the
+		// switch its hangup FAILED: sofia treats that as a failed BYE and
+		// keeps the leg. Answer 200 instead. And make one stateless attempt to
+		// put the BYE on the wire, so a phone that never saw it stops sending
+		// media. A duplicate BYE is harmless; the answer to it has no
+		// transaction left to match and is absorbed by the transport layer.
 		if req.Method == sip.BYE {
 			// A clone: the failed client transaction may still hold the
 			// original request (a retransmission timer winding down), so
@@ -695,9 +654,8 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 		return
 	}
 	if req.Method == sip.BYE && d != nil && byeEndsDialog(final) {
-		// The media ends as soon as the dialog does, rather than waiting
-		// for the silence watchdog — the difference between a port
-		// returning to the pool immediately and minutes later.
+		// The media ends as soon as the dialog does, so its ports return to
+		// the pool at once rather than when the silence watchdog fires.
 		why, by := endByeCallee, byCallee
 		if from.plane == d.callerPlane {
 			why, by = endByeCaller, byCaller
@@ -717,32 +675,23 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 	}
 }
 
-// relaxedNotifyDirection routes a NOTIFY from the private plane whose tags
-// name no dialog (issue #84). FreeSWITCH sends the uuid_phone_event NOTIFY
-// (Event: talk/hold, BroadSoft remote call control) with a To header
-// copied verbatim from the sip_full_to channel variable (mod_sofia.c,
-// SWITCH_MESSAGE_INDICATE_PHONE_EVENT), so its tag can belong to another
-// leg; the client accepts it when registered directly to FreeSWITCH, and a
-// proxy stricter than the endpoint would leave a held call un-resumable.
+// relaxedNotifyDirection routes a NOTIFY with a To tag from the private plane
+// whose tags name no dialog. FreeSWITCH sends the uuid_phone_event NOTIFY
+// (Event: talk/hold, BroadSoft remote call control) with a To header copied
+// verbatim from the sip_full_to channel variable (mod_sofia.c,
+// SWITCH_MESSAGE_INDICATE_PHONE_EVENT), so its tag can belong to another leg;
+// the client accepts it when registered directly to FreeSWITCH, and a proxy
+// stricter than the endpoint would leave a held call un-resumable.
 //
-// The caller has already established that the request is a NOTIFY with a
-// To tag, that it arrived on the private plane (FreeSWITCH, trusted), and
-// that directionFor found no route. The rule is then: a NOTIFY from the
-// private plane whose Call-ID names a dialog FreeSBC holds is forwarded to
-// that dialog's public side, and is never refused because of its tags —
-// neither the To tag nor the From tag is checked. When several records
-// share the Call-ID, the most recently created one with a usable public
-// route is chosen (newestRoutedByCallID; in practice the newest confirmed
-// dialog, because only a confirmed record has a route). It is still
-// refused (ok false, answered 481) when no record carries the Call-ID or
-// none has a public side to send to — there is nowhere to deliver it.
+// Such a NOTIFY goes to the public side of a dialog with its Call-ID, whatever
+// its tags. When several records share the Call-ID, the most recently created
+// one with a usable public route is chosen (newestRoutedByCallID). ok is false
+// (answered 481) when there is none.
 //
 // The To header is forwarded verbatim: rewriting it to the dialog's tag
 // would make FreeSBC fabricate dialog state. The first relaxed routing on a
 // dialog is logged at WARN and later ones (FreeSWITCH retries about once a
-// second) at Debug, so an operator can see when the upstream defect stops
-// occurring. There is no counter: the edge metrics count requests by
-// method and transport, and none of them fits a routing decision.
+// second) at Debug.
 func (s *Server) relaxedNotifyDirection(req *sip.Request) (from, to side, dest string, d *dialog, ok bool) {
 	callID := fsip.CallID(req)
 	dd, r, found := s.dialogs.newestRoutedByCallID(callID)
@@ -826,13 +775,10 @@ func (s *Server) directionFor(snap *carrierSnapshot, req *sip.Request, onPrivate
 		}
 	}
 	if onPrivate {
-		// An IN-DIALOG request from FreeSWITCH carries no binding token.
-		// The token only ever rides on the contact FreeSBC REGISTERED; a
-		// dialog's remote target is the Contact FreeSBC put in the INVITE
-		// or the 200, which names the SBC and nothing else. So the dialog
-		// record — not the location table — is what identifies the client
-		// here, and without one this falls back to the binding token, which
-		// is how a PRE-dialog request (an inbound INVITE) is routed.
+		// An IN-DIALOG request from FreeSWITCH carries no binding token: the
+		// token rides only on the contact FreeSBC REGISTERED, while a dialog's
+		// remote target is the Contact FreeSBC put in the INVITE or the 200.
+		// So only a PRE-dialog request can be routed by its token here.
 		b, found := s.bindingForRequest(req)
 		if !found {
 			return side{}, side{}, "", nil, false
@@ -847,16 +793,11 @@ func (s *Server) directionFor(snap *carrierSnapshot, req *sip.Request, onPrivate
 	if !ok {
 		return side{}, side{}, "", nil, false
 	}
-	// No dialog on record — one already ended, or a request with tags that
-	// name none. Recompute the node from the same identity and the same
-	// pool the INVITE was hashed with: for every request the caller itself
-	// causes that is the node the INVITE went to. It deliberately NEVER
-	// 481s: a request the SBC cannot place is still better forwarded to the
-	// most plausible switch than refused, and the switch itself answers
-	// honestly if the dialog is unknown to it. (A dialog that IS on record
-	// is found above; the record of which switch carries it is the whole
-	// stickiness guarantee — a dialog must never migrate between switches
-	// mid-call.)
+	// No dialog on record: one already ended, or tags that name none.
+	// Recompute the node from the same identity and pool the INVITE was
+	// hashed with; the switch itself answers 481 if the dialog is unknown to
+	// it. (A dialog that IS on record is found above and stays on its switch:
+	// a dialog must never migrate between switches mid-call.)
 	//
 	// A carrier's request is hashed by the DID (as its INVITE was) and goes
 	// to the node's carrier port; stampCarrier names the carrier.
@@ -874,8 +815,7 @@ func (s *Server) directionFor(snap *carrierSnapshot, req *sip.Request, onPrivate
 			"sip_call_id", fsip.CallID(req), "upstream", name)
 		return from, s.topo.private, entry.host, nil, true
 	}
-	// An empty pool cannot happen on a validated config: edge.switch
-	// is exactly what enables the proxy at all.
+	// An empty pool cannot happen on a validated config.
 	return side{}, side{}, "", nil, false
 }
 
@@ -913,7 +853,7 @@ func (s *Server) retargetInDialog(req, out *sip.Request, to side, d *dialog) {
 
 // restoreToSwitch puts the switch's own From and To addresses back on a
 // request a public party sent into a dialog, before it goes to the switch.
-func (s *Server) restoreToSwitch(req, out *sip.Request, from, to side, d *dialog) {
+func (s *Server) restoreToSwitch(out *sip.Request, from, to side, d *dialog) {
 	if d == nil || to.plane != planePrivate || from.plane != planePublic {
 		return
 	}

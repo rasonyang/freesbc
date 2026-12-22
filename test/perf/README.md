@@ -69,9 +69,9 @@ pcap and the UAS echoes it, but SIPp does not analyse what returns. Use:
   `SBC_MEM` (default `8g`, so an OOM kills FreeSBC and not the VM). The defaults
   assume an 8-CPU VM; set the variables for another size, before `run.sh up`.
   Per-core figures are then honest for FreeSBC, but all roles still share one
-  physical CPU, its caches and the VM's virtual network: these single-host
-  numbers are kept in `docs/performance.md` for history; the three-host
-  results (#109) are at the top of that file.
+  physical CPU, its caches and the VM's virtual network, so use
+  them to compare builds, not for sizing; the published figures in
+  `docs/performance.md` come from three hosts.
 
 ## Quick start (compose rig)
 
@@ -378,8 +378,6 @@ test/perf/run.sh -r 50 -t 60 -H 30 call
   switch and the carrier, and `rtp` range on FreeSBC. Source ports used by the
   generator: `5070` (`GEN_PORT`).
 * For a real FreeSWITCH as the switch, see [Load through a real FreeSWITCH](#load-through-a-real-freeswitch).
-* The hosts-mode path has not been exercised in this repo's own testing: the
-  compose rig is the verified path.
 
 ## Environment variables
 

@@ -17,10 +17,6 @@
 //     HEP length field alone: packets are written back to back.
 //   - It never drops in user space. Overload becomes TCP backpressure or
 //     kernel UDP drops, so the sender bounds itself and drops instead.
-//
-// Ownership: [Sender.Send] takes ownership of Packet.Payload. The caller must
-// not modify the slice afterwards, because encoding happens later on the
-// writer goroutine. The Packet struct itself is copied.
 package hep
 
 import (
@@ -38,11 +34,7 @@ const MaxPacketSize = 65507
 // PayloadType is the HEP payload type chunk (0x0b).
 type PayloadType uint8
 
-const (
-	PayloadSIP      PayloadType = 1
-	PayloadRTCPJSON PayloadType = 5
-	PayloadLog      PayloadType = 100
-)
+const PayloadSIP PayloadType = 1
 
 // Generic chunk types (vendor 0x0000).
 const (

@@ -9,16 +9,10 @@ import (
 )
 
 // Build describes the SDP body the proxy wants to emit on one leg. Every
-// field is something the proxy itself decides: the address and ports are
-// its own sockets, the codec list is the negotiated one, and the ICE/DTLS
-// block is present only for a browser-facing leg.
-//
-// What is deliberately NOT here is anything copied from the other leg's
-// body. Construction is from scratch, which is what guarantees the two
-// leaks the spec forbids cannot happen (§10, acceptance #9/#10): a private
-// FreeSWITCH address can never appear in a public body because no public
-// body is ever derived from a private one, and browser ICE candidates can
-// never reach FreeSWITCH because nothing copies them.
+// field is something the proxy itself decides; nothing is copied from the
+// other leg's body. That is what guarantees that a private FreeSWITCH address
+// never appears in a public body and that browser ICE candidates never reach
+// FreeSWITCH.
 type Build struct {
 	// Address is the c=/o= address: the SBC's advertised address on THIS
 	// leg's plane.
@@ -59,17 +53,15 @@ type Build struct {
 	// Crypto turns on SDES: the transport becomes RTP/SAVP and each entry
 	// is written as an a=crypto line, in order. An offer carries one line
 	// per suite offered; an answer exactly one, with the selected tag.
-	// Mutually exclusive with DTLS. Plain and DTLS output is unchanged
-	// when it is empty.
+	// Mutually exclusive with DTLS.
 	Crypto []Crypto
 }
 
 // Marshal renders the body.
 //
-// The result always has exactly one media section — the audio the proxy
-// relays. A multi-section offer is answered by declining the rest, which
-// MarshalDeclining does; callers that must preserve the section count use it
-// instead.
+// The result always has exactly one media section, the audio the proxy
+// relays. An answer that must preserve the offer's section count uses
+// MarshalDeclining instead.
 func (b Build) Marshal() ([]byte, error) { return b.marshal(nil) }
 
 // MarshalDeclining renders the body as an answer to offer: one m= line per
@@ -83,8 +75,8 @@ func (b Build) Marshal() ([]byte, error) { return b.marshal(nil) }
 // peer's keys, candidates and addresses from riding along. Their format is
 // a fixed placeholder chosen by transport, never the offer's.
 //
-// A Session not produced by Parse may carry only MediaCount; its sections
-// are then taken to be RTP/AVP audio with the live one first.
+// A Session not produced by ParseWithOptions may carry only MediaCount; its
+// sections are then taken to be RTP/AVP audio with the live one first.
 func (b Build) MarshalDeclining(offer *Session) ([]byte, error) {
 	if offer == nil {
 		return b.marshal(nil)
@@ -138,12 +130,10 @@ func (b Build) marshal(offer *Session) ([]byte, error) {
 		dir = SendRecv
 	}
 
-	// The body is written straight into one buffer sized up front. The
-	// layout is exactly what pion/sdp's marshaller produced from the
-	// structs this function used to build (TestBuildMatchesPionReference
-	// keeps that implementation as the reference): every line ends CRLF,
-	// an attribute with an empty value is written without a colon, and
-	// lists are joined the way pion joins them.
+	// The body is written straight into one buffer sized up front, in the
+	// layout pion/sdp's marshaller produces (TestBuildMatchesPionReference):
+	// every line ends CRLF, and an attribute with an empty value is written
+	// without a colon.
 	buf := make([]byte, 0, b.sizeHint(offer, len(dir)))
 	buf = append(buf, "v=0\r\no=FreeSBC "...)
 	buf = strconv.AppendUint(buf, b.SessionID, 10)
@@ -171,7 +161,6 @@ func (b Build) marshal(offer *Session) ([]byte, error) {
 	return buf, nil
 }
 
-// appendAudio writes the live audio m= section.
 func (b Build) appendAudio(buf []byte, dir string) []byte {
 	buf = append(buf, "m=audio "...)
 	buf = strconv.AppendInt(buf, int64(b.Port), 10)
@@ -220,9 +209,8 @@ func (b Build) appendAudio(buf []byte, dir string) []byte {
 			buf = strconv.AppendInt(buf, int64(c.Channels), 10)
 		}
 		buf = append(buf, "\r\n"...)
-		// Filtered again here, not only in Parse: a Codec may have been
-		// built by the caller, and the emitted text must be this package's
-		// own rendering whatever its origin.
+		// Filtered again here, not only when parsing: a Codec may have been
+		// built by the caller.
 		if f := canonicalFMTP(c.Name, c.FMTP); f != "" {
 			buf = append(buf, "a=fmtp:"...)
 			buf = strconv.AppendUint(buf, uint64(c.PayloadType), 10)
@@ -248,8 +236,6 @@ func (b Build) appendAudio(buf []byte, dir string) []byte {
 	return buf
 }
 
-// appendAttr writes one a= line: "a=key:value", or "a=key" when value is
-// empty.
 func appendAttr(buf []byte, key, value string) []byte {
 	buf = append(buf, "a="...)
 	buf = append(buf, key...)
@@ -306,7 +292,6 @@ func (b Build) sizeHint(offer *Session, dirLen int) int {
 // component 1.
 const iceLitePriority = 126<<24 | 65535<<8 | (256 - 1)
 
-// proto is the audio section's transport.
 func (b Build) proto() string {
 	if b.DTLS {
 		// SAVPF (RFC 5124) is what every browser offers and answers.
@@ -336,8 +321,7 @@ func appendDeclined(buf []byte, sec Section) []byte {
 }
 
 // placeholderFormat is the fmt token a declined m= line carries. RFC 4566
-// requires at least one; its value is moot for a rejected stream, so it is
-// a constant per transport family rather than the offer's list.
+// requires at least one; its value is moot for a rejected stream.
 func placeholderFormat(proto []string) string {
 	switch p := strings.Join(proto, "/"); p {
 	case "UDP/DTLS/SCTP", "TCP/DTLS/SCTP":

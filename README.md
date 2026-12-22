@@ -100,7 +100,7 @@ See [`docs/config.md`](docs/config.md#admin) for endpoints, drain mode, health c
 - [`docs/config.md`](docs/config.md): every key, default, validation rule and reload class
 - [`docs/edge.md`](docs/edge.md): topology, behaviour, switch-side requirements, scope rule, non-goals, known limitations
 - [`docs/single-ip-carrier.md`](docs/single-ip-carrier.md): ordered go-live checklist for one host behind a 1:1 NAT with a carrier (security group, ALG check, first calls, caps)
-- [`docs/two-node.md`](docs/two-node.md): two independent FreeSBC nodes for failover and rolling restarts (carriers, switch, clients; FreeSWITCH and Asterisk examples)
+- [`docs/two-node.md`](docs/two-node.md): active/standby behind a floating IP (what the failover manager must do, what a switchover costs)
 - [`docs/homer.md`](docs/homer.md): mirror SIP signaling to a HOMER collector over HEP (setup, what is mirrored, security notes)
 - [`docs/performance.md`](docs/performance.md): method, all results, sizing (memory, CPS and `GOMEMLIMIT`), lower bounds
 - [`docs/troubleshooting.md`](docs/troubleshooting.md): calls that connect and then drop (`call ended` reasons, lost ACK, RTP silence, session timers)
@@ -113,7 +113,7 @@ See [`docs/config.md`](docs/config.md#admin) for endpoints, drain mode, health c
 
 FreeSBC does only what is necessary to make one switch on a private LAN safely reachable from the public internet; anything the switch does well, it does not do ([scope rule](docs/edge.md#scope-rule)).
 
-No transcoding, not a B2BUA, not a registrar, no clustering (for failover, run two independent nodes: [`docs/two-node.md`](docs/two-node.md)), and all state is in memory.
+No transcoding, not a B2BUA, not a registrar, no clustering (for failover, run a standby behind a floating IP: [`docs/two-node.md`](docs/two-node.md)), and all state is in memory.
 
 Details: [non-goals](docs/edge.md#non-goals) and [known limitations](docs/edge.md#known-limitations).
 

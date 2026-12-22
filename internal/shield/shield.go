@@ -12,7 +12,7 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// Verdict is Shield.Check's decision.
+// Verdict is Shield.CheckScanner's decision.
 type Verdict int
 
 const (
@@ -31,14 +31,12 @@ type Shield struct {
 	vouched    func(string, netip.AddrPort) bool // socket-floor predicate; never nil (see AllowRate)
 	limiter    *rateLimiter                      // per-source limit (rate_limit / carrier_rate_limit)
 	bans       *banList[netip.Addr]              // bucketKey sources (connection-oriented verdicts)
-	socketBans *banList[netip.AddrPort]          // UDP source sockets (see CheckFrom)
+	socketBans *banList[netip.AddrPort]          // UDP source sockets (see CheckScanner)
 	udpBans    *banList[netip.Addr]              // bucketKey sources banned on UDP only (see StrikeOn)
 	offenders  *offenderTable                    // per-source strike counters (Strike)
 	aors       *aorTable                         // per-AoR REGISTER strikes (StrikeAOR)
 
-	// Cumulative drop counters by reason, for the admin API's metrics
-	// snapshot (Stats). Incremented where the drop happens (CheckFrom,
-	// AllowRate, CheckScanner, DropBanned); read via Stats' atomic Load.
+	// Cumulative drop counters by reason (Stats).
 	dropsBanned  atomic.Int64
 	dropsScanner atomic.Int64
 	dropsRate    atomic.Int64
@@ -92,21 +90,6 @@ func New(store *config.Store, log *slog.Logger, isCarrier func(netip.Addr) bool,
 	return s
 }
 
-// Check is the per-request gate: a banned source and a
-// rate-limit violation Drop; otherwise a scanner UA is dropped, and instantly
-// banned when it arrived over a connection-oriented transport (see
-// bannableTransport) — but only AFTER the rate limiter has had its say (the
-// UA is a client-controlled "ban me" signal, so it must first burn through
-// the source's rate budget like any other traffic, never skip the limiter).
-// transport is the request transport ("udp"/"tcp"/"tls"/"ws"/"wss"/"";
-// case-insensitive).
-//
-// Check knows only the source IP, so a scanner datagram is dropped without
-// any ban; CheckFrom, which also knows the source port, bans the socket.
-func (s *Shield) Check(src netip.Addr, userAgent string, transport string) Verdict {
-	return s.CheckFrom(netip.AddrPortFrom(src, 0), userAgent, transport)
-}
-
 // socketBanMax caps how long a UDP scanner verdict bans its source socket.
 // The verdict rests on one forgeable datagram, so the ban is kept short: a
 // real scanner that keeps sending from the socket re-arms it, while a
@@ -114,28 +97,12 @@ func (s *Shield) Check(src netip.Addr, userAgent string, transport string) Verdi
 // and never the rest of its IP.
 const socketBanMax = time.Minute
 
-// CheckFrom is Check with the source port. A scanner verdict on UDP bans
-// only the exact source socket (IP and port), for at most socketBanMax, in
-// a table separate from the IP bans; a port of 0 means unknown and bans
-// nothing.
-func (s *Shield) CheckFrom(srcAP netip.AddrPort, userAgent string, transport string) Verdict {
-	srcAP = netip.AddrPortFrom(srcAP.Addr().Unmap(), srcAP.Port())
-	if s.BannedFrom(srcAP, transport) {
-		s.dropsBanned.Add(1)
-		return Drop
-	}
-	if !s.AllowRate(srcAP, transport) {
-		return Drop
-	}
-	return s.CheckScanner(srcAP, userAgent, transport)
-}
-
 // AllowRate charges one token of src's rate-limit bucket (shield.rate_limit,
 // or shield.carrier_rate_limit for a carrier source) and reports whether it
 // was available. A refusal is counted as a "rate" drop. It needs no parsed
 // message, so the edge read filter calls it once per datagram or frame,
 // before the parser; a parsable request is then charged exactly once, there,
-// and its guard calls CheckScanner instead of CheckFrom.
+// and its guard calls CheckScanner, which charges nothing.
 //
 // With a per-IP limit the bucket is per source IP and per transport class
 // (datagram: udp and anything unknown; stream: tcp, tls, ws, wss), so a
@@ -177,8 +144,10 @@ func (s *Shield) AllowRateFor(client netip.Addr, src netip.AddrPort, transport s
 	return false
 }
 
-// CheckScanner is CheckFrom without the rate token: the ban re-check and the
-// scanner (User-Agent) verdict, which need a parsed message. The caller must
+// CheckScanner is the per-request gate after parsing: the ban re-check and the
+// scanner (User-Agent) verdict. A scanner on UDP bans only its exact source
+// socket, for at most socketBanMax; on a stream transport it bans the IP (see
+// bannableTransport). A port of 0 means unknown and bans no socket. The caller must
 // already have charged the source through AllowRate (the UA is a
 // client-controlled "ban me" signal, so it must first burn through the
 // source's rate budget like any other traffic, never skip the limiter).
@@ -195,8 +164,8 @@ func (s *Shield) CheckScanner(srcAP netip.AddrPort, userAgent string, transport 
 		s.dropsScanner.Add(1)
 		if !bannableTransport(transport) {
 			// A datagram's source address is forgeable: an IP ban would let
-			// one spoofed packet lock a third party out, and a spoofed flood
-			// fill the IP table. Ban the socket instead, briefly.
+			// one spoofed packet lock a third party out. Ban the socket
+			// instead, briefly.
 			if isUDP(transport) && srcAP.Port() != 0 {
 				s.socketBans.ban(srcAP, min(cfg.Shield.Ban.Std(), socketBanMax), BanReasonScanner)
 			}
@@ -229,7 +198,7 @@ func bannableTransport(transport string) bool {
 func isUDP(transport string) bool { return strings.EqualFold(transport, "udp") }
 
 // BannedFrom reports whether the source is banned: its bucketKey (an IPv4
-// address, an IPv6 /64), or on UDP its exact socket. Like Banned it counts
+// address, an IPv6 /64), or on UDP its exact socket. It counts
 // nothing, so a read filter can call it. A hit on an IP table is discarded
 // for a carrier source (never banned, even inside a banned /64); the miss
 // path makes no carrier call.
@@ -243,8 +212,8 @@ func (s *Shield) BannedFrom(src netip.AddrPort, transport string) bool {
 }
 
 // DropBanned is BannedFrom plus the "banned" drop count. The read filter
-// rejects a banned read before parsing, so CheckFrom and CheckScanner never
-// see it; without this, freesbc_shield_drops_total{reason="banned"} would
+// rejects a banned read before parsing, so CheckScanner never
+// sees it; without this, freesbc_shield_drops_total{reason="banned"} would
 // count only requests parsed before the ban took effect. Call it once per
 // read that is dropped for the ban, and BannedFrom everywhere else.
 func (s *Shield) DropBanned(src netip.AddrPort, transport string) bool {
@@ -257,24 +226,20 @@ func (s *Shield) DropBanned(src netip.AddrPort, transport string) bool {
 
 // Stats is a snapshot of shield activity for metrics.
 type Stats struct {
-	BannedCurrent int
-	// BanAddsRejected counts ban additions refused at the ban table's hard
-	// cap — an indicator that a source flood is exhausting the table.
+	// BanAddsRejected is the sum of BanAddsRejectedByKind; growth means a
+	// source flood is exhausting a table.
 	BanAddsRejected int64
 	DropsByReason   map[string]int64
 	// BansByKind is the live (unexpired) entry count of each ban table and
 	// BanAddsRejectedByKind the cumulative additions each refused at its own
-	// banCap, keyed by BanKindIP, BanKindUDPIP and BanKindUDPSocket. Each
-	// table has its own cap, so a fill level only makes sense per table.
+	// banCap, keyed by BanKindIP, BanKindUDPIP and BanKindUDPSocket.
 	BansByKind            map[string]int
 	BanAddsRejectedByKind map[string]int64
 }
 
 // Stats returns a snapshot of current bans and cumulative drops by reason.
-// BansByKind walks each ban table once (at most banCap entries each).
 func (s *Shield) Stats() Stats {
 	return Stats{
-		BannedCurrent:   s.bans.size() + s.socketBans.size() + s.udpBans.size(),
 		BanAddsRejected: s.bans.overflowed() + s.socketBans.overflowed() + s.udpBans.overflowed(),
 		BansByKind: map[string]int{
 			BanKindIP:        s.bans.liveCount(),
@@ -338,29 +303,23 @@ func (s *Shield) pruneLoop(ctx context.Context) {
 
 // BanInfo is one live ban, copied out of a ban table.
 type BanInfo struct {
-	// Source is the banned IPv4 address, the banned IPv6 /64 prefix (an IP
-	// ban covers the source's whole /64, as the rate limiter and strike
-	// counts do), or IP:port for a UDP socket ban.
+	// Source is the banned IPv4 address, the banned IPv6 /64 prefix, or
+	// IP:port for a UDP socket ban.
 	Source string
-	// Kind is BanKindIP (every transport), BanKindUDPIP (the IP, UDP only)
-	// or BanKindUDPSocket.
+	// Kind is BanKindIP, BanKindUDPIP or BanKindUDPSocket.
 	Kind string
-	// Reason is why the ban was recorded (BanReasonScanner,
-	// BanReasonRegister, BanReasonAdmission, BanReasonMalformed,
-	// BanReasonConnection).
+	// Reason is why the ban was recorded, one of the BanReason constants.
 	Reason string
 	// Since is when the ban was first recorded; Until when it lapses.
 	Since, Until time.Time
 }
 
-// maxBanPage bounds one Bans page.
 const maxBanPage = 1000
 
 // Bans returns one page of the live (unexpired) bans of all three tables,
 // newest first then by source, and the total number of live bans. limit is
-// clamped to 1..maxBanPage and a negative offset is 0. The tables are copied
-// under their own locks; sorting and slicing happen outside them. The page
-// is a non-nil slice.
+// clamped to 1..maxBanPage and a negative offset is 0. The page is a non-nil
+// slice.
 func (s *Shield) Bans(limit, offset int) (page []BanInfo, total int) {
 	limit = min(max(limit, 1), maxBanPage)
 	offset = max(offset, 0)

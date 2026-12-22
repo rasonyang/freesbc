@@ -12,9 +12,8 @@ import (
 // reach a log by any route. FreeSBC never logs a message body, and the
 // sdp package's errors never quote a crypto line; this is the backstop for
 // the rest (a library error that echoes a rejected line, a sipgo record
-// that carries a message, a future debug line): every string attribute and
-// the message itself pass through sdp.RedactCrypto, which turns
-// "inline:<key>" into "inline:[redacted]".
+// that carries a message): every string attribute and the message itself
+// pass through sdp.RedactCrypto.
 type redactHandler struct{ inner slog.Handler }
 
 func newRedactHandler(inner slog.Handler) slog.Handler { return &redactHandler{inner: inner} }

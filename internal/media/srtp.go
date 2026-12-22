@@ -16,12 +16,10 @@ import (
 // the same context is used by both the RTP-forward and RTCP-forward goroutines
 // of a direction, so every call is serialized by mu.
 //
-// No per-packet heap allocation (P2-MED-007). rtpHdr/rtcpHdr are handed to
-// pion instead of nil, which would make it allocate a header per packet.
-// The methods are the *Into variants: the caller passes a destination
-// buffer it owns, sized for the SRTP overhead (srtpMaxOverhead past the
-// plaintext) and usually the packet's own read buffer, so the transform
-// runs in place and nothing is allocated.
+// No per-packet heap allocation: rtpHdr/rtcpHdr are handed to pion instead
+// of nil, which would make it allocate a header per packet, and the caller of
+// the *Into methods passes a destination buffer with srtpMaxOverhead spare,
+// usually the packet's own read buffer, so the transform runs in place.
 type SRTPContext struct {
 	mu      sync.Mutex
 	ctx     *srtp.Context
@@ -40,7 +38,7 @@ const srtpMaxOverhead = 24
 // on an SRTP packet whose header extension is encrypted, and pion's
 // decrypt side treats them that way, so a plaintext RTP packet carrying
 // one would be protected into SRTP that no Cryptex-less receiver —
-// including ours — can unprotect (P3-MED-001).
+// including ours — can unprotect.
 const (
 	cryptexProfileOneByte = 0xC0DE
 	cryptexProfileTwoByte = 0xC2DE
@@ -61,10 +59,9 @@ func hasCryptexProfile(pkt []byte) bool {
 	return p == cryptexProfileOneByte || p == cryptexProfileTwoByte
 }
 
-// newContext is the one place an *srtp.Context is built, for the DTLS-SRTP
-// constructor. Replay protection is enabled here and
-// nowhere else: pion's default is none, which would let a captured valid
-// packet be re-injected indefinitely.
+// newContext is the one place an *srtp.Context is built. Replay protection is
+// enabled here and nowhere else: pion's default is none, which would let a
+// captured valid packet be re-injected indefinitely.
 func newContext(profile srtp.ProtectionProfile, masterKey, masterSalt []byte) (*SRTPContext, error) {
 	ctx, err := srtp.CreateContext(masterKey, masterSalt, profile,
 		srtp.SRTPReplayDetectorFactory(func() replaydetector.ReplayDetector {
@@ -79,12 +76,9 @@ func newContext(profile srtp.ProtectionProfile, masterKey, masterSalt []byte) (*
 	return &SRTPContext{ctx: ctx}, nil
 }
 
-// srtpReplayWindow and srtcpReplayWindow are the replay-protection window
-// sizes passed to pion. 64 covers any plausible jitter/out-of-
-// order arrival on a single media stream; RTCP gets 128 since its
-// compounds are rarer and arrive more irregularly. Both bound the index
-// space a replayer can claim: anything older than the window (or already
-// seen) fails authentication.
+// Replay-protection window sizes. 64 covers any plausible jitter/out-of-order
+// arrival on a single media stream; RTCP gets 128 since its compounds are
+// rarer and arrive more irregularly.
 const (
 	srtpReplayWindow  = 64
 	srtcpReplayWindow = 128
@@ -101,10 +95,9 @@ const (
 // tokenReplayDetector is pion's own sliding-window replay detector
 // (replaydetector.New — the one SRTPReplayProtection installs) behind a
 // Check that does not allocate. pion's Check returns a fresh closure per
-// packet, the one heap allocation left on the unprotect path
-// (P2-MED-007); the detector's CheckSeq/Accept token API is the same
-// check and commit without it. Check stores the token and returns a
-// method value bound once at construction.
+// packet; the detector's CheckSeq/Accept token API is the same check and
+// commit without it. Check stores the token and returns a method value bound
+// once at construction.
 //
 // That is safe because pion calls Check and then, only after the packet
 // authenticates, the returned func on the same detector, within one
@@ -183,9 +176,8 @@ func (c *SRTPContext) unprotectRTCPInto(dst, pkt []byte) ([]byte, bool) {
 }
 
 // newSRTPContextFromKeys builds a context from an explicit protection
-// profile and a raw master key/salt pair — the shape DTLS-SRTP produces
-// (RFC 5764 §4.2). An SDES inline value (SDESKey) reaches it too, once
-// sdesDir.set has split it into a key and a salt.
+// profile and a raw master key/salt pair, from DTLS-SRTP (RFC 5764 §4.2) or
+// an SDES key (sdesDir.set).
 func newSRTPContextFromKeys(profile srtp.ProtectionProfile, masterKey, masterSalt []byte) (*SRTPContext, error) {
 	keyLen, err := profile.KeyLen()
 	if err != nil {

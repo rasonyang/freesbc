@@ -29,8 +29,7 @@ import (
 
 // leg is the media half of one WebRTC call: an ICE agent (controlling, full
 // ICE against FreeSBC's ICE-Lite), a DTLS endpoint and SRTP contexts keyed
-// from the handshake. It follows the pattern of the edge's fakeBrowser test
-// helper (internal/edge/webrtc_inbound_test.go).
+// from the handshake.
 type leg struct {
 	agent *ice.Agent
 	ufrag string

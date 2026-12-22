@@ -18,9 +18,9 @@ FreeSBC is one process and one YAML file: a stateful SIP proxy (not a B2BUA) tha
 
 ## Done means
 
-- CI passes (`.github/workflows/ci.yml`: gofmt, `go mod tidy -diff`, vet, build, `check` on `freesbc.example.yaml`, `go test -race ./...`, govulncheck, promtool, install). Every `golang:<version>` tag in tracked files, except docs/performance.md and docs/notes/, equals go.mod's `go` line.
+- CI passes (`.github/workflows/ci.yml`: gofmt, `go mod tidy -diff`, vet, build, `check` on `freesbc.example.yaml`, `go test -race ./...`, govulncheck, promtool, install). Every `golang:<version>` tag in tracked files, except docs/performance.md, equals go.mod's `go` line.
 - A new `Fuzz*` target is added to the matrix in `.github/workflows/soak.yml`.
-- docs/design.md and docs/config.md describe the code as implemented, and docs cite code by symbol and file, never by line number. `go test ./internal/doccheck` checks that every cited file and symbol exists (README.md, AGENTS.md, CLAUDE.md, cmd/freesbc/SKILL.md, and docs/ except docs/notes/) and keeps `examples/prometheus/alerts.yml` in step with the metrics.
+- docs/design.md and docs/config.md describe the code as implemented, and docs cite code by symbol and file, never by line number. `go test ./internal/doccheck` checks that every cited file and symbol exists (README.md, AGENTS.md, cmd/freesbc/SKILL.md and docs/) and keeps `examples/prometheus/alerts.yml` in step with the metrics.
 
 ## Environment facts
 

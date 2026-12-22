@@ -21,8 +21,8 @@ const (
 	adminShutdownTimeout = 5 * time.Second
 )
 
-// defaultControlSocket is the systemd RuntimeDirectory socket path tried first
-// by ControlSocketCandidates. Package-level variable so tests can redirect it.
+// defaultControlSocket is the systemd RuntimeDirectory socket path. It is a
+// variable so tests can redirect it.
 var defaultControlSocket = "/run/freesbc/control.sock"
 
 // peerCred is the OS peer identity read from a unix stream connection at accept.
@@ -42,8 +42,6 @@ func peerCredFromContext(ctx context.Context) (peerCredInfo, bool) {
 	return v, ok
 }
 
-// requestSource returns unix:uid=<n> for requests arriving over the control
-// socket and remoteIP(r) for TCP HTTP requests.
 func requestSource(r *http.Request) string {
 	if info, ok := peerCredFromContext(r.Context()); ok && info.ok {
 		return fmt.Sprintf("unix:uid=%d", info.uid)
@@ -51,7 +49,6 @@ func requestSource(r *http.Request) string {
 	return remoteIP(r)
 }
 
-// defaultAllowUID permits root (uid 0) and the process's own effective uid.
 func defaultAllowUID(uid uint32) bool {
 	return uid == 0 || int(uid) == os.Geteuid()
 }
@@ -77,7 +74,7 @@ func ControlSocketPath(flagVal, cfgPath string) string {
 		return env
 	}
 	if rd := os.Getenv("RUNTIME_DIRECTORY"); rd != "" {
-		// systemd may pass colon-separated directories; use the first.
+		// systemd may pass colon-separated directories.
 		first, _, _ := strings.Cut(rd, ":")
 		if first != "" {
 			return filepath.Join(first, "control.sock")
@@ -86,12 +83,12 @@ func ControlSocketPath(flagVal, cfgPath string) string {
 	return besideConfigSocket(cfgPath)
 }
 
-// ControlSocketCandidates returns the ordered list of socket paths the client
-// should try:
+// ControlSocketCandidates returns the socket paths the client should try, in
+// order:
 //  1. socketFlag alone (from --socket PATH).
 //  2. FREESBC_CONTROL_SOCKET alone ("off" yields no candidates).
-//  3. /run/freesbc/control.sock, then .<config base name>.sock beside the
-//     absolute config path (symlinks not resolved).
+//  3. /run/freesbc/control.sock, then the beside-config path of
+//     ControlSocketPath.
 func ControlSocketCandidates(socketFlag, cfgPath string) []string {
 	if socketFlag != "" {
 		return []string{socketFlag}
@@ -109,8 +106,6 @@ func ControlSocketCandidates(socketFlag, cfgPath string) []string {
 	return out
 }
 
-// besideConfigSocket returns .<base>.sock in the directory of the absolute
-// config path, without resolving symlinks.
 func besideConfigSocket(cfgPath string) string {
 	if cfgPath == "" {
 		return ""
@@ -122,8 +117,6 @@ func besideConfigSocket(cfgPath string) string {
 	return filepath.Join(filepath.Dir(abs), "."+filepath.Base(abs)+".sock")
 }
 
-// credConn wraps an accepted unix connection with the peer credential read
-// once at accept.
 type credConn struct {
 	net.Conn
 	uid uint32
@@ -151,8 +144,6 @@ func (l *credListener) Accept() (net.Conn, error) {
 	return &credConn{Conn: c, uid: cred.uid, ok: true}, nil
 }
 
-// controlAuthMW enforces peer-credential authorization before routing on the
-// control socket. Unauthorized peers get 403 and the connection is closed.
 func (s *Server) controlAuthMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		info, ok := peerCredFromContext(r.Context())
@@ -179,8 +170,6 @@ func (s *Server) peerCredReader() func(*net.UnixConn) (peerCred, error) {
 	return readPeerCred
 }
 
-// newControlHTTPServer builds the http.Server for the unix control socket with
-// the same request and idle timeouts as newHTTPServer.
 func (s *Server) newControlHTTPServer() *http.Server {
 	return &http.Server{
 		Handler:           s.controlHandler(),
@@ -197,13 +186,10 @@ func (s *Server) newControlHTTPServer() *http.Server {
 	}
 }
 
-// bindControlSocket binds the unix control socket at path following the safe
-// bind protocol: check mode before probing, remove only stale sockets, create
-// the socket directly with mode 0600 via a temporary umask (never a post-bind
-// path chmod), disable Go's automatic unlink on close, and return a cleanup
-// function that removes the file only if os.SameFile confirms it is still ours.
-//
-// Any failure logs a WARN (never fatal to the process) and returns nil, nil.
+// bindControlSocket removes only a stale socket and creates the new one
+// directly with mode 0600 through a temporary umask, never a post-bind path
+// chmod. The returned cleanup removes the file only while it is still ours.
+// Any failure logs a WARN, never fatal to the process, and returns nil, nil.
 func (s *Server) bindControlSocket(path string) (*net.UnixListener, func()) {
 	if !controlSocketSupported {
 		s.log.Warn("control socket is not supported on this OS; running without it (use --control-socket off to silence)", "path", path)

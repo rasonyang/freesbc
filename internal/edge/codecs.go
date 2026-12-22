@@ -6,18 +6,14 @@ import (
 	"github.com/freesbc/freesbc/internal/sip/sdp"
 )
 
-// This file holds the proxy plane's codec POLICY: which audio codecs this
-// SBC is willing to relay. It is deliberately not part of the sdp package,
-// which knows how to parse, negotiate and render codecs but has no opinion
-// about which ones a particular deployment carries.
+// The codec POLICY: which audio codecs this SBC is willing to relay. It is
+// deliberately not part of the sdp package, which has no opinion about that.
 
-// supportedCodecs lists the audio codecs the proxy will relay.
-// The list is deliberately closed: relaying a codec means committing to
+// supportedCodecs is deliberately closed: relaying a codec means committing to
 // pass its payload through untouched, and anything not here is more likely
 // a video/data payload smuggled into an audio section than a real offer.
 //
-// telephone-event is included so RFC 4733 DTMF survives the relay;
-// it is a payload the proxy carries, never one it interprets.
+// telephone-event is included so RFC 4733 DTMF survives the relay.
 var supportedCodecs = map[string]bool{
 	"pcmu":            true,
 	"pcma":            true,
@@ -25,7 +21,6 @@ var supportedCodecs = map[string]bool{
 	"telephone-event": true,
 }
 
-// codecSupported reports whether a codec name is relayable.
 func codecSupported(name string) bool { return supportedCodecs[strings.ToLower(name)] }
 
 // filterCodecs returns the codecs of in that the proxy can relay,

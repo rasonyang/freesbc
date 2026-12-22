@@ -14,7 +14,6 @@ import (
 
 const modulePath = "github.com/freesbc/freesbc"
 
-// audit: P2-SIP-009
 // Every exported function, variable and constant of this package is used
 // by another package of the module (tests excluded). A helper only this
 // package calls is kept unexported, so the package's surface is exactly

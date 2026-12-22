@@ -2,7 +2,6 @@ package edge
 
 import (
 	"errors"
-	"net/netip"
 
 	"github.com/emiago/sipgo/sip"
 
@@ -15,12 +14,8 @@ import (
 var errOfferPending = errors.New("proxy: another offer is pending in this dialog")
 
 // updateExchange is the offer/answer of one UPDATE that carries SDP
-// (RFC 3311). It runs on the re-INVITE helpers: the offer is rebuilt with
-// rebuildInDialogOffer on the way out and the answer in the 2xx with
-// rebuildInDialogAnswer, and the media is moved with applyReInvite once
-// the 2xx has been relayed. Nothing passes through unmodified, so a
-// carrier leg sees FreeSBC's bodies only, and a non-2xx answer changes
-// nothing.
+// (RFC 3311). It runs on the re-INVITE helpers (rebuildInDialogOffer,
+// rebuildInDialogAnswer, applyReInvite). A non-2xx answer changes nothing.
 //
 // In an early dialog the exchange belongs to one fork (fork is set); the
 // session is the one allocated for the INVITE and the fork's state is
@@ -86,12 +81,6 @@ func (x *updateExchange) noteFork(answerToOfferer []byte, answer *sdp.Session) {
 	if x.offerer != x.d.callerPlane {
 		callerBody, callee = x.offerBody, x.offer
 	}
-	var remote, rtcp netip.AddrPort
-	if a := callee.Audio; a.Address.IsValid() && !a.Address.IsUnspecified() && a.Port > 0 {
-		remote = netip.AddrPortFrom(a.Address, uint16(a.Port))
-		if a.RTCPPort > 0 {
-			rtcp = netip.AddrPortFrom(a.Address, uint16(a.RTCPPort))
-		}
-	}
+	remote, rtcp := signalledMedia(callee)
 	x.d.noteForkUpdate(x.fork, callerBody, remote, rtcp, x.d.session().negotiated())
 }

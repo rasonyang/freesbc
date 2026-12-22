@@ -75,8 +75,7 @@ func newWSOut() *wsOut {
 // release gives the gate back.
 func (o *wsOut) release() { <-o.gate }
 
-// takeGate waits for the write gate within the write timeout, as a write
-// would wait for a client that stops reading.
+// takeGate waits for the write gate within the write timeout.
 func (c *streamConn) takeGate() error {
 	o := c.out
 	select {
@@ -171,8 +170,7 @@ func (o *wsOut) sawResponse(p []byte) bool {
 // of a data or control frame, as gobwas/ws's WriteHeader hands it to Write.
 // sipgo writes every frame as one final text frame (WSConnection.Write), so
 // its first byte has the FIN bit set, which no ASCII byte has: the payload
-// sipgo writes next, a SIP message, is never taken for a header, whatever its
-// length.
+// sipgo writes next, a SIP message, is never taken for a header.
 func wsFrameHeader(p []byte) bool {
 	// FIN set, RSV clear, unmasked.
 	if len(p) < 2 || p[0]&0xf0 != 0x80 || p[1]&0x80 != 0 {
@@ -205,9 +203,8 @@ func (c *streamConn) writePing() error {
 }
 
 // keepalive pings the client every lim.ping and closes the connection when
-// no pong has been read lim.pong after a ping, whether or not it carries a
-// binding, a dialog or a carrier source. It starts once the 101 has been
-// written and ends with the connection.
+// no pong has been read lim.pong after a ping, whatever it carries. It starts
+// once the 101 has been written and ends with the connection.
 func (c *streamConn) keepalive() {
 	o, t := c.out, c.l.s.streams
 	t.pinging.Add(1)

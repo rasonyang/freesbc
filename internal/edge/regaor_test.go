@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"fmt"
 	"net/netip"
 	"testing"
 
@@ -71,7 +72,7 @@ func TestRegisterAORLimitOpensAcrossSources(t *testing.T) {
 		t.Fatal("12 refused attempts across 12 sources did not open the AoR limit")
 	}
 	for i := 1; i <= 12; i++ {
-		if h.srv.currentShield().Banned(netip.AddrFrom4([4]byte{198, 51, 100, byte(i)})) {
+		if bannedIP(h, fmt.Sprintf("198.51.100.%d", i)) {
 			t.Fatalf("source %d was banned; each is under register_ban", i)
 		}
 	}

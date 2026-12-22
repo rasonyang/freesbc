@@ -17,8 +17,6 @@ hep:
   redact_auth: true            # default true
 ```
 
-There is no password: HOMER 11 ignores the HEP auth key.
-
 ## HOMER 11 side
 
 | What | Value |
@@ -27,9 +25,9 @@ There is no password: HOMER 11 ignores the HEP auth key.
 | HEP over TLS | port 9061 |
 | TLS settings | the `HOMER_INGEST_TLS_*` environment of the ingest service (certificate and key it serves; `mutual_tls` makes it require a client certificate, the `hep.tls.cert` and `key` pair here) |
 
-For `transport: tls` FreeSBC verifies the collector's certificate against the host of `address`, a literal IP, so the certificate needs that IP as a subject alternative name. `hep.tls.ca` replaces the system roots. Verification cannot be turned off. A `hep.tls` block with `transport` other than `tls` is a validation error.
+HOMER 11 ignores the HEP auth key, so there is no password key. For `transport: tls` FreeSBC verifies the collector's certificate against the host of `address`, a literal IP, so the certificate needs that IP as a subject alternative name. `hep.tls.ca` replaces the system roots. Verification cannot be turned off.
 
-HOMER never replies, so FreeSBC never reads from the collector. Over `tcp` and `tls` the sender reconnects with backoff; over `udp` a down collector simply loses packets. The sender is bounded (a 4096-packet queue and one writer goroutine): a slow or dead collector can cost mirrored copies, never calls.
+HOMER never replies, so FreeSBC never reads from the collector. Over `tcp` and `tls` the sender reconnects with backoff; over `udp` a down collector simply loses packets. The queue is bounded at 4096 packets: a slow or dead collector can cost mirrored copies, never calls.
 
 ## What is mirrored
 
@@ -46,7 +44,7 @@ Not mirrored:
 - Anything the pre-parse read filter drops: oversized reads, reads from shield-banned sources, rate-limited reads, and private-socket reads from a non-switch address. A flood the shield absorbs therefore does not reach the collector. The datagram that earns a ban is mirrored, the ones after it are not.
 - A message with no Call-ID (HOMER cannot place it).
 - On tcp and tls, a message split over two reads of the connection (each complete message in a read is mirrored; WS and WSS frames and UDP datagrams are always whole messages).
-- RTP and RTCP. Media is not part of this feature: FreeSBC sends SIP only (HEP type 1) and never HEP type 5. To get RTCP quality reports into HOMER, report them from the switch, which receives the relayed RTCP in plain form; see [RTCP and call quality in HOMER](edge.md#rtcp-and-call-quality-in-homer).
+- RTP and RTCP. To get RTCP quality reports into HOMER, report them from the switch: see [RTCP and call quality in HOMER](edge.md#rtcp-and-call-quality-in-homer).
 
 ### HEP fields
 
@@ -59,7 +57,7 @@ Not mirrored:
 | `0x11` correlation ID | the SIP Call-ID (long or compact form) |
 | `0x13` node name | `hep.node_name` |
 
-`redact_auth` (default `true`) replaces the value of `Authorization` and `Proxy-Authorization` with `REDACTED` in the mirrored copy only. The message FreeSBC forwards is unchanged. The per-process `X-FreeSBC-Arrival` marker is stamped after the copy is taken, so it never leaves the process.
+`redact_auth` (default `true`) replaces the value of `Authorization` and `Proxy-Authorization` with `REDACTED` in the mirrored copy only.
 
 ### Metrics
 
@@ -73,9 +71,5 @@ Exported on `/metrics` only while `hep:` is set:
 
 - **HOMER 11 does not authenticate HEP senders.** Anyone who can reach the ingest port can inject calls into your captures. Put the collector on the private network, or use `transport: tls` with mutual TLS (`hep.tls.cert` and `key`, `mutual_tls` on the HOMER side).
 - **The mirror carries what topology hiding removes.** Public legs hide the switch from clients and carriers, but the copy of each leg is the message as it crossed that socket: switch addresses, the switch's Via and Contact, `fsbc=` tokens, and the private-side Record-Route all appear in HOMER. Treat the collector and its users as part of the trusted core.
-- **Without `redact_auth`, REGISTER digests and nonces are shipped.** A digest response captured from HOMER can be attacked offline. Leave `redact_auth` on unless you need the credentials for debugging.
+- **Without `redact_auth`, digests and nonces are shipped.** A digest response captured from HOMER can be attacked offline. Leave `redact_auth` on unless you need the credentials for debugging.
 - The mirror reveals call metadata (numbers, timing, source addresses). Apply the same retention and access rules you apply to the switch's own call records.
-
-## Implementation notes
-
-The mirror copies inbound messages in the read filter and outbound ones through sipgo v1.6.0's only write hook, the process-wide `sip.SIPDebugTracer`, which requires `sip.SIPDebug = true`. That flag also turns on a few extra Debug-level log lines in sipgo's WebSocket transport; they appear only at the Debug log level. Details and the reasoning are in [`design.md`](design.md) §7.1b.

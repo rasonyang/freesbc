@@ -22,7 +22,7 @@ type LatchMode int
 
 const (
 	// LatchStrict (default) requires a packet's source IP to match the
-	// address set via SetExpectedRemote (or seeded by SetRemote); the
+	// address seeded by SetRemote or Relatch; the
 	// port may differ (NAT). With no expectation set, every packet is
 	// rejected: a strict latch fails closed until signaling arms it.
 	LatchStrict LatchMode = iota
@@ -45,10 +45,9 @@ const (
 //   - rankAny: any other source. LatchLoose only, and only through
 //     probation: see LatchProbation.
 //
-// This is what closes the first-packet hijack (P2-EDG-001): a source that
-// sprays the port range before the real endpoint speaks wins at most a
-// rankAny latch, which the endpoint's first packet from a vouched address
-// takes back.
+// This is what closes the first-packet hijack: a source that sprays the port
+// range before the real endpoint speaks wins at most a rankAny latch, which
+// the endpoint's first packet from a vouched address takes back.
 type latchRank uint8
 
 const (
@@ -74,7 +73,7 @@ const LearnDelay = 3 * time.Second
 // source (rankSignalled or better, never rankAny) of no higher rank than the
 // latch may take it over. Without it a few stray packets from the exact SDP
 // address would replace a live stream from another port of the same IP for
-// the rest of the call (#324). A stream that is still flowing is never
+// the rest of the call. A stream that is still flowing is never
 // taken over by a same-IP source. Once the latch fell back away from a
 // rankExact source, dest sends to the SDP address (the peer proved it
 // listens there) so an echoing peer cannot make the two sources alternate.
@@ -85,9 +84,9 @@ const LatchFallback = time.Second
 // before it takes an RTP latch that holds nothing. The packets before the
 // last are dropped, neither counted as refusals nor logged: they are the
 // normal start of a hard-NAT endpoint's stream, 40 ms of audio at 20 ms
-// packets. A single datagram sprayed at the port range therefore no longer
-// takes a loose latch. A vouched source, and an authenticated SDES packet,
-// latch on their first packet.
+// packets. So a single datagram sprayed at the port range does not take a
+// loose latch. A vouched source, and an authenticated SDES packet, latch on
+// their first packet.
 const LatchProbation = 3
 
 // LatchProbationIdle restarts a probation whose source has sent nothing for
@@ -99,10 +98,7 @@ const LatchProbationIdle = 2 * time.Second
 // that only a better-vouched source (see latchRank) or an authorised
 // relatch moves it (RTP-hijack hardening).
 //
-// Addresses are netip values, so the per-packet path (ReadFromUDPAddrPort,
-// decide, dest, WriteToUDPAddrPort) allocates nothing. Sources are
-// compared as net.IP.Equal compared them: an IPv4-mapped IPv6 address
-// equals its IPv4 form and the zone is ignored (hostOf).
+// Addresses are netip values, so the per-packet path allocates nothing.
 type latch struct {
 	mu   sync.Mutex
 	mode LatchMode
@@ -152,9 +148,8 @@ type latch struct {
 	now func() time.Time
 }
 
-// candidate is an unvouched source working through LatchProbation: its
-// address (unmapped, no zone), the SSRC its packets carry, how many it has
-// sent in a row, and when it sent the last.
+// candidate is an unvouched source working through LatchProbation. src is
+// unmapped and without a zone.
 type candidate struct {
 	src  netip.AddrPort
 	ssrc uint32
@@ -177,14 +172,7 @@ func (l *latch) clock() time.Time {
 	return time.Now()
 }
 
-func (l *latch) setExpected(ip netip.Addr) {
-	l.mu.Lock()
-	l.expected = ip
-	l.mu.Unlock()
-}
-
-// setSignallingSource records the IP the side's SIP signalling came from
-// (see rankSignalled and LearnDelay).
+// setSignallingSource: see Session.SetSignallingSource.
 func (l *latch) setSignallingSource(ip netip.Addr) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -200,7 +188,6 @@ func (l *latch) setSignallingSource(ip netip.Addr) {
 	}
 }
 
-// setPinSeed turns the signalling-source pin on or off for later seeds.
 func (l *latch) setPinSeed(on bool) {
 	l.mu.Lock()
 	l.pinSeed = on
@@ -211,16 +198,6 @@ func (l *latch) setPinSeed(on bool) {
 // a valid unicast address that passes the loopback rule. Callers hold mu.
 func (l *latch) pinnedOK(ip netip.Addr) bool {
 	return ip.IsValid() && unicastMediaAddr(ip) && (!ip.IsLoopback() || l.allowLoopback)
-}
-
-// setMode changes the latch's strict/loose policy at runtime. Used when the
-// peer actually selected for a call (e.g. the winning failover target)
-// carries a different media_latch setting than whatever the session was
-// allocated with.
-func (l *latch) setMode(m LatchMode) {
-	l.mu.Lock()
-	l.mode = m
-	l.mu.Unlock()
 }
 
 // relatch re-arms the latch to a new signalled media address: the
@@ -252,16 +229,14 @@ func (l *latch) relatch(addr netip.AddrPort) {
 // latching.
 //
 // Without it the relay cannot send anything until the far side has sent
-// first: target() would be nil, so an endpoint waiting to hear audio
-// before producing any would deadlock against another doing the same. With
-// it, media flows to the signalled address immediately, and the first
-// packet that latches still overrides the destination — which is exactly
-// symmetric RTP, and is what carries the stream through a NAT that
-// rewrote the port.
+// first, so two endpoints that each wait to hear audio before producing any
+// would deadlock. With it, media flows to the signalled address immediately,
+// and the first packet that latches still overrides the destination, which
+// carries the stream through a NAT that rewrote the port (symmetric RTP).
 //
-// The anti-hijack property is unchanged: a seed never latches, and once a
-// real packet has latched, SDP does not move it; only a better-vouched
-// source (latchRank) or an authorized re-INVITE does.
+// A seed never latches, and once a real packet has latched, SDP does not
+// move it; only a better-vouched source (latchRank) or an authorized
+// re-INVITE does.
 //
 // Only a unicast address is ever installed as a destination (see
 // seedableDestination): the unspecified address (RFC 3264 §8.4 hold),
@@ -322,26 +297,23 @@ func unicastMediaAddr(ip netip.Addr) bool {
 	return true
 }
 
-// hostOf is src's address as the latch compares it: unmapped and without
-// a zone, which is how net.IP.Equal (and netip.AddrFromSlice) saw a
-// *net.UDPAddr source before the relay moved to netip.
+// hostOf is src's address as the latch compares it: an IPv4-mapped IPv6
+// address equals its IPv4 form, and the zone is ignored.
 func hostOf(src netip.AddrPort) netip.Addr {
 	return src.Addr().Unmap().WithZone("")
 }
 
-// sameSource reports whether src is the latched remote.
 func (l *latch) sameSource(src netip.AddrPort) bool {
 	return l.rank != rankNone && hostOf(l.remote) == hostOf(src) && l.remote.Port() == src.Port()
 }
 
-// rankOf is how well signalling vouches for src under the latch's mode.
 func (l *latch) rankOf(src netip.AddrPort) latchRank {
 	if !src.Addr().IsValid() {
 		return rankNone
 	}
 	ip := hostOf(src)
 	if l.mode == LatchStrict && (!l.expected.IsValid() || ip != l.expected.Unmap()) {
-		return rankNone // strict: reject until SetExpectedRemote arms the latch
+		return rankNone // strict: reject until a seed arms the latch
 	}
 	switch {
 	case l.signalled.IsValid() && ip == l.signalled.Addr() && src.Port() == l.signalled.Port():
@@ -369,8 +341,9 @@ const (
 type refusal uint8
 
 const (
-	// refusedByRank: "source" for a rankNone source, else "latched".
-	refusedByRank refusal = iota
+	// The zero value is refused by rank: "source" for a rankNone source,
+	// else "latched".
+	_ refusal = iota
 	// refusedInvalid: the packet failed the sanity gate (validRTP,
 	// validRTCP).
 	refusedInvalid
@@ -395,9 +368,6 @@ type latchVerdict struct {
 	rank     latchRank
 	fallback bool
 }
-
-// ok reports whether the packet may be processed.
-func (v latchVerdict) ok() bool { return v.ev == evSame || v.ev == evSet || v.ev == evMoved }
 
 // reason names why a refusal happened: "invalid" when the packet is not RTP
 // (or RTCP), "source" when the mode or the armed expectation rejects src
@@ -441,21 +411,16 @@ func (l *latch) screen(pkt []byte) (valid bool, ssrc uint32) {
 	return true, rtpSSRC(pkt)
 }
 
-// decide reports whether the packet pkt from src may be processed, at a
-// clock reading the caller already took (so the relay's per-packet path
-// reads the clock once), and latches the stream to src when it is the first
-// acceptable source, a better-vouched one than the source already latched,
-// or a vouched one while the latched source has been silent for
-// LatchFallback. It reports what happened so the caller can count and log
-// it outside the latch mutex. The already-latched path allocates nothing
-// and takes the mutex once.
+// decide reports whether the packet pkt from src may be processed, and
+// latches the stream to src when takes allows it. now is a clock reading the
+// caller already took, so the relay's per-packet path reads the clock once.
+// The verdict lets the caller count and log outside the latch mutex. The
+// already-latched path allocates nothing and takes the mutex once.
 //
 // Before any of that, pkt must pass the sanity gate (screen). Then an
 // unvouched (rankAny) source that would take the latch must, unless proven
-// (an SDES packet that authenticated), earn it: on an RTP latch by
-// LatchProbation consecutive packets with one SSRC (the earlier ones are
-// evPending), on an RTCP latch by coming from the IP its side's RTP latch
-// holds (besideRTP).
+// (an SDES packet that authenticated), earn it: on an RTP latch through
+// probation, on an RTCP latch through besideRTP.
 func (l *latch) decide(src netip.AddrPort, pkt []byte, now time.Time, proven bool) latchVerdict {
 	valid, ssrc := l.screen(pkt)
 	l.mu.Lock()
@@ -622,14 +587,11 @@ type SessionConfig struct {
 }
 
 // Session is the media half of one call: two port pairs relaying RTP and
-// RTCP between side A and side B. Lifecycle: AllocateAcross → SetExpectedRemote
+// RTCP between side A and side B. Lifecycle: AllocateAcross → SetRemote
 // (from SDP) → Start → Close, or automatic teardown on RTP silence,
 // observable via Done. Safe for concurrent use.
 type Session struct {
-	// pools[side] is the pool that side's pair came from. Two entries
-	// rather than one shared pool because the edge proxy allocates side A
-	// from the PUBLIC plane and side B from the PRIVATE one (see
-	// AllocateAcross).
+	// pools[side] is the pool that side's pair came from (AllocateAcross).
 	pools   [2]*PlanePool
 	pairs   [2]*portPair
 	rtp     [2]*latch
@@ -641,17 +603,13 @@ type Session struct {
 
 	lastRx   [2]atomic.Int64 // per sending side: unix nanos of its last genuine packet or latched-source keep-alive
 	counters counters
-	// rep counts and logs what the latches decide (latchlog.go).
-	rep  latchReporter
-	done chan struct{}
-	// cause is why the session closed, stored by the Close that won, before
-	// done is closed (see CloseCause).
-	cause atomic.Int32
+	rep      latchReporter
+	done     chan struct{}
+	cause    atomic.Int32
 
-	// state is the session's lifecycle, made explicit rather than inferred
-	// from a sync.Once plus "are the goroutines running": every transition
-	// is one atomic step, so Start and Close are each idempotent and can
-	// race each other without a half-started relay or a double release.
+	// Every state transition is one atomic step, so Start and Close are each
+	// idempotent and can race each other without a half-started relay or a
+	// double release.
 	state atomic.Int32
 }
 
@@ -676,7 +634,7 @@ func (s *Session) Stats() Stats { return s.counters.snapshot() }
 // allocation never leaks a socket or a port reservation.
 //
 // Each pool's parameters are read once, so one allocation never mixes two
-// config snapshots (audit P2-MED-009).
+// config snapshots.
 func AllocateAcross(poolA, poolB *PlanePool, cfg SessionConfig) (*Session, error) {
 	parA := poolA.params()
 	parB := parA
@@ -714,16 +672,8 @@ func allocateAcross(poolA *PlanePool, parA PlaneParams, poolB *PlanePool, parB P
 	return s, nil
 }
 
-// RTPPort returns the local RTP port of one side (RTCP is RTP+1); the
-// signaling plane writes these into rewritten SDP.
+// RTPPort returns the local RTP port of one side (RTCP is RTP+1).
 func (s *Session) RTPPort(side Side) int { return s.pairs[side].RTPPort() }
-
-// SetExpectedRemote records the SDP-signaled media source IP for one side;
-// strict latching checks the first packet against it.
-func (s *Session) SetExpectedRemote(side Side, ip netip.Addr) {
-	s.rtp[side].setExpected(ip)
-	s.rtcp[side].setExpected(ip)
-}
 
 // SetSignallingSource records the IP one side's SIP signalling came from.
 // A loose latch ranks a packet from it above an unknown source, and, when
@@ -748,15 +698,14 @@ func (s *Session) PinSeedToSignallingSource(side Side, on bool) {
 
 // SetRemote seeds one side's send-to address AND its expected source IP
 // from that side's SDP, so media can flow to it before its first packet
-// arrives. The first accepted inbound packet still overrides the
-// destination (symmetric RTP) — see latch.seed.
+// arrives (see latch.seed).
 func (s *Session) SetRemote(side Side, addr netip.AddrPort) {
 	seedPair(s.rtp[side], s.rtcp[side], addr)
 }
 
 // seedPair seeds an RTP/RTCP latch pair from one signalled media address:
 // RTP to addr, RTCP to addr's port+1 (left unseeded when that port does not
-// exist). It is the one seeding rule for Session and WebRTCSession.
+// exist).
 func seedPair(rtp, rtcp *latch, addr netip.AddrPort) {
 	rtp.seed(addr)
 	if r, ok := rtcpAddr(addr); ok {
@@ -767,8 +716,6 @@ func seedPair(rtp, rtcp *latch, addr netip.AddrPort) {
 // relatchPair re-arms an RTP/RTCP latch pair to a newly signalled address.
 // When addr has no RTCP port+1 the RTCP source check is still re-armed, with
 // port 0, so a re-INVITE cannot leave the old RTCP latch open to a hijack.
-// It is the one re-latch rule for Session and WebRTCSession; keep them
-// from drifting apart.
 func relatchPair(rtp, rtcp *latch, addr netip.AddrPort) {
 	rtp.relatch(addr)
 	r, ok := rtcpAddr(addr)
@@ -796,10 +743,8 @@ func (s *Session) SetRTCPRemote(side Side, addr netip.AddrPort) {
 
 // Relatch re-arms both the RTP and RTCP latches of one side to the newly
 // signalled media address, for an authorized change (a re-INVITE, or an
-// answer from another fork or failover target). It re-seeds the send-to
-// addresses too — RTP to addr, RTCP to addr's port+1 — so the side keeps
-// receiving media even if it never sends first; follow it with
-// SetRTCPRemote for an explicit a=rtcp port.
+// answer from another fork or failover target); see latch.relatch. Follow it
+// with SetRTCPRemote for an explicit a=rtcp port.
 func (s *Session) Relatch(side Side, addr netip.AddrPort) {
 	relatchPair(s.rtp[side], s.rtcp[side], addr)
 }

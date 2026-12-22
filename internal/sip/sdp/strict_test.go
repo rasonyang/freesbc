@@ -8,7 +8,6 @@ import (
 
 const strictHead = "v=0\r\no=- 1 1 IN IP4 198.51.100.9\r\ns=-\r\nc=IN IP4 198.51.100.9\r\nt=0 0\r\n"
 
-// audit: P2-SDP-010
 // A body whose only audio is declined is an RFC 3264 §6 rejection, told
 // apart from a body with no audio at all; both still match ErrNoAudio.
 func TestParseDeclinedAudioDistinct(t *testing.T) {
@@ -22,7 +21,6 @@ func TestParseDeclinedAudioDistinct(t *testing.T) {
 	}
 }
 
-// audit: P2-SDP-011
 // a=rtcp-mux is parsed so a caller can tell whether an answer may carry it.
 func TestParseRTCPMux(t *testing.T) {
 	sess, err := Parse([]byte(browserOffer))
@@ -41,7 +39,6 @@ func TestParseRTCPMux(t *testing.T) {
 	}
 }
 
-// audit: P2-SDP-008
 // An rtpmap encoding name outside letters, digits, '-', '_', '.' makes the
 // codec unusable, so Describe can rely on it.
 func TestParseRejectsOddEncodingNames(t *testing.T) {
@@ -63,7 +60,6 @@ func TestParseRejectsOddEncodingNames(t *testing.T) {
 	}
 }
 
-// audit: P2-SDP-009
 // A non-numeric format still fails an RTP audio section.
 func TestParseNonNumericFormatFails(t *testing.T) {
 	if _, err := Parse([]byte(strictHead + "m=audio 4000 RTP/AVP 0 abc\r\n")); err == nil {
@@ -71,7 +67,6 @@ func TestParseNonNumericFormatFails(t *testing.T) {
 	}
 }
 
-// audit: P2-SDP-012
 // ice-ufrag keeps its 4-character minimum while ice-pwd needs 22.
 func TestICEUfragMinimumUnchanged(t *testing.T) {
 	sess, err := Parse([]byte(browserOffer))

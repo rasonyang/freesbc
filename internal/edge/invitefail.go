@@ -12,18 +12,17 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// Why an out-of-dialog INVITE never connected (issue #335). Every such
-// INVITE that ends without a confirmed dialog produces exactly one
-// "invite failed" log line and, unless the caller's own CANCEL ended it, one
-// count in freesbc_edge_invite_failures_total{leg,direction,class}.
+// Why an out-of-dialog INVITE never connected. Every such INVITE that ends
+// without a confirmed dialog produces exactly one "invite failed" log line
+// and, unless the caller's own CANCEL ended it, one count in
+// freesbc_edge_invite_failures_total{leg,direction,class}.
 //
 // The line is written from the point where the outcome is known: the pump
 // that relays the far end's final (pumpInvite), rejectInvite for a final the
 // edge generates, giveUp when there is no final at all, and the CANCEL
 // bridge. inviteFlow.done makes the first caller the only one.
 
-// failLeg names the far end the INVITE was heading for, a fixed metric
-// label.
+// failLeg names the far end the INVITE was heading for.
 type failLeg int
 
 const (
@@ -35,7 +34,7 @@ const (
 
 var failLegLabels = [numFailLegs]string{legCarrier: "carrier", legClient: "client", legSwitch: "switch"}
 
-// failClass is how an INVITE failed, a fixed metric label.
+// failClass is how an INVITE failed.
 type failClass int
 
 const (
@@ -72,8 +71,7 @@ const (
 // log: both are chosen by a public party.
 const maxFailText = 256
 
-// inviteFlow is what one out-of-dialog INVITE's failure line needs, made by
-// the handler when the INVITE arrives.
+// inviteFlow is what one out-of-dialog INVITE's failure line needs.
 type inviteFlow struct {
 	callID   string
 	leg      failLeg
@@ -177,10 +175,8 @@ func (s *Server) inviteFailedAt(f *inviteFlow, code int, phrase, sipReason strin
 		"source", string(src), "class", failClassLabels[class])
 }
 
-// inviteFailedRelayed records a final the far end sent, with every Reason
-// header it carried joined by ", ". res is the
-// response as received: relayResponseHide works on a clone, so what
-// hiding strips (the Reason header) is still here.
+// inviteFailedRelayed records a final the far end sent. res is the response
+// as received: what hiding strips (the Reason header) is still in it.
 func (s *Server) inviteFailedRelayed(f *inviteFlow, res *sip.Response) {
 	// RFC 3326: one Reason header per protocol (SIP, Q.850), all of them.
 	var reasons []string

@@ -6,9 +6,8 @@ import (
 	"strings"
 )
 
-// Sentinel errors returned by yamledit operations. Refusals (invariant 6) are
-// wrapped in *RefusalError so callers can inspect line, column and path while
-// matching with errors.Is.
+// Sentinel errors returned by yamledit operations. Refusals are wrapped in
+// *RefusalError, which carries line, column and path and matches errors.Is.
 var (
 	ErrInvalidYAML       = errors.New("yamledit: invalid YAML")
 	ErrNotFound          = errors.New("yamledit: path not found")

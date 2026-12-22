@@ -21,8 +21,7 @@ import (
 // out of the pool at construction and logged once.
 //
 // Addresses and range come from boot, the startup snapshot: SDP advertises
-// the topology's media addresses, which are built once, so a reload that
-// moved the range would make SDP and sockets disagree. rtp is therefore
+// the topology's media addresses, which are built once, so rtp is
 // restart-only. timeout is read for every new session.
 func newMediaPools(boot *config.Config, topo *topology, priv netip.AddrPort, log *slog.Logger, timeout func() time.Duration) (public, private *media.PlanePool) {
 	r := boot.RTP

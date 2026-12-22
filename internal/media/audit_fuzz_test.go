@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-// audit: P3-MED-FUZZ
-//
 // Fuzz targets for the media receive paths that parse untrusted bytes:
 // the RFC 7983 first-byte classifier and RFC 5761 RTP/RTCP split, the
 // WebRTC demultiplexer, SRTP/SRTCP unprotect, the ICE-Lite socket before
@@ -172,7 +170,7 @@ func FuzzAuditSRTPUnprotect(f *testing.F) {
 
 // FuzzAuditSRTPRoundTrip checks that whatever plaintext RTP the relay
 // manages to protect (RTP→SRTP interworking) decrypts back to the same
-// bytes under the same key. See P3-MED-001.
+// bytes under the same key.
 func FuzzAuditSRTPRoundTrip(f *testing.F) {
 	auditSeedPackets(f)
 	key := bytes.Repeat([]byte{0x5a}, testKeyLen)
@@ -181,7 +179,7 @@ func FuzzAuditSRTPRoundTrip(f *testing.F) {
 		r, _ := newTestCtx(key)
 		if p, ok := c.protectRTP(append([]byte(nil), b...)); ok {
 			if got, ok := r.unprotectRTP(p); !ok || !bytes.Equal(got, b) {
-				t.Fatalf("SRTP round trip failed (P3-MED-001): ok=%v", ok)
+				t.Fatalf("SRTP round trip failed: ok=%v", ok)
 			}
 		}
 	})

@@ -420,7 +420,7 @@ func (r *udpRelay) loop() {
 			cp := *from
 			r.browser = &cp
 		}
-		target, browser = r.target, r.browser
+		target = r.target
 		r.mu.Unlock()
 		if target != nil {
 			_, _ = r.conn.WriteToUDP(buf[:n], target)

@@ -388,3 +388,9 @@ func TestMarshalDeclining(t *testing.T) {
 		t.Errorf("declined sections = %d, want 2:\n%s", n, out)
 	}
 }
+
+// Parse decodes and validates one SDP body, refusing a loopback c=. It is
+// ParseWithOptions with the zero ParseOptions.
+func Parse(body []byte) (*Session, error) {
+	return ParseWithOptions(body, ParseOptions{})
+}

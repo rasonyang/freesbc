@@ -15,9 +15,7 @@ import (
 )
 
 const (
-	// controlClientTimeout is the default per-request timeout on ControlClient.
-	controlClientTimeout = 5 * time.Second
-	// maxControlResponseBytes bounds JSON bodies read by ControlClient.
+	controlClientTimeout    = 5 * time.Second
 	maxControlResponseBytes = 8 << 20
 )
 
@@ -39,8 +37,7 @@ const (
 	ControlErrInstanceMismatch ControlErrorCode = "instance_mismatch"
 )
 
-// controlErrorRank defines the precedence when multiple candidates fail:
-// instance_mismatch > permission_denied > no_response > not_running.
+// controlErrorRank says which failure to report when several candidates fail.
 func controlErrorRank(code ControlErrorCode) int {
 	switch code {
 	case ControlErrInstanceMismatch:
@@ -61,8 +58,7 @@ type ControlError struct {
 	Code    ControlErrorCode
 	Message string
 	Socket  string
-	// RunningConfig is the config_path reported by a mismatched process
-	// (populated when Code is ControlErrInstanceMismatch).
+	// RunningConfig is the config_path a mismatched process reported.
 	RunningConfig string
 	Err           error
 }
@@ -70,10 +66,9 @@ type ControlError struct {
 func (e *ControlError) Error() string { return e.Message }
 func (e *ControlError) Unwrap() error { return e.Err }
 
-// ControlClient talks HTTP over the local unix control socket to the FreeSBC
-// process running a specific config file. Candidate socket paths are
-// re-evaluated and tried in order on every call, so a process that starts
-// after an earlier failed attempt is found.
+// ControlClient talks HTTP over the control socket to the FreeSBC process
+// running a specific config file. Candidate socket paths are re-evaluated on
+// every call, so a process that starts after a failed attempt is found.
 type ControlClient struct {
 	cfgPath string
 	socket  string
@@ -92,20 +87,17 @@ func DialControl(cfgPath, socket string) *ControlClient {
 	}
 }
 
-// Get sends an HTTP GET request to path on the control socket and JSON-decodes
-// the response body into out (when out != nil).
+// Get sends a GET and decodes the JSON response into out, unless out is nil.
 func (c *ControlClient) Get(ctx context.Context, path string, out any) error {
 	return c.do(ctx, http.MethodGet, path, out)
 }
 
-// Post sends an HTTP POST request to path on the control socket and
-// JSON-decodes the response body into out (when out != nil).
+// Post is Get with POST.
 func (c *ControlClient) Post(ctx context.Context, path string, out any) error {
 	return c.do(ctx, http.MethodPost, path, out)
 }
 
-// Delete sends an HTTP DELETE request to path on the control socket and
-// JSON-decodes the response body into out (when out != nil).
+// Delete is Get with DELETE.
 func (c *ControlClient) Delete(ctx context.Context, path string, out any) error {
 	return c.do(ctx, http.MethodDelete, path, out)
 }
@@ -178,7 +170,7 @@ func (c *ControlClient) tryCandidate(ctx context.Context, sock, method, path str
 
 	hc := &http.Client{Transport: tr}
 
-	// Step 1: verify instance identity via GET /api/status.
+	// Verify the instance before sending it anything else.
 	statusBody, statusCode, err := doControlHTTP(ctx, hc, http.MethodGet, "/api/status", sock, &mu, &dialErr)
 	if err != nil {
 		return err
@@ -224,7 +216,6 @@ func (c *ControlClient) tryCandidate(ctx context.Context, sock, method, path str
 		return json.Unmarshal(statusBody, out)
 	}
 
-	// Step 2: execute the requested method/path on the verified instance.
 	body, code, err := doControlHTTP(ctx, hc, method, path, sock, &mu, &dialErr)
 	if err != nil {
 		return err
@@ -333,9 +324,7 @@ func classifyDialError(sock string, err error) *ControlError {
 	}
 }
 
-// sameConfigFile reports whether runningPath and wantPath name the same file
-// on disk (following symlinks via os.Stat + os.SameFile). A missing wantPath
-// or runningPath matches nothing.
+// sameConfigFile follows symlinks. A missing path matches nothing.
 func sameConfigFile(runningPath, wantPath string) bool {
 	if runningPath == "" || wantPath == "" {
 		return false

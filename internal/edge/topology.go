@@ -1,15 +1,11 @@
-// Package edge implements FreeSBC's edge plane: a stateful SIP proxy
-// between public clients (SIP/UDP, SIP/TCP and SIP/TLS phones and sip.js
-// browsers over WS/WSS)
-// and one upstream FreeSWITCH, with every media stream anchored through
-// the SBC — plain RTP for phones, DTLS-SRTP for browsers.
+// Package edge implements FreeSBC's edge plane: a stateful SIP proxy between
+// public parties (phones, sip.js browsers over WS/WSS, carriers) and the
+// switch, with every media stream anchored through the SBC: RTP or SDES-SRTP
+// for phones and carriers, DTLS-SRTP for browsers.
 //
 // It is a PROXY, not a B2BUA: Call-ID, From/To tags and CSeq pass through
 // untouched, dialogs belong to the endpoints, and FreeSBC stays on the
-// signaling path by Record-Route rather than by owning two dialogs. That
-// is what makes FreeSWITCH the authoritative registrar — REGISTER and its
-// digest challenge are forwarded verbatim, and FreeSBC never holds a
-// credential.
+// signaling path by Record-Route rather than by owning two dialogs.
 package edge
 
 import (
@@ -47,14 +43,11 @@ func (p plane) String() string {
 
 // side is everything needed to put a message on one plane: the address
 // FreeSBC advertises there (Via sent-by, Contact, Record-Route) and the
-// local socket the message must leave from.
-//
-// The local socket matters as much as the advertised address. A request
-// toward a UDP phone must leave from the public listener the phone's NAT
-// pinhole points at, and a request toward FreeSWITCH must leave from the
-// private socket FreeSWITCH sends its own traffic to — otherwise responses
-// come back to a socket nothing is listening on, or arrive from an address
-// the far side does not recognise.
+// local socket the message must leave from. A request toward a UDP phone must
+// leave from the public listener the phone's NAT pinhole points at, and one
+// toward FreeSWITCH from the private socket FreeSWITCH sends its own traffic
+// to; otherwise responses come back to a socket nothing is listening on, or
+// arrive from an address the far side does not recognise.
 type side struct {
 	plane     plane
 	transport string // "udp", "tcp", "tls", "ws" or "wss"
@@ -63,10 +56,9 @@ type side struct {
 	// laddr pins the outbound socket (see sipgo
 	// TransportLayer.ClientRequestConnection: a request whose Laddr names
 	// a bound listener reuses that listener's connection). It is left zero
-	// for tcp/tls/ws/wss, where the connection is found by the client's
-	// remote address instead — a stream connection is inbound-only (FreeSBC
-	// never dials a client, RFC 5626 flow semantics), so there is exactly
-	// one connection per client and it is already in the pool.
+	// for tcp/tls/ws/wss, where the connection is found by the remote
+	// address instead: FreeSBC never dials a client (RFC 5626 flow
+	// semantics), so its one connection is already in the pool.
 	laddr sip.Addr
 	// outbound marks the side of a tcp or tls carrier with no matching
 	// public listener: nothing listens at advPort, so the carrier can reach
@@ -74,8 +66,8 @@ type side struct {
 	// RFC 5923 alias parameter to say so.
 	outbound bool
 	// advHost and upTransport are advIP.String() and transport upper-cased,
-	// made once by withNames rather than on every Via, Contact and
-	// Record-Route. A side without them (the zero side) computes them on use.
+	// made once by withNames rather than on every header. A side without
+	// them (the zero side) computes them on use.
 	advHost     string
 	upTransport string
 }
@@ -104,8 +96,7 @@ func (s side) upperTransport() string {
 	return strings.ToUpper(s.transport)
 }
 
-// uri is the SBC's own URI on this side, as it appears in Record-Route,
-// Via sent-by and Contact.
+// uri is the SBC's own URI on this side, as it appears in Contact.
 func (s side) uri() sip.Uri {
 	u := sip.Uri{Host: s.host(), Port: s.advPort}
 	if s.transport != "udp" {
@@ -158,9 +149,8 @@ func (s side) via(branch string) *sip.ViaHeader {
 }
 
 // endpoint is one switch node FreeSBC dials. addr is the signaling
-// address (edge.switch entry), host the same as "IP:port", which is what
-// the forwarder puts in Destination, what the call table records as a
-// remote and the node's name in a switchPool. carrierPort is the port
+// address (edge.switch entry), host the same as "IP:port", which is also
+// the node's name in a switchPool. carrierPort is the port
 // carrier-originated traffic is delivered to on this node
 // (edge.switch_carrier_port, else addr's port).
 type endpoint struct {
@@ -175,12 +165,11 @@ func (e endpoint) carrierAddr() netip.AddrPort {
 }
 
 // topology is the resolved network model the proxy runs with, built once at
-// startup from the config: the sides FreeSBC advertises and sends from.
-// Listener addresses cannot be changed under a running socket, so nothing is
-// re-read per request, and nothing needs a lock: it is fully constructed in
-// New, before any goroutine that can read it exists. The one thing that
-// changes is the public side set, which only grows (addCarrierSides). The
-// switch nodes are not here: a reload changes them (switchPool).
+// startup from the config: listener addresses cannot be changed under a
+// running socket. It needs no lock: it is fully constructed in New, before any
+// goroutine that can read it exists, and the public side set, the one thing
+// that changes, only grows (addCarrierSides). The switch nodes are not here: a
+// reload changes them (switchPool).
 type topology struct {
 	// public holds one side per enabled public transport, plus the
 	// synthetic side of each tcp or tls carrier transport with no listener
@@ -208,11 +197,9 @@ func (t *topology) hostOf(ip netip.Addr) string {
 }
 
 // parseIPHost is netip.ParseAddr(host) for a host that may well be a DNS
-// name, without the error ParseAddr allocates to reject one. ParseAddr
-// takes the first '.' or ':' to choose IPv4 or IPv6 and rejects anything
-// with neither; its IPv4 form has only digits and dots. A host that fails
-// those checks could never parse, and is turned away here; every other
-// host is parsed, so the result is ParseAddr's own.
+// name, without the error ParseAddr allocates to reject one: a host with
+// neither '.' nor ':', or with a '.' first and anything but digits and dots,
+// could never parse and is turned away here.
 func parseIPHost(host string) (netip.Addr, bool) {
 	for i := 0; i < len(host); i++ {
 		switch host[i] {
@@ -257,10 +244,9 @@ func buildTopology(cfg *config.Config, priv netip.AddrPort) *topology {
 			continue
 		}
 		// A public listener binds its edge.listen port and advertises
-		// edge.advertise's, which defaults to the same number: behind a NAT
-		// that translates the port, peers must be told the external one.
-		// The outbound pin (laddr) is the bound socket, never the advertised
-		// port, which is not local.
+		// edge.advertise's: behind a NAT that translates the port, peers must be
+		// told the external one. The outbound pin (laddr) is the bound socket,
+		// never the advertised port, which is not local.
 		s := side{plane: planePublic, transport: tr, advIP: pubIP, advPort: cfg.AdvertisedPort(tr)}
 		if tr == "udp" {
 			s.laddr = sipAddr(bind, port)
@@ -277,11 +263,9 @@ func buildTopology(cfg *config.Config, priv netip.AddrPort) *topology {
 // still needs a side to name in Via, Record-Route and Contact; one without a
 // listener advertises the transport's default port (edge.advertise cannot
 // apply: it is valid only beside a listener) and is marked outbound.
-// buildTopology adds the startup carriers' sides; a reload that brings the
-// first carrier of a transport adds its side before the carrier is published
-// (Server.PrepareReload). Those are its only callers, New and then the config
-// watcher one reload at a time, so it is the only writer. A side is never
-// removed while the process runs: a live dialog of a carrier a reload
+// Its callers are New (buildTopology) and then the config watcher
+// (Server.PrepareReload) one reload at a time, so there is one writer. A side
+// is never removed while the process runs: a live dialog of a carrier a reload
 // removed resolves its side through it.
 func (t *topology) addCarrierSides(carriers []config.Carrier) {
 	next := maps.Clone(t.publicSides())
@@ -293,7 +277,6 @@ func (t *topology) addCarrierSides(carriers []config.Carrier) {
 		if c.Transport == config.CarrierTLS {
 			port = config.DefaultCarrierTLSPort
 		}
-		// publicMediaIP is public.ip, what every public side advertises.
 		next[c.Transport] = side{plane: planePublic, transport: c.Transport, advIP: t.publicMediaIP, advPort: port, outbound: true}.withNames()
 	}
 	t.public.Store(&next)
@@ -312,8 +295,7 @@ func sipAddr(ip netip.Addr, port int) sip.Addr {
 }
 
 // publicSide returns the public side for a client or carrier transport,
-// including the outbound-only sides addCarrierSides adds, and false when
-// the process has none for that transport.
+// including the outbound-only sides, and false when there is none.
 func (t *topology) publicSide(transport string) (side, bool) {
 	transport = strings.ToLower(transport)
 	if s, ok := t.publicSides()[transport]; ok {
@@ -344,18 +326,14 @@ func (t *topology) isSelfRoute(u sip.Uri) bool {
 }
 
 // isSelf reports whether a URI names one of FreeSBC's own signaling
-// addresses. It is how the proxy recognises its own Record-Route values
-// coming back as Route headers, and how it detects a loop.
+// addresses. Only the host and port are compared; parameters are not, because
+// a downstream element may legitimately add or reorder them.
 //
-// Only the host and port are compared; parameters are not, because a
-// downstream element may legitimately add or reorder them.
-//
-// A public side matches on its advertised address alone (public.ip and the
-// edge.advertise port), never on the port it binds. The advertised pair is
-// the only one FreeSBC ever writes, so it is the only one that can come back;
-// behind a port-translating NAT, public.ip with the listen port names
-// whatever the router maps there, which need not be FreeSBC, and claiming it
-// would swallow a Route meant for another host.
+// A public side matches on its advertised address alone, never on the port it
+// binds. The advertised pair is the only one FreeSBC ever writes; behind a
+// port-translating NAT, public.ip with the listen port names whatever the
+// router maps there, and claiming it would swallow a Route meant for another
+// host.
 func (t *topology) isSelf(u sip.Uri) bool {
 	ip, ok := parseIPHost(u.Host)
 	if !ok {
@@ -382,10 +360,9 @@ func (t *topology) isSelf(u sip.Uri) bool {
 
 // isSelfVia reports whether a Via header names one of FreeSBC's own
 // signaling addresses. RFC 3261 §16.7 step 3 requires a proxy to check
-// this before removing the top Via from a response — popping blindly
-// destroys the requester's own Via whenever the far end sends a response
-// that does not carry the full stack, which is not hypothetical: sofia's
-// 100 Trying carries only the topmost Via.
+// this before removing the top Via from a response: popping blindly destroys
+// the requester's own Via when the far end does not send the full stack, and
+// sofia's 100 Trying carries only the topmost Via.
 func (t *topology) isSelfVia(v *sip.ViaHeader) bool {
 	if v == nil {
 		return false
@@ -428,25 +405,20 @@ func switchEndpoints(cfg *config.Config) map[string]endpoint {
 
 // switchPool is one immutable reading of edge.switch and
 // edge.switch_carrier_port, with the nodes a reload removed that live state
-// may still refer to (issue #425). Server.pool holds the current one. A
-// request takes it once (Server.switches) and passes it down, so every name
-// a dial order yields is a node of the pool it was computed from: a reload
-// between the two cannot leave a request without a destination. A pool is
-// never written once built: a reload (Server.swapSwitches) and the retiring
-// sweep (Server.sweepRetiring) store a new one.
+// may still refer to. Server.pool holds the current one. A request takes it
+// once (Server.switches) and passes it down, so every name a dial order yields
+// is a node of the pool it was computed from. A reload (Server.swapSwitches)
+// and the retiring sweep (Server.sweepRetiring) store a new one.
 type switchPool struct {
 	// nodes is the hash pool, keyed by the node's "IP:port", which is also
 	// the name the cooldown table and the logs use. names is the same set's
-	// names, sorted once: score ties are broken by name and Go map iteration
-	// is not. nodeHashes is each name's rendezvous hash, parallel to names,
-	// computed once here so a request only mixes and sorts.
+	// names, sorted. nodeHashes is each name's rendezvous hash, parallel to
+	// names.
 	nodes      map[string]endpoint
 	names      []string
 	nodeHashes []uint64
 	// retiring holds the nodes a reload removed, by name, until nothing
-	// refers to them any more (sweepRetiring). No dial order names one, nor
-	// does a carrier registration pin its calls to one (carrierRURI); their
-	// IPs stay in ips.
+	// refers to them any more (switchreload.go).
 	retiring map[string]retiringNode
 	// ips is the IP of every node, live or retiring: the sources the read
 	// filter trusts (fromUpstream), the hosts topology hiding masks
@@ -470,9 +442,9 @@ func newSwitchPool(nodes map[string]endpoint, retiring map[string]retiringNode) 
 		p.names = append(p.names, name)
 		p.ips[e.addr.Addr().Unmap()] = struct{}{}
 	}
-	// Sorted once, here: score ties and the failover order are read from
-	// this slice on the request path, where map iteration order must never
-	// leak into routing decisions.
+	// Sorted: score ties and the failover order are read from this slice on
+	// the request path, where map iteration order must never leak into
+	// routing decisions.
 	sort.Strings(p.names)
 	p.nodeHashes = make([]uint64, len(p.names))
 	for i, name := range p.names {
@@ -528,43 +500,29 @@ func (p *switchPool) liveIP(ip netip.Addr) bool {
 // fromUpstream reports whether a datagram's transport source address is one
 // of the switch nodes, live or retiring. It is NOT a trust decision on its
 // own: an address is forgeable and a public listener can be sent anything.
-// It is only the source-IP gate the read filter applies on the TRUSTED
-// private bind, where the local socket has already made the datagram
+// On the private bind the local socket has already made the datagram
 // FreeSWITCH-facing and this merely keeps every other host out. Never a Via
 // or From host, which the sender controls.
 //
-// Membership is by IP across the WHOLE pool, not by a single address: with
-// several switches, any of them may source a request, and the gate must
-// not depend on which one. A retiring node is in it while a dialog or a
-// subscription refers to it (and for switchRetireGrace after it left), so
-// the in-dialog requests and responses of its calls still pass. Only the IP
-// is compared, not the port: FreeSWITCH may source a request from an
-// ephemeral port while still listening on its configured one. Two nodes
-// behind one IP are therefore indistinguishable for trust purposes — fine,
-// they are equally trusted; per-node precision lives in the dial order and
-// the call table's PrivateRemote, which are addr:port.
+// Only the IP is compared, not the port: FreeSWITCH may source a request from
+// an ephemeral port while still listening on its configured one. Two nodes
+// behind one IP are therefore equally trusted; per-node precision lives in the
+// dial order and the dialog's route.
 func (p *switchPool) fromUpstream(src netip.Addr) bool {
 	_, ok := p.ips[src.Unmap()]
 	return ok
 }
 
 // hashUpstreamUser maps a SIP user to a hash value: FNV-1a 64 over the
-// LOWER-CASED user part. Lower-casing is part of the contract, not a
-// nicety — SIP user parts are case-insensitive, and a phone that REGISTERs
-// as "Alice" and then calls as "alice" must reach the switch that holds its
-// binding. The function is pure (no map iteration, no randomness) so every
-// request a user causes, plus any later re-computation such as
-// directionFor's race-ACK fallback, agrees on the node with no shared
-// state.
+// LOWER-CASED user part: a phone that REGISTERs as "Alice" and then calls as
+// "alice" must reach the switch that holds its binding.
 func hashUpstreamUser(user string) uint64 {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(strings.ToLower(user)))
 	return h.Sum64()
 }
 
-// hashUpstreamNode maps a node name ("IP:port") to its rendezvous hash:
-// FNV-1a 64 over the name, computed once per pool in newSwitchPool rather
-// than on every request.
+// hashUpstreamNode maps a node name ("IP:port") to its rendezvous hash.
 func hashUpstreamNode(name string) uint64 {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(name))
@@ -574,7 +532,6 @@ func hashUpstreamNode(name string) uint64 {
 // upstreamScore is the rendezvous (highest random weight) score of one node
 // for one user: the user hash and node hash are combined and passed through
 // the splitmix64 finalizer so nearby hashes avalanche across the 64 bits.
-// The node with the highest score wins.
 func upstreamScore(userHash, nodeHash uint64) uint64 {
 	h := userHash ^ nodeHash
 	h ^= h >> 30
@@ -586,22 +543,11 @@ func upstreamScore(userHash, nodeHash uint64) uint64 {
 }
 
 // upstreamDialOrder is the failover order for a user: the pool's nodes by
-// rendezvous score, highest first, with equal scores ordered by node name.
-// Available nodes come first in that score order and cooled nodes follow in
-// score order. Every name in it is a live node of p (p.nodes), and only of
-// p: the caller looks the names up in the same pool.
+// rendezvous score, highest first, with equal scores ordered by node name, and
+// the nodes available rejects moved to the end (orderByAvailability).
 //
 // Rendezvous hashing keeps the order a pure function of the user and the
 // node set, and a node change or cooldown moves only that node's users.
-//
-// The hash pool EXCLUDES cooled nodes whenever at least one node is
-// available (D6): leaving a sick node in the pool would keep routing it its
-// share of the users, which is the opposite of what a passive penalty is
-// for. It falls back to the full score order when everything is cooling — a
-// cooldown must never make the proxy refuse to try anything at all.
-//
-// available reports whether a node may be used. In production it is the
-// cooldown table; tests pass a plain function.
 func (p *switchPool) upstreamDialOrder(user string, available func(string) bool) []string {
 	if len(p.names) == 0 {
 		return nil
@@ -636,8 +582,7 @@ func (p *switchPool) upstreamDialOrder(user string, available func(string) bool)
 }
 
 // selectUpstream picks the node a user's request should start on: the head
-// of its dial order. ok is false only for an empty pool, which validation
-// makes impossible on a running proxy.
+// of its dial order. ok is false only for an empty pool.
 func (p *switchPool) selectUpstream(user string, available func(string) bool) (string, endpoint, bool) {
 	order := p.upstreamDialOrder(user, available)
 	if len(order) == 0 {
@@ -646,14 +591,12 @@ func (p *switchPool) selectUpstream(user string, available func(string) bool) (s
 	return order[0], p.nodes[order[0]], true
 }
 
-// orderByAvailability splits names into the ones the cooldown oracle says
-// may be used and the ones still cooling, preserving the input order.
-// upstreamDialOrder passes the names already ranked by score, so both
-// segments keep that order.
+// orderByAvailability splits names into the ones available accepts and the
+// ones still cooling, preserving the input order.
 //
 // When EVERY name is cooling it returns the whole set as available: a
-// cooldown is a suspicion, not a verdict, and a hard block would turn one
-// sick target into a dead route. The upstream pool partitions its candidates this way.
+// cooldown is a suspicion, not a verdict, and must never make the proxy
+// refuse to try anything at all.
 func orderByAvailability(names []string, available func(string) bool) (pool, cooled []string) {
 	for _, name := range names {
 		if available(name) {
@@ -672,20 +615,15 @@ func orderByAvailability(names []string, available func(string) bool) (pool, coo
 // it down.
 func (s *Server) switches() *switchPool { return s.pool.Load() }
 
-// isSwitchIP reports whether ip is a node's IP in the current pool: the
-// carrier clamp's and the HEP mirror's switch test, which read no other
-// part of the pool.
+// isSwitchIP reports whether ip is a node's IP in the current pool.
 func (s *Server) isSwitchIP(ip netip.Addr) bool { return s.switches().fromUpstream(ip) }
 
-// upstreamOrder is a user's failover order over p with the passive cooldown
-// table as the availability oracle: the production binding of
-// upstreamDialOrder.
+// upstreamOrder is a user's failover order over p, cooldown-aware.
 func (s *Server) upstreamOrder(p *switchPool, user string) []string {
 	return p.upstreamDialOrder(user, s.upstreamCooldown.Available)
 }
 
-// selectUpstream is a user's hash-chosen node in p, cooldown-aware (see
-// switchPool.selectUpstream).
+// selectUpstream is a user's hash-chosen node in p, cooldown-aware.
 func (s *Server) selectUpstream(p *switchPool, user string) (string, endpoint, bool) {
 	return p.selectUpstream(user, s.upstreamCooldown.Available)
 }

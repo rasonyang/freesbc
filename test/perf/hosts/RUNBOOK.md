@@ -62,7 +62,7 @@ cd /opt/freesbc/test/perf/hosts/agents/switch && pi    # C
 先读 /opt/freesbc/results/progress.md（没有就建），再读 plan.env、STEPS.md、MEASURE.md 和本目录的 AGENTS.md。B（sbc）和 C（switch）由各自的 pi 装机，你可以用 ssh（装好前用 ssh -i ~/.ssh/aicc-dev-ecs.pem ecs-user@<plan.env 里的 IP>，装好后用别名 sbc / switch）检查和协助，B 的核数限制由你用 ssh sbc sudo sbc-cores N 来设。
 
 1. 确保 A 装好（provision.sh loadgen）；SIPp 源码包 C 可以自己从 github 下载，下载失败再由你 fetch-sipp 后 scp 过去。等 B、C 就绪（自检全部 PASS）。
-2. 按 MEASURE.md 的顺序做 M03（竞品场景，整机 4 vCPU / 2 核 / 1 核）、M01、M02、M04、M05、M06、M07（含 #170 的 RSS 每 CPS），每项按那里的命令、通过标准和记录要求做，结果追加到 results/<date>/measure-results.md，并用 progress.sh 更新 M0x。长任务用 nohup 或 tmux 放后台，写日志，轮询；任何一次工具调用都不要阻塞超过一两分钟。
+2. 按 MEASURE.md 的顺序做 M03（竞品场景，整机 4 vCPU / 2 核 / 1 核）、M01、M02、M04、M05、M06、M07（含 RSS 每 CPS），每项按那里的命令、通过标准和记录要求做，结果追加到 results/<date>/measure-results.md，并用 progress.sh 更新 M0x。长任务用 nohup 或 tmux 放后台，写日志，轮询；任何一次工具调用都不要阻塞超过一两分钟。
 3. 用 M02 的最大并发算出 soak 的负载（70%，取 50 的整数倍），18:00 前后用 m08.sh 在后台启动 8 小时 soak，确认它跑起来。
 4. 遇到问题自己排查、修复、重试。可以改 /opt/freesbc/test/perf/ 下的脚本和配置（先备份为 <file>.orig-<日期>，在 notes.md 记下改了什么、为什么），但不要改 FreeSBC 的 Go 源码；怀疑是 FreeSBC 的 bug 就记录证据（PROBLEM 行）。不要为了让数字好看而调参，调过的参数必须写进报告。
 5. 收工报告：运行 test/perf/hosts/daily-report.sh 生成 summary.md（含 M03 与竞品的对照表和每个 run 的 runcheck 结论）；补充 MEASURE.md 里每项要求记录的数字、pprof 结论、遇到的问题。确认里面没有公网 IP、密钥、口令后，用 gh issue comment 109 --repo rasonyang/freesbc --body-file <summary.md 路径> 发到 #109。然后 progress.sh set R18 done，再运行一次 daily-report.sh --retar 重新打包。

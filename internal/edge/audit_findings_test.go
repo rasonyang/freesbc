@@ -1,10 +1,7 @@
 package edge
 
-// Phase 3 audit tests for internal/edge. Each
-// test asserts the behaviour the RFC or the documented invariant requires;
-// a FAIL confirms the Phase 2 finding named in its `// audit:` marker, a
-// PASS refutes it. None of these tests is meant to be made green by
-// editing the test.
+// Each test here asserts the behaviour the RFC or a documented invariant
+// requires. None of them is meant to be made green by editing the test.
 
 import (
 	"bytes"
@@ -26,10 +23,8 @@ func auditSeqIs(seq uint16) func([]byte) bool {
 	return func(b []byte) bool { return len(b) >= 12 && binary.BigEndian.Uint16(b[2:4]) == seq }
 }
 
-// audit: P2-EDG-001
 // The public RTP leg must not hand the stream to whichever source sends to
-// the SBC port first (docs/edge.md:67 "strict source latching resists
-// off-path hijacking"). An attacker on another port sends one packet before
+// the SBC port first (docs/design.md §8.3). An attacker on another port sends one packet before
 // the phone does; afterwards FreeSWITCH's audio must not reach the attacker
 // and the phone's audio must still reach FreeSWITCH.
 func TestAuditLooseLatchHijack(t *testing.T) {
@@ -72,7 +67,7 @@ func TestAuditLooseLatchHijack(t *testing.T) {
 		}
 	}()
 	if auditRecvUntil(attacker, 1500*time.Millisecond, auditSeqIs(8000)) {
-		t.Errorf("P2-EDG-001 confirmed: an off-path source that sent first to public port %d receives FreeSWITCH's audio", answer.Audio.Port)
+		t.Errorf("an off-path source that sent first to public port %d receives FreeSWITCH's audio", answer.Audio.Port)
 	}
 
 	// The real phone now talks; does FreeSWITCH hear it?
@@ -83,11 +78,10 @@ func TestAuditLooseLatchHijack(t *testing.T) {
 		}
 	}()
 	if !auditRecvUntil(fsRTP, 1500*time.Millisecond, auditSeqIs(9000)) {
-		t.Errorf("P2-EDG-001 confirmed: the signalled phone's RTP is dropped after the attacker latched the public leg")
+		t.Errorf("the signalled phone's RTP is dropped after the attacker latched the public leg")
 	}
 }
 
-// audit: P2-EDG-005
 // RFC 3261 §12/§12.2.2: a BYE whose tags match no dialog is answered 481 by
 // the UAS and ends nothing. A third party that knows only the Call-ID sends
 // a BYE with invented tags; the call must stay up.
@@ -127,7 +121,7 @@ func TestAuditByeWrongTagsTearsDownCall(t *testing.T) {
 
 	time.Sleep(300 * time.Millisecond)
 	if n := h.srv.ActiveCalls(); n != 1 {
-		t.Errorf("P2-EDG-005 confirmed: after a BYE with forged tags (far end answered %d) ActiveCalls = %d, want 1", byeRes.StatusCode, n)
+		t.Errorf("after a BYE with forged tags (far end answered %d) ActiveCalls = %d, want 1", byeRes.StatusCode, n)
 	}
 	answer, _ := parseLabSDP(res.Body())
 	fsRTP, err := net.ListenUDP("udp", auditLocalAddr(h.fs.rtpPort))
@@ -136,11 +130,10 @@ func TestAuditByeWrongTagsTearsDownCall(t *testing.T) {
 	}
 	defer fsRTP.Close()
 	if !relayReaches(t, phoneRTP, auditLocalAddr(answer.Audio.Port), fsRTP, rtpPacket(0, 4242, 160)) {
-		t.Errorf("P2-EDG-005 confirmed: media no longer relayed after a forged-tag BYE")
+		t.Errorf("media no longer relayed after a forged-tag BYE")
 	}
 }
 
-// audit: P2-EDG-002
 // Request metrics are keyed by the method string the client sent, before
 // the shield. Distinct invented methods must not grow the map without
 // bound (the known-method set times the transports is bounded).
@@ -177,11 +170,10 @@ func TestAuditMethodNameMetricsUnbounded(t *testing.T) {
 	}
 	t.Logf("RequestsIn has %d keys after %d distinct invented methods", keys, n)
 	if keys > 16 {
-		t.Errorf("P2-EDG-002 confirmed: metrics RequestsIn grew to %d keys from %d attacker-chosen method names", keys, n)
+		t.Errorf("metrics RequestsIn grew to %d keys from %d attacker-chosen method names", keys, n)
 	}
 }
 
-// audit: P2-EDG-004
 // RFC 3261 §16.7 step 10 / §13.3.1.4, RFC 6026 §7.2: a proxy forwards every
 // 2xx retransmission, because the UAS retransmits its 200 until it sees an
 // ACK and the proxy's server transaction does not. The phone here never
@@ -233,11 +225,10 @@ func TestAuditRetransmitted2xxRelayed(t *testing.T) {
 	}
 	t.Logf("phone received %d copies of the 200 (FreeSWITCH sent 3)", oks)
 	if oks < 2 {
-		t.Errorf("P2-EDG-004 confirmed: FreeSWITCH retransmitted its 200 twice but the unACKing phone saw %d 200(s); retransmissions are dropped once the client transaction is terminated", oks)
+		t.Errorf("FreeSWITCH retransmitted its 200 twice but the unACKing phone saw %d 200(s); retransmissions are dropped once the client transaction is terminated", oks)
 	}
 }
 
-// audit: P2-EDG-006
 // RFC 3261 §13.2.2.4 / §19.3, RFC 3264 §6: each early dialog's answer is its
 // own. FreeSWITCH (standing in for a forking proxy) sends 183+SDP from fork
 // A (port X) and then 200+SDP from fork B (port Y). The confirmed dialog is
@@ -281,12 +272,11 @@ func TestAuditForked2xxMediaFollowsAnswer(t *testing.T) {
 	gotA := auditRecvUntil(forkA, 200*time.Millisecond, auditSeqIs(5100))
 	t.Logf("phone RTP reached fork A=%v fork B=%v", gotA, gotB)
 	if !gotB {
-		t.Errorf("P2-EDG-006 confirmed: the dialog was confirmed by fork B's 200 but media is sent to fork A's 183 address (reached A=%v)", gotA)
+		t.Errorf("the dialog was confirmed by fork B's 200 but media is sent to fork A's 183 address (reached A=%v)", gotA)
 	}
 }
 
-// audit: P2-EDG-011
-// docs/edge.md:70 and RFC 5763 §5: a re-offer toward a WebRTC browser must
+// RFC 5763 §5: a re-offer toward a WebRTC browser must
 // describe the same DTLS-SRTP/ICE stream. FreeSWITCH re-INVITEs a browser
 // call; the offer the browser receives must still be UDP/TLS/RTP/SAVPF with
 // a fingerprint and ICE credentials.
@@ -330,11 +320,10 @@ func TestAuditReInviteTowardBrowserKeepsDTLS(t *testing.T) {
 		}
 	}
 	if len(missing) > 0 {
-		t.Errorf("P2-EDG-011 confirmed: re-offer toward the browser lacks %v:\n%s", missing, body)
+		t.Errorf("re-offer toward the browser lacks %v:\n%s", missing, body)
 	}
 }
 
-// audit: P2-EDG-012
 // RFC 3264 §8.3.1: a re-offer may move the media port and the answerer
 // must send to the new one. FreeSWITCH moves its RTP to a new port by
 // re-INVITE; the phone's audio must follow.
@@ -388,12 +377,11 @@ func TestAuditReInviteNewPortApplied(t *testing.T) {
 	toNew := auditRecvUntil(newFS, time.Second, auditSeqIs(400))
 	t.Logf("after the re-INVITE: new-port RTP reaches phone=%v, phone RTP reaches new port=%v", fromNew, toNew)
 	if !toNew || !fromNew {
-		t.Errorf("P2-EDG-012 confirmed: a re-INVITE that moved FreeSWITCH's media to port %d was not applied (to new=%v, from new=%v)",
+		t.Errorf("a re-INVITE that moved FreeSWITCH's media to port %d was not applied (to new=%v, from new=%v)",
 			auditUDPPort(newFS), toNew, fromNew)
 	}
 }
 
-// audit: P2-EDG-013
 // RFC 3261 §13.3.1.4 / §17.1.1.3: a 2xx to a re-INVITE must be ACKed or it
 // is retransmitted and the UAS ends the call. FreeSWITCH answers the
 // phone's re-INVITE with a 200 the SBC cannot anchor (a renumbered payload
@@ -430,11 +418,10 @@ func TestAuditReInvite2xxUnanchorableIsACKed(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if !acked {
-		t.Errorf("P2-EDG-013 confirmed: FreeSWITCH's 200 to the re-INVITE (unanchorable SDP) was never ACKed; the phone got %d", reRes.StatusCode)
+		t.Errorf("FreeSWITCH's 200 to the re-INVITE (unanchorable SDP) was never ACKed; the phone got %d", reRes.StatusCode)
 	}
 }
 
-// audit: P2-EDG-032
 // When the media watchdog ends a call, both endpoints still believe the
 // dialog is up. The SBC must tell them (BYE), or FreeSWITCH keeps a channel
 // and its later BYE gets 481.
@@ -471,11 +458,10 @@ loop:
 		}
 	}
 	if fsBye == 0 || !phoneBye {
-		t.Errorf("P2-EDG-032 confirmed: media timeout ended the call silently (BYE to FreeSWITCH: %d, BYE to phone: %v)", fsBye, phoneBye)
+		t.Errorf("media timeout ended the call silently (BYE to FreeSWITCH: %d, BYE to phone: %v)", fsBye, phoneBye)
 	}
 }
 
-// audit: P2-EDG-018
 // RFC 3261 §13.2.2.4: the ACK for a 2xx must reach the UAS. FreeSWITCH ACKs
 // the moment it receives the relayed 200; if the SBC relays before it
 // records the dialog, that ACK finds no route and is dropped. Repeated
@@ -521,6 +507,6 @@ func TestAuditAckRacesCommit(t *testing.T) {
 	}
 	t.Logf("%d of %d ACKs never reached the phone", missed, rounds)
 	if missed > 0 {
-		t.Errorf("P2-EDG-018 confirmed: %d of %d immediate ACKs from FreeSWITCH were lost", missed, rounds)
+		t.Errorf("%d of %d immediate ACKs from FreeSWITCH were lost", missed, rounds)
 	}
 }

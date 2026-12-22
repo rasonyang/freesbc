@@ -1,5 +1,4 @@
-// Package config loads, validates, and hot-reloads the freesbc.yaml
-// configuration file — the single source of truth for FreeSBC.
+// Package config loads, validates, and hot-reloads freesbc.yaml.
 package config
 
 import (
@@ -12,9 +11,8 @@ import (
 	"github.com/goccy/go-yaml"
 )
 
-// yamlScalarString decodes one YAML scalar node to its string value,
-// handling quoting and escapes; UnmarshalYAML receives raw node bytes
-// which include any quote characters the user wrote.
+// yamlScalarString decodes one YAML scalar node. UnmarshalYAML receives raw node
+// bytes, which include any quote characters the user wrote.
 func yamlScalarString(b []byte) (string, error) {
 	var s string
 	if err := yaml.Unmarshal(b, &s); err != nil {
@@ -166,31 +164,29 @@ func ParseRateLimit(s string) (RateLimit, error) {
 }
 
 // StrikeLimit is the parsed form of a shield strike threshold such as
-// shield.register_ban: a source is banned once it has collected more than N
-// strikes within Window. Off disables it.
+// shield.register_ban: more than N strikes within Window. Off disables it.
 type StrikeLimit struct {
 	N      int
 	Window time.Duration
 	Off    bool
 }
 
-// DefaultRegisterBan is shield.register_ban when the key is unset.
+// DefaultRegisterBan is shield.register_ban when unset.
 const DefaultRegisterBan = "10/10m"
 
-// DefaultRegisterBanAOR is shield.register_ban_aor when the key is unset.
+// DefaultRegisterBanAOR is shield.register_ban_aor when unset.
 const DefaultRegisterBanAOR = "10/10m"
 
-// DefaultAdmissionBan is shield.admission_ban when the key is unset.
+// DefaultAdmissionBan is shield.admission_ban when unset.
 const DefaultAdmissionBan = "50/5m"
 
-// DefaultRegisterBanLong is shield.register_ban_long when the key is unset.
+// DefaultRegisterBanLong is shield.register_ban_long when unset.
 const DefaultRegisterBanLong = "20/1h"
 
-// DefaultRegisterBanAORLong is shield.register_ban_aor_long when the key is
-// unset.
+// DefaultRegisterBanAORLong is shield.register_ban_aor_long when unset.
 const DefaultRegisterBanAORLong = "20/1h"
 
-// DefaultAdmissionBanLong is shield.admission_ban_long when the key is unset.
+// DefaultAdmissionBanLong is shield.admission_ban_long when unset.
 const DefaultAdmissionBanLong = "30/1h"
 
 // Bounds of a strike threshold: a window longer than a day, or a count
@@ -200,8 +196,8 @@ const (
 	maxStrikeWindow = 24 * time.Hour
 )
 
-// ParseStrikeLimit parses "<n>/<window>" (window a Go duration such as
-// "10m", at least 1s and at most 24h; n from 1 to 100000) or "off".
+// ParseStrikeLimit parses "<n>/<window>" (window a Go duration such as "10m",
+// at least 1s and at most 24h; n from 1 to 100000) or "off".
 func ParseStrikeLimit(s string) (StrikeLimit, error) {
 	s = strings.TrimSpace(s)
 	if s == "off" {

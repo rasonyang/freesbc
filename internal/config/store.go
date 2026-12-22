@@ -8,8 +8,7 @@ import (
 )
 
 // Store publishes immutable *Config snapshots. Readers call Current and use
-// that snapshot for the lifetime of one call/request (lock-free). The
-// hot-reload path calls Replace.
+// that snapshot for the lifetime of one call/request (lock-free).
 type Store struct {
 	p atomic.Pointer[Config]
 
@@ -18,9 +17,7 @@ type Store struct {
 }
 
 // ReloadStatus is what the file watcher last did and which file the current
-// snapshot came from, kept for the life of the
-// process (no persistence) so the admin surface can tell an operator whether
-// the running process and the file on disk still agree.
+// snapshot came from. It is not persisted.
 type ReloadStatus struct {
 	// LastOK is when the last reload was published; zero until one happens.
 	LastOK time.Time
@@ -66,7 +63,6 @@ func (s *Store) ReloadStatus() ReloadStatus {
 // outcome under one lock, so a reader never sees one reload's hash with
 // another's result.
 
-// reloadOK records a published reload of the bytes hashing to sum.
 func (s *Store) reloadOK(at time.Time, sum string, restartRequired []string) {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
@@ -76,7 +72,6 @@ func (s *Store) reloadOK(at time.Time, sum string, restartRequired []string) {
 	}
 }
 
-// reloadFailed records a rejected reload, keeping the rest.
 func (s *Store) reloadFailed(at time.Time, sum, text string, problems []Problem) {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
@@ -115,8 +110,8 @@ func NewStore(c *Config) *Store {
 	return s
 }
 
-// NewFileStore is NewStore for a snapshot loaded from a file whose bytes
-// hash to sum (LoadSnapshot).
+// NewFileStore is NewStore for a snapshot whose file bytes hash to sum
+// (LoadSnapshot).
 func NewFileStore(c *Config, sum string) *Store {
 	s := NewStore(c)
 	s.reload.SHA256 = sum
@@ -126,6 +121,6 @@ func NewFileStore(c *Config, sum string) *Store {
 // Current returns the active config snapshot. Never nil.
 func (s *Store) Current() *Config { return s.p.Load() }
 
-// Replace atomically swaps in a new validated config. In-flight calls keep
-// the snapshot they hold.
+// Replace swaps in a new validated config. In-flight calls keep the snapshot
+// they hold.
 func (s *Store) Replace(c *Config) { s.p.Store(c) }

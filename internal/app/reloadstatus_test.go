@@ -19,6 +19,7 @@ import (
 // control socket.
 type runningApp struct {
 	path string
+	sock string
 	yaml string // the file it started on
 	cli  *admin.ControlClient
 }
@@ -39,7 +40,7 @@ func startRunningApp(t *testing.T, gapWrite func(path, yaml string)) *runningApp
 		sipPort, privPort, upPort := freeUDPPort(t), freeUDPPort(t), freeUDPPort(t)
 		setPrivate(t, privPort)
 		body := edgeRunYAML(sipPort, upPort)
-		a := &runningApp{path: writeConfig(t, body), yaml: body}
+		a := &runningApp{path: writeConfig(t, body), sock: sock, yaml: body}
 		if gapWrite != nil {
 			testHookConfigLoaded = func() { gapWrite(a.path, body) }
 			t.Cleanup(func() { testHookConfigLoaded = nil })
@@ -157,6 +158,62 @@ func TestRunFailedReloadShowsNoPasswordHash(t *testing.T) {
 		}
 		if path != "/api/status" && !strings.Contains(string(raw), "config_reload_failed") {
 			t.Errorf("%s lacks config_reload_failed: %s", path, raw)
+		}
+	}
+}
+
+func TestApplyOnRunningProcess(t *testing.T) {
+	stores := make(chan *config.Store, 3)
+	testHookWatchStarted = func(s *config.Store) { stores <- s }
+	t.Cleanup(func() { testHookWatchStarted = nil })
+	a := startRunningApp(t, nil)
+	a.wait(t, func(st admin.StatusResponse) bool { return st.Reload.Watching })
+	set := func(key, value string, apply bool) (EditResult, error) {
+		opts := EditOptions{Path: a.path}
+		if apply {
+			opts.Apply = &RuntimeOptions{Socket: a.sock, Timeout: 5 * time.Second, Wait: 10 * time.Second}
+		}
+		return ConfigSet(opts, []KeyValue{{key, value}})
+	}
+	for _, changed := range []bool{true, false} {
+		res, err := set("shield.ban", "42m", true)
+		if err != nil || res.Changed != changed || res.Written != changed || !res.Reload.Apply.Applied || len(res.Reload.Apply.RestartRequired) != 0 {
+			t.Fatalf("%+v %+v, %v", res, res.Reload.Apply, err)
+		}
+	}
+	store := <-stores
+	for len(stores) > 0 { // of an attempt that lost its port
+		store = <-stores
+	}
+	if got := store.Current().Shield.Ban.Std(); got != 42*time.Minute {
+		t.Errorf("shield.ban = %s", got)
+	}
+
+	// The process compares with its startup config, the command with the
+	// file: a hot edit after a staged one can be refused as a whole. The
+	// refusal names addresses, which the file has as ${VAR}.
+	t.Setenv("FSBC_PRIVATE", "192.0.2.251")
+	if _, err := set("private.ip", "${FSBC_PRIVATE}", false); err != nil {
+		t.Fatal(err)
+	}
+	staged := a.wait(t, func(st admin.StatusResponse) bool { return len(st.Reload.RestartRequired) > 0 })
+	res, err := set("edge.switch_carrier_port", "5090", true)
+	wantCode(t, err, CodeReloadFailed)
+	if !res.Written || res.Reload.Class != ReloadHot || res.Reload.Apply.Applied {
+		t.Errorf("%+v %+v", res, res.Reload.Apply)
+	}
+	st := a.wait(t, func(st admin.StatusResponse) bool { return st.Reload.FailedSHA256 != "" })
+	if st.Reload.SHA256 != staged.Reload.SHA256 {
+		t.Errorf("reload = %+v", st.Reload)
+	}
+	for _, p := range st.Reload.Problems {
+		if strings.Contains(p.Message, "192.0.2.251") {
+			t.Errorf("the process shows an expanded value: %s", p.Message)
+		}
+	}
+	for _, e := range AsErrors(err) {
+		if strings.Contains(e.Message, "192.0.2.251") {
+			t.Errorf("the command shows an expanded value: %s", e.Message)
 		}
 	}
 }

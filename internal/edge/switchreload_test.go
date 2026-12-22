@@ -177,7 +177,7 @@ func TestSwitchSweepHeldByEarlyDialogAndSubscription(t *testing.T) {
 	s.sweepRetiring(t0.Add(2 * cancelLinger)) // unused again from here
 
 	route := dialogRoute{transport: "udp", publicRemote: "198.51.100.9:5062", privateRemote: b}
-	sub, sres := s.subs.begin("sub", "st", "presence", "tok", planePublic, route, sip.Uri{}, sip.Uri{}, now)
+	sub, sres := s.subs.begin("sub", "st", "tok", planePublic, route, sip.Uri{}, sip.Uri{}, now)
 	if sres != subBeginOK {
 		t.Fatal(sres)
 	}

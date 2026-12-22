@@ -8,7 +8,6 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// audit: P2-SHD-006
 // A ban closes the banned client's stream: a WebSocket client whose
 // request earns a scanner ban has its connection closed by the proxy,
 // instead of keeping a socket every later message is read and parsed on.

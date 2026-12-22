@@ -8,8 +8,7 @@
  *
  * Each colour is written once as light-dark(<light>, <dark>). The active
  * value follows `color-scheme`, which follows the OS unless
- * <html data-theme="light|dark"> pins it (see theme.js). No .dark block,
- * no duplicated dark values, no flash on load.
+ * <html data-theme="light|dark"> pins it (see theme.js).
  *
  * Section 2 is FreeSBC's extension: status colours shadcn does not define,
  * built the same way shadcn builds --destructive (Tailwind palette steps).

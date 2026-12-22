@@ -11,8 +11,7 @@ import (
 	"strings"
 )
 
-// Kernel UDP counters are read at scrape time from /proc. The paths and the
-// OS gate are variables so a test can point them at fixtures on any OS.
+// Variables so a test can point them at fixtures on any OS.
 var (
 	procSNMPPath  = "/proc/net/snmp"
 	procSNMP6Path = "/proc/net/snmp6"
@@ -116,8 +115,7 @@ func parseSNMP6UDP(s string) (st udpStats, ok bool) {
 	return st, true
 }
 
-// Per-socket UDP state comes from the kernel's socket tables. /proc/self/net
-// is the namespace of this process, the same tables as /proc/net.
+// /proc/self/net is this process's namespace, the same tables as /proc/net.
 var (
 	procNetUDPPath  = "/proc/self/net/udp"
 	procNetUDP6Path = "/proc/self/net/udp6"
@@ -228,6 +226,5 @@ func parseProcNetAddr(s string) (netip.AddrPort, bool) {
 	return netip.AddrPortFrom(a, uint16(port)), true
 }
 
-// hostEndian is the byte order the kernel prints address words in. A
-// variable so a test can check a big-endian host's table.
+// hostEndian is a variable so a test can check a big-endian host's table.
 var hostEndian binary.ByteOrder = binary.NativeEndian

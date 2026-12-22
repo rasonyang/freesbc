@@ -14,10 +14,8 @@ import (
 // and never again: addresses, listener sets, the edge topology, the
 // certificates loaded at bind and the admin listener. Every top-level
 // section is restart-only except shield, and so is every edge key except
-// switch and switch_carrier_port (issue #425) and carriers and
-// carrier_sources (issue #424), which a reload applies (ValidateReload).
-// Each entry names the config keys it covers and extracts a comparable value
-// from a snapshot.
+// switch, switch_carrier_port, carriers and carrier_sources, which a reload
+// applies (ValidateReload).
 // docs/design.md §4.4 "What is hot vs restart-only" is the same table in
 // prose; keep the two in step.
 var restartOnly = []struct {
@@ -38,15 +36,12 @@ var restartOnly = []struct {
 }
 
 // RestartOnlyChanges reports which restart-only settings differ between the
-// snapshot the process started with and next, as the config keys an
-// operator would edit, sorted. An empty result means next changes only hot
-// settings (shield, edge.switch, edge.switch_carrier_port, edge.carriers,
-// edge.carrier_sources).
+// snapshot the process started with and next, as sorted config keys. An empty
+// result means next changes only hot settings.
 //
-// A reload that changes a restart-only setting is still published — its
-// hot settings apply at once — but the running planes keep acting on their
-// startup values until the process restarts; config.Watch logs this list
-// so the operator knows the file and the process now disagree.
+// A reload that changes a restart-only setting is still published, so its hot
+// settings apply at once, but the running planes keep acting on their startup
+// values until the process restarts.
 func RestartOnlyChanges(running, next *Config) []string {
 	var out []string
 	for _, f := range restartOnly {
@@ -61,15 +56,12 @@ func RestartOnlyChanges(running, next *Config) []string {
 // ValidateReload checks the hot edge keys of next (edge.switch,
 // edge.switch_carrier_port, edge.carriers and edge.carrier_sources) against
 // the restart-only settings of running, the snapshot the process started
-// with. A reload applies those keys at once but leaves every restart-only
-// setting as it was, so next being valid on its own is not enough: a udp
-// carrier needs the udp listener the process has, not one next adds, a
-// switch node may not be the private socket the process runs, and in the
-// single-IP layout (validateSharedSocket) the switch and the carriers must
-// fit the shared socket the process has. The four keys are checked together,
-// as a carrier is checked against the switch nodes. It runs validate on
-// running with the four keys replaced; neither snapshot is changed. It opens
-// no file.
+// with. next being valid on its own is not enough: a udp carrier needs the udp
+// listener the process has, not one next adds, a switch node may not be the
+// private socket the process runs, and in the single-IP layout
+// (validateSharedSocket) the switch and the carriers must fit the shared
+// socket the process has. The four keys are checked together, as a carrier is
+// checked against the switch nodes. Neither snapshot is changed.
 func ValidateReload(running, next *Config) error {
 	m := *running
 	m.Edge.Switch, m.Edge.SwitchCarrierPort = next.Edge.Switch, next.Edge.SwitchCarrierPort
@@ -87,14 +79,13 @@ func ValidateReload(running, next *Config) error {
 }
 
 // ValidateSwitchSocket fails a reload that changes the switch nodes while
-// the restart-only keys that move the private SIP socket differ from the
-// ones the process started with (Config.PrivateAddr: private.ip, and in the
-// single-IP layout public.bind and edge.listen.udp), in the same save or
-// an earlier one. The new nodes would apply at once while the process
-// goes on reaching them from the socket it started with, until a restart.
-// running is the snapshot the process started with; the caller decides
-// whether the switch nodes change (Server.PrepareReload against its pool,
-// the admin's validate against the published snapshot, SameSwitches).
+// the restart-only keys that move the private SIP socket (Config.PrivateAddr)
+// differ from the ones the process started with, in the same save or an
+// earlier one. The new nodes would apply at once while the process goes on
+// reaching them from the socket it started with, until a restart. running is
+// the snapshot the process started with; the caller decides whether the switch
+// nodes change (Server.PrepareReload against its pool, the admin's validate
+// against the published snapshot, SameSwitches).
 func ValidateSwitchSocket(running, next *Config) error {
 	if running.PrivateAddr() == next.PrivateAddr() {
 		return nil
@@ -115,9 +106,8 @@ func SameSettings(a, b *Config) bool {
 }
 
 // SameSwitches reports whether a and b give the same switch nodes, in any
-// order, each with the same carrier port (edge.switch_carrier_port, else the
-// node's own port): whether a reload from a to b leaves the edge's switch
-// pool as it is.
+// order, each with the same carrier port: whether a reload from a to b leaves
+// the edge's switch pool as it is.
 func SameSwitches(a, b *Config) bool {
 	nodes := func(c *Config) map[netip.AddrPort]int {
 		m := map[netip.AddrPort]int{}

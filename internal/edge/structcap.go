@@ -9,12 +9,10 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// Structural caps on public messages (issue #405). The read filter bounds a
-// message's bytes (fsip.MaxReadSize), not its shape: one read can still
-// carry thousands of headers or hundreds of Via entries, which the switch
-// would parse again. fsip.OverLimit counts the parsed message against fixed
-// caps on its header fields, its Via, Route and Record-Route entries and the
-// length of each header as it would be written back.
+// Structural caps on public messages. The read filter bounds a message's bytes
+// (fsip.MaxReadSize), not its shape: one read can still carry thousands of
+// headers or hundreds of Via entries, which the switch would parse again.
+// fsip.OverLimit counts the parsed message against fixed caps.
 //
 // The check runs after parsing, so one check covers udp, tcp, tls, ws and
 // wss alike, and only on what a public party sent:
@@ -28,12 +26,8 @@ import (
 // forwarded. A dropped response is treated as one that cannot be routed
 // back (errResponseDropped). The drop is also a malformedStrike, so it
 // shares shield.admission_ban with the admission drops and malformed reads,
-// with the same exemptions (a carrier source, an IP holding a registration)
-// and the same ban scope (UDP: that IP on UDP only; any stream transport:
-// every one). The trusted private socket is never checked.
-//
-// Every drop counts in freesbc_edge_structure_drops_total{limit} and logs at
-// Debug, with one WARN a minute (structWarn).
+// with the same exemptions and ban scope. The trusted private socket is never
+// checked.
 
 // requestOverCap reports whether a public request is over a structural cap,
 // and if so counts, strikes and logs its drop; the caller drops it.

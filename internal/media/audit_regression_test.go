@@ -21,12 +21,9 @@ import (
 	"github.com/pion/logging"
 )
 
-// Regression tests for audit findings that had no test in the audit
-// itself. They draw ports from 24700-24999, which the audit suites leave
-// free.
+// These tests draw ports from 24700-24999, which the other audit_ files
+// leave free.
 
-// audit: P2-MED-012
-//
 // Start must be a one-shot transition out of legAllocated. A second Start
 // used to launch a second establish over the same socket, whose ICE agent
 // replaced the first in l.agent and was never closed; a Start after Close
@@ -77,13 +74,11 @@ func TestAuditMED012StartIsOneShot(t *testing.T) {
 		t.Errorf("pool in use after closing every leg: %d, want 0", inUse)
 	}
 	if got, ok := auditWaitGoroutines(baseline, 2, 5*time.Second); !ok {
-		t.Errorf("P2-MED-012: goroutines did not return to baseline: baseline=%d now=%d; stacks %v",
+		t.Errorf("goroutines did not return to baseline: baseline=%d now=%d; stacks %v",
 			baseline, got, auditGoroutineSummary("pion/ice", "pion/transport", "media.(*WebRTCLeg)"))
 	}
 }
 
-// audit: P2-MED-002
-//
 // With the signalled fingerprint in its config, the leg checks it inside
 // the DTLS handshake: a peer presenting another certificate never gets a
 // leg in legEstablished, no SRTP keys, and no relay. Before the fix the
@@ -169,8 +164,6 @@ func auditMismatchedHandshake(t *testing.T, setup string) {
 	}
 }
 
-// audit: P2-MED-002
-//
 // A leg built without a signalled fingerprint establishes but carries no
 // media until VerifyFingerprint succeeds; after that, audio flows.
 func TestAuditMED002MediaFlowsOnlyAfterVerify(t *testing.T) {
@@ -207,8 +200,6 @@ func TestAuditMED002MediaFlowsOnlyAfterVerify(t *testing.T) {
 	}
 }
 
-// audit: P1-007
-//
 // staticcheck SA1019 flagged the WebRTC leg's use of pion constructors
 // marked for removal. This keeps the package's non-test code on the
 // options-based APIs without needing staticcheck in the test run.
@@ -300,8 +291,6 @@ func auditBrowserICE(ctx context.Context, tb testing.TB, browser *ice.Agent, leg
 	return dm
 }
 
-// audit: P2-MED-005
-//
 // Relatch used to take only an IP and forget the destination, so after an
 // authorised media-address change the side received nothing until it sent
 // first — never, for a recvonly peer or an IVR waiting to hear audio. It
@@ -348,12 +337,10 @@ func TestAuditMED005RelatchKeepsSendingToNewAddress(t *testing.T) {
 		}
 	}
 	if !got {
-		t.Error("P2-MED-005: after Relatch to a new address, the side never receives media until it sends first")
+		t.Error("after Relatch to a new address, the side never receives media until it sends first")
 	}
 }
 
-// audit: P2-MED-003
-//
 // The loopback policy is the pool's: a pool that does not allow loopback
 // arms the source check from a loopback c= but never sends to it, and one
 // that does (a loopback lab) seeds it as usual.
@@ -376,8 +363,6 @@ func TestAuditMED003LoopbackSeedFollowsPoolPolicy(t *testing.T) {
 	}
 }
 
-// audit: P1-012
-//
 // The Session relay read into a 1500-byte buffer while the WebRTC path
 // uses maxPacketSize (1508), and ReadFromUDP silently truncates: a larger
 // datagram was forwarded cut short. Now every relay reads up to
@@ -426,8 +411,6 @@ func TestAuditP1012RelayBufferMatchesMaxPacketSize(t *testing.T) {
 	}
 }
 
-// audit: P2-MED-007
-//
 // The relays protect and unprotect in place in their own read buffers,
 // which have room for the SRTP overhead: no allocation at all.
 func TestAuditMED007RelayPathInPlaceAllocatesNothing(t *testing.T) {
@@ -462,12 +445,10 @@ func TestAuditMED007RelayPathInPlaceAllocatesNothing(t *testing.T) {
 		j++
 	})
 	if protectAllocs > 0 || unprotectAllocs > 0 {
-		t.Errorf("P2-MED-007: the in-place relay path allocates per packet: protect=%.0f unprotect=%.0f", protectAllocs, unprotectAllocs)
+		t.Errorf("the in-place relay path allocates per packet: protect=%.0f unprotect=%.0f", protectAllocs, unprotectAllocs)
 	}
 }
 
-// audit: P2-MED-013
-//
 // Stats named side A "public" and side B "private", which is the edge
 // proxy's orientation only: the plane is not otherwise public or private. The counters are now per side, with the orientation documented
 // per plane.
@@ -486,20 +467,18 @@ func TestAuditMED013StatsAreSideNeutral(t *testing.T) {
 	walk(reflect.TypeOf(Stats{}))
 	for _, n := range names {
 		if strings.Contains(n, "Public") || strings.Contains(n, "Private") {
-			t.Errorf("P2-MED-013: Stats field %q names an edge-only orientation", n)
+			t.Errorf("Stats field %q names an edge-only orientation", n)
 		}
 	}
 	var c counters
 	c.recordRx(SideA, true, 100)
 	c.recordTx(SideB, true, 40)
 	st := c.snapshot()
-	if st.Side(SideA).RTPBytesRx != 100 || st.Side(SideB).RTPBytesTx != 40 || st.Total().RTPPacketsRx != 1 {
-		t.Errorf("P2-MED-013: counters not reported per side: %+v", st)
+	if st.A.RTPBytesRx != 100 || st.B.RTPBytesTx != 40 || st.Total().RTPPacketsRx != 1 {
+		t.Errorf("counters not reported per side: %+v", st)
 	}
 }
 
-// audit: P2-MED-010
-//
 // allocatePair held the pool mutex across the whole bind sweep, so one
 // slow sweep (a range full of ports other processes hold) stalled every
 // Stats, release and allocation on the plane. The mutex now covers only
@@ -545,7 +524,7 @@ func TestAuditMED010BindRunsOutsidePoolLock(t *testing.T) {
 	select {
 	case <-statsDone:
 	case <-time.After(2 * time.Second):
-		t.Error("P2-MED-010: Stats blocked while another allocation was binding")
+		t.Error("Stats blocked while another allocation was binding")
 	}
 	select {
 	case r := <-fast:
@@ -559,7 +538,7 @@ func TestAuditMED010BindRunsOutsidePoolLock(t *testing.T) {
 			pool.release(r.pp.RTPPort())
 		}
 	case <-time.After(2 * time.Second):
-		t.Error("P2-MED-010: an allocation blocked while another was binding")
+		t.Error("an allocation blocked while another was binding")
 	}
 	close(unblock)
 	r := <-slow

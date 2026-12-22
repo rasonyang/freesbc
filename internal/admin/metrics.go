@@ -10,7 +10,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// collector samples the live Deps on each scrape — no duplicated state.
+// collector samples the live Deps on each scrape and keeps no state of its own.
 type collector struct {
 	deps     Deps
 	audit    *auditLog
@@ -18,7 +18,7 @@ type collector struct {
 	health   *healthTracker
 	authFail *prometheus.Desc
 	healthSt *prometheus.Desc
-	// descriptors
+
 	activeCalls *prometheus.Desc
 	portsInUse  *prometheus.Desc
 	portsTotal  *prometheus.Desc
@@ -33,8 +33,7 @@ type collector struct {
 	udpSockRxQ  *prometheus.Desc
 	tlsDiffers  *prometheus.Desc
 
-	// Edge-proxy plane (nil-safe: Deps.Proxy is nil when no stats
-	// source is wired, and Collect skips the whole block then).
+	// Deps.Proxy may be nil; Collect then skips this block.
 	proxyRegs        *prometheus.Desc
 	proxySubs        *prometheus.Desc
 	proxyDialogs     *prometheus.Desc
@@ -190,7 +189,6 @@ func (c *collector) Describe(ch chan<- *prometheus.Desc) {
 	}
 }
 
-// shieldBanKinds are the three ban tables, as GET /api/shield/bans names them.
 var shieldBanKinds = []string{"ip", "udp_ip", "udp_socket"}
 
 func (c *collector) Collect(ch chan<- prometheus.Metric) {
@@ -260,7 +258,7 @@ func (c *collector) Collect(ch chan<- prometheus.Metric) {
 	}
 
 	if c.deps.Proxy == nil {
-		return // no edge stats wired
+		return
 	}
 	p := c.deps.Proxy()
 	counter := func(d *prometheus.Desc, v float64, lv ...string) {
@@ -385,10 +383,8 @@ func udpSocketLabels(infos []Listener) ([]netip.AddrPort, map[netip.AddrPort]str
 	return want, label
 }
 
-// collectUDPSockets exports the kernel drop count and receive queue of the
-// UDP SIP sockets the edge bound (Deps.ListenerInfos: the public udp
-// listener and the private socket). A socket missing from /proc/net/udp{,6}
-// exports nothing, and so does every socket off Linux.
+// collectUDPSockets exports nothing for a socket missing from
+// /proc/net/udp{,6}, and nothing at all off Linux.
 func (c *collector) collectUDPSockets(ch chan<- prometheus.Metric) {
 	if c.deps.ListenerInfos == nil {
 		return
@@ -412,8 +408,6 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	s.registry().ServeHTTP(w, r)
 }
 
-// registry builds the private Prometheus registry on first use (Go runtime
-// metrics + the freesbc collector) and returns an http.Handler for it.
 func (s *Server) registry() http.Handler {
 	s.metricsOnce.Do(func() {
 		reg := prometheus.NewRegistry()

@@ -45,8 +45,8 @@ type tlsDiskState struct {
 // tlsHolder owns the top-level tls certificate pair shared by the edge's tls
 // and wss listeners and the remote admin HTTPS listener. Handshakes read the
 // current pair through an atomic pointer (getCertificate); a periodic check
-// reloads the pair from disk and swaps the pointer when the certificate chain
-// changes. Paths come from the startup snapshot (restart-only).
+// applies a renewal on disk. Paths come from the startup snapshot
+// (restart-only).
 type tlsHolder struct {
 	certFile string
 	keyFile  string
@@ -76,9 +76,9 @@ func newTLSHolder(cfg *config.TLSConfig, log *slog.Logger) *tlsHolder {
 var tlsUserOrder = map[string]int{"tls": 0, "wss": 1, "admin": 2}
 
 // use loads the top-level tls pair on first call, records user as a listener
-// using it, and returns the GetCertificate callback for tls.Config. Safe for
-// concurrent calls from edge and admin startup. A failure on first load leaves
-// nothing loaded and returns the error.
+// using it, and returns the GetCertificate callback for tls.Config. Edge and
+// admin startup may call it concurrently. A failure on first load leaves
+// nothing loaded.
 func (h *tlsHolder) use(user string) (func(*tls.ClientHelloInfo) (*tls.Certificate, error), error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -145,8 +145,8 @@ func (h *tlsHolder) info() TLSCertInfo {
 }
 
 // check loads the pair from disk and swaps it in when the full certificate
-// chain differs from the served one. If no listener has loaded the pair yet,
-// check does nothing. On failure the served certificate stays unchanged and
+// chain differs from the served one. It does nothing until a listener has
+// loaded the pair. On failure the served certificate stays unchanged and
 // the cached disk state records whether the cert file itself holds a different
 // valid chain; the failure is logged at Warn only when the error changes.
 func (h *tlsHolder) check() {
@@ -204,8 +204,8 @@ func (h *tlsHolder) run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// sameCertChain reports whether two DER certificate chains are identical
-// (leaf and every intermediate, in order).
+// sameCertChain reports whether two DER certificate chains are identical, in
+// order.
 func sameCertChain(a, b [][]byte) bool {
 	if len(a) != len(b) {
 		return false

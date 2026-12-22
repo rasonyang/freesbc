@@ -13,7 +13,7 @@ import (
 )
 
 // Health thresholds. They are fixed on purpose: alerting and tunable
-// thresholds stay in Prometheus Alertmanager (issue #122).
+// thresholds stay in Prometheus Alertmanager.
 const (
 	// portsDegradedPercent is the RTP pool use, in percent of pairs, from
 	// which rtp_ports is degraded; a full pool is critical. Once raised,
@@ -32,27 +32,23 @@ const (
 )
 
 // Conditions deliberately absent:
-//   - Listener not bound. A listener is bound before the edge reports ready
-//     and a serve error afterwards makes edge.Server.Run return, which
-//     cancels the errgroup and ends the process, so no running process has
+//   - Listener not bound. A listener is bound before the edge reports ready,
+//     and a serve error afterwards ends the process, so no running process has
 //     a stopped listener to report.
-//   - TLS certificate expiry, renewal and disk state: these are admin's
-//     (healthConditions in internal/admin/tlscert.go), not derived here.
-//   - Drain mode is not a condition: it has its own gauge and endpoint.
+//   - TLS certificate expiry, renewal and disk state: healthConditions in
+//     internal/admin/tlscert.go derives them.
+//   - Drain mode: it has its own gauge and endpoint.
 
-// healthInputs is everything the conditions are derived from, as plain
-// values, so a test can set each one without a running edge.
+// healthInputs is what the conditions are derived from, as plain values so a
+// test needs no running edge.
 type healthInputs struct {
-	Switch   []edge.SwitchNodeInfo
-	Carriers []edge.CarrierInfo
-	// Reload is the config watcher's last outcome.
+	Switch     []edge.SwitchNodeInfo
+	Carriers   []edge.CarrierInfo
 	Reload     config.ReloadStatus
 	PortsInUse int
 	PortsTotal int
-	// BanRejected is the shield's BanAddsRejected counter.
-	BanRejected int64
-	// AdminPlainRemote is true when admin serves plain HTTP on a
-	// non-loopback address.
+	// BanRejected is cumulative.
+	BanRejected      int64
 	AdminPlainRemote bool
 	// AckMisses is the recent 2xx ACK misses per plane, over ackMissWindow.
 	AckMisses []edge.AckMiss
@@ -110,7 +106,6 @@ func (h *healthSource) clock() time.Time {
 	return time.Now()
 }
 
-// conditions is admin.Deps.Health.
 func (h *healthSource) conditions() []admin.HealthCondition {
 	return h.derive(h.read())
 }
@@ -232,10 +227,6 @@ func (h *healthSource) derive(in healthInputs) []admin.HealthCondition {
 	return out
 }
 
-// rtpPortsSeverity updates and returns the rtp_ports severity with
-// hysteresis: degraded from portsDegradedPercent (cleared only below
-// portsClearPercent), critical at 100% (back to degraded only below
-// portsCriticalClearPercent).
 func (h *healthSource) rtpPortsSeverity(inUse, total int) (admin.HealthSeverity, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -257,9 +248,7 @@ func (h *healthSource) rtpPortsSeverity(inUse, total int) (admin.HealthSeverity,
 	return next, next != ""
 }
 
-// banCapActive records the counter and reports whether it rose within
-// banCapQuiet: raised when it increased since the previous evaluation,
-// cleared once it has not increased for banCapQuiet.
+// banCapActive reports whether the counter rose within banCapQuiet.
 func (h *healthSource) banCapActive(rejected int64) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()

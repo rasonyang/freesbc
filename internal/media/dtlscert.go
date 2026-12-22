@@ -17,11 +17,10 @@ import (
 // DTLS handshake, plus the fingerprint that certificate is bound to in
 // SDP.
 //
-// One identity is shared by every session for the life of the process:
-// generating a key per session would put an ECDSA keygen on
-// the call-setup path for no security benefit — WebRTC binds the
-// certificate to the session through the a=fingerprint line carried in
-// signaling, not through the certificate being unique.
+// One identity is shared by every session for the life of the process: a key
+// per session would put an ECDSA keygen on the call-setup path for no
+// security benefit, because WebRTC binds the certificate to the session
+// through the a=fingerprint line, not through the certificate being unique.
 type DTLSIdentity struct {
 	Certificate tls.Certificate
 	// FingerprintHash is the SDP hash-function token, always "sha-256".
@@ -59,10 +58,8 @@ func generateDTLSIdentity() (*DTLSIdentity, error) {
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: "FreeSBC"},
 		NotBefore:    time.Now().Add(-time.Hour),
-		// A year: long enough that a long-lived process never serves an
-		// expired certificate, short enough to stay unremarkable. Nothing
-		// verifies this chain — WebRTC trusts the fingerprint in SDP — so
-		// the validity window is hygiene, not a control.
+		// Nothing verifies this chain — WebRTC trusts the fingerprint in
+		// SDP — so the validity window is hygiene, not a control.
 		NotAfter:              time.Now().Add(365 * 24 * time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},

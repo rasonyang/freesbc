@@ -9,10 +9,6 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// Audit tests. A failing test here is the
-// deliverable: it demonstrates a defect. Do not make it pass by editing the
-// test; fix the production code instead.
-
 func auditParseResponse(t testing.TB, raw string) *sip.Response {
 	t.Helper()
 	msg, err := sip.NewParser().ParseSIP([]byte(raw))
@@ -36,7 +32,6 @@ const auditRegister200 = "SIP/2.0 200 OK\r\n" +
 	"Contact: <sip:1000@10.77.0.2:16060;fsbc=THEIRS>;expires=%s\r\n" +
 	"Content-Length: 0\r\n\r\n"
 
-// audit: P2-SIP-001
 // RFC 3261 §10.2.4 / §10.3: expires is delta-seconds (non-negative). A
 // negative value or one that overflows time.Duration must not come back as
 // a negative lifetime (the edge treats <= 0 as "binding removed").
@@ -51,15 +46,8 @@ func TestAuditGrantedExpiresRejectsNegativeAndOverflow(t *testing.T) {
 	}
 }
 
-// audit: P2-SIP-002
-// The edge read filter caps reads at 64 KiB (edge/edge.go:459-469), but
-// every sipgo transport reads into a TransportBufferReadSize buffer, so the
-// cap can never be exceeded and the reject branch is dead.
-//
-// The cap checked is the one the edge passes to ReadFilter (MaxReadSize,
-// edge.go's maxMessageSize). It was the literal 64 KiB, which no fix could
-// satisfy: TransportBufferReadSize is a uint16, so it can never exceed
-// 65536, including under the fix the finding recommends (lower the cap).
+// sipgo reads into a TransportBufferReadSize buffer, so ReadFilter's cap
+// (MaxReadSize) must be below that size or its reject branch is dead.
 func TestAuditReadFilterCapIsReachable(t *testing.T) {
 	const edgeCap = MaxReadSize
 	if int(sip.TransportBufferReadSize) <= edgeCap {
@@ -68,7 +56,6 @@ func TestAuditReadFilterCapIsReachable(t *testing.T) {
 	}
 }
 
-// audit: P2-SIP-005
 // RFC 3261 §12.1.2 / §13.2.2.4: the ACK/BYE for a 2xx follows the route
 // set, which is the Record-Route list reversed.
 func TestAuditTeardownRequestHonoursRouteSet(t *testing.T) {
@@ -91,7 +78,6 @@ func TestAuditTeardownRequestHonoursRouteSet(t *testing.T) {
 	}
 }
 
-// audit: P2-SIP-006
 // SetSDPBody must leave the message with a typed Content-Type.
 func TestAuditSetSDPBodyTypedContentType(t *testing.T) {
 	req := sip.NewRequest(sip.INVITE, sip.Uri{User: "b", Host: "y"})
@@ -101,7 +87,6 @@ func TestAuditSetSDPBodyTypedContentType(t *testing.T) {
 	}
 }
 
-// audit: fuzz (crash hunt)
 // Received bytes go through sipgo's parser and then through every helper in
 // this package that reads attacker-controlled fields. None may panic.
 func FuzzAuditSIPMessageHelpers(f *testing.F) {

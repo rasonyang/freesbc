@@ -19,22 +19,18 @@ import (
 //	                                              ▼
 //	                                          plain RTP ──▶ FreeSWITCH
 //
-// and the reverse. The two directions are independent goroutines with an
-// explicit shutdown path; the session owns both and releases every socket
-// and port reservation in Close.
+// and the reverse. The session owns both directions' goroutines and releases
+// every socket and port reservation in Close.
 //
-// It is a separate type from Session rather than a third latch/socket
-// combination inside it: the public side here is one muxed socket driven
-// by ICE and DTLS, which shares nothing with Session's symmetric
-// four-socket shape. Forcing them behind one interface would make both
-// harder to reason about for no reuse.
+// It is a separate type from Session: the public side here is one muxed
+// socket driven by ICE and DTLS, which shares nothing with Session's
+// symmetric four-socket shape.
 type WebRTCSession struct {
 	leg      *WebRTCLeg
 	priv     *portPair
 	privPool *PlanePool
 
-	// Private-side latches: the same hardened first-packet latching
-	// the plain RTP relay uses (see session.go). The public side needs none — ICE
+	// Private-side latches, as on Session. The public side needs none: ICE
 	// already fixed the peer, and SRTP authenticates every packet.
 	privRTP  *latch
 	privRTCP *latch
@@ -46,20 +42,15 @@ type WebRTCSession struct {
 	counters counters
 
 	log *slog.Logger // nil = the default logger
-	// rep counts and logs what the private latches decide (latchlog.go).
 	rep latchReporter
 
-	done chan struct{}
-	// cause is why the session closed (see CloseCause).
+	done  chan struct{}
 	cause atomic.Int32
-	// state is the session's lifecycle (see session.go): allocated →
-	// running → closed. Start claims the allocated→running transition, so
-	// only the first caller runs the handshake wait and launches relays.
+	// state is allocated → running → closed (see session.go). Start claims
+	// allocated→running, so only the first caller launches the relays.
 	state atomic.Int32
 }
 
-// errWebRTCSessionClosed reports that a session ended before its media
-// leg was established.
 var errWebRTCSessionClosed = errors.New("media: webrtc session closed before establishment")
 
 // WebRTCSessionConfig configures one browser call's media.
@@ -119,19 +110,15 @@ func (s *WebRTCSession) PublicPort() int { return s.leg.Port() }
 func (s *WebRTCSession) Leg() *WebRTCLeg { return s.leg }
 
 // SetPrivateRemote seeds the private side with the media address
-// FreeSWITCH signalled: both the expected source IP and the address to
-// send to, so audio flows toward FreeSWITCH before its first packet
-// arrives. The first accepted packet still corrects the destination
-// (symmetric RTP) — see latch.seed.
+// FreeSWITCH signalled, so audio flows toward it before its first packet
+// arrives (see latch.seed).
 func (s *WebRTCSession) SetPrivateRemote(addr netip.AddrPort) {
 	seedPair(s.privRTP, s.privRTCP, addr)
 }
 
 // RelatchPrivate re-arms the private side's latches to addr, for an
 // authorised change of FreeSWITCH's media address signalled in SDP (a
-// re-INVITE, or an answer from another fork). Once latched, a latch only
-// moves this way. It re-seeds the destinations too (RTCP at port+1), via
-// relatchPair like Session.Relatch.
+// re-INVITE, or an answer from another fork); see relatchPair.
 func (s *WebRTCSession) RelatchPrivate(addr netip.AddrPort) {
 	relatchPair(s.privRTP, s.privRTCP, addr)
 }
@@ -165,10 +152,9 @@ func (s *WebRTCSession) start(ctx context.Context) error {
 		_ = s.Fail()
 		return ctx.Err()
 	case <-s.done:
-		// The session was torn down before the handshake finished (the
-		// call was cancelled, or the process is shutting down). Report it
-		// rather than returning nil, which a caller would read as "the
-		// media leg is up" and go on to use contexts that do not exist.
+		// Torn down before the handshake finished. Returning nil would read
+		// as "the media leg is up", and the caller would go on to use
+		// contexts that do not exist.
 		return errWebRTCSessionClosed
 	}
 	if err := s.leg.Err(); err != nil {
@@ -239,9 +225,8 @@ func (s *WebRTCSession) publicToPrivate(conn net.Conn, in *SRTPContext) {
 		}
 		dst := lat.dest()
 		if !dst.IsValid() {
-			// FreeSWITCH has not sent us anything yet, so we don't know
-			// which source/port to answer. Nothing to do but drop; media
-			// starts flowing as soon as its first packet latches.
+			// FreeSWITCH has neither signalled an address nor sent a packet;
+			// media starts flowing as soon as its first packet latches.
 			continue
 		}
 		if w, err := sock.WriteToUDPAddrPort(pkt, dst); err == nil {
@@ -310,10 +295,9 @@ func (s *WebRTCSession) Cause() CloseCause { return CloseCause(s.cause.Load()) }
 // established, or its peer could not be verified. Like Close otherwise.
 func (s *WebRTCSession) Fail() error { return s.closeWith(CloseLegFailed) }
 
-// Close tears the session down: both relay directions stop (their sockets
-// close), the WebRTC leg releases its public port and ICE agent, and the
-// private pair returns to its pool. Idempotent and safe from any
-// goroutine.
+// Close tears the session down: both relay directions stop, the WebRTC leg
+// closes, and the private pair returns to its pool. Idempotent and safe from
+// any goroutine.
 func (s *WebRTCSession) Close() error { return s.closeWith(CloseRequested) }
 
 // closeWith is Close recording why, before Done fires.

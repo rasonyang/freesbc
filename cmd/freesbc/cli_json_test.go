@@ -68,7 +68,7 @@ func runCLI(args ...string) (code int, stdout, stderr string) {
 
 func runCLIWithStdin(in io.Reader, args ...string) (code int, stdout, stderr string) {
 	var outb, errb bytes.Buffer
-	code = runIO(args, in, &outb, &errb)
+	code = dispatch(args, in, &outb, &errb)
 	return code, outb.String(), errb.String()
 }
 
@@ -760,6 +760,17 @@ Usage:
         (KEY=- reads the value from one line of stdin)
   freesbc config unset KEY... [-c freesbc.yaml] [--if-exists] [--dry-run]
         [--confirm-risk CODE[,CODE]]   remove keys or sections the same way
+        every command that edits the file also takes --apply [--apply-timeout DURATION] [--socket PATH] [--timeout DURATION]:
+        exit 0 only when the running process has loaded the change and none of it waits for a restart
+  freesbc switch list [-c freesbc.yaml]   print the switch nodes of the config file
+  freesbc switch get IP:PORT [-c freesbc.yaml]
+  freesbc switch add|set IP:PORT... [-c freesbc.yaml] [--dry-run] [--confirm-risk CODE[,CODE]]
+        add nodes to the pool, or make it exactly these nodes
+  freesbc switch delete IP:PORT... [-c freesbc.yaml] [--if-exists] [--dry-run]
+        [--confirm-risk CODE[,CODE]]
+  freesbc switch update [--add-node IP:PORT]... [--remove-node IP:PORT]...
+        [--carrier-port N | --no-carrier-port] [-c freesbc.yaml] [--dry-run]
+        [--confirm-risk CODE[,CODE]]   several changes in one edit, such as a node swap
   freesbc status [-c freesbc.yaml] [--wait DURATION]
         is the running process ready, in sync with the file, draining, healthy
   freesbc reload [-c freesbc.yaml] [--wait DURATION]

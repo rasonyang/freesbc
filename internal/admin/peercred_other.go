@@ -13,8 +13,8 @@ const (
 	maxControlSocketPath   = 0
 )
 
-// readPeerCred is a stub where peer-credential authorization is not supported;
-// the control socket is disabled there.
+// There is no peer-credential authorization here, so the control socket is
+// disabled.
 var readPeerCred = func(*net.UnixConn) (peerCred, error) {
 	return peerCred{}, errors.New("control socket unsupported on this platform")
 }

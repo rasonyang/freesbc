@@ -2,13 +2,11 @@ package sip
 
 import "github.com/emiago/sipgo/sip"
 
-// Editable is a SIP message whose headers can be removed. sipgo's Message
-// interface exposes append and prepend but not removal, even though both
-// *sip.Request and *sip.Response implement it — an element that edits
-// headers needs removal on both, so the interface is named here rather
-// than duplicating every helper for the two concrete types.
+// Editable is a SIP message whose headers can be listed and removed. sipgo's
+// Message interface has neither, though both concrete types implement them.
 type Editable interface {
 	sip.Message
+	Headers() []sip.Header
 	RemoveHeader(name string) bool
 }
 
@@ -30,10 +28,8 @@ func RemoveHeaders(msg Editable, name string) {
 	}
 }
 
-// SetContact replaces every Contact header with one URI. Used on both the
-// request and the response path: an element that anchors signaling must
-// make sure the Contact each side sees is its own, never the far
-// endpoint's.
+// SetContact replaces every Contact header with one URI, so the Contact each
+// side sees is the SBC's own, never the far endpoint's.
 func SetContact(msg Editable, u sip.Uri) {
 	RemoveHeaders(msg, "Contact")
 	msg.AppendHeader(&sip.ContactHeader{Address: u})
@@ -51,8 +47,7 @@ func SetHeader(msg Editable, name, value string) {
 	msg.AppendHeader(sip.NewHeader(name, value))
 }
 
-// SetSDPBody replaces a message's body with an SDP one, keeping
-// Content-Type and Content-Length consistent.
+// SetSDPBody replaces a message's body with an SDP one.
 func SetSDPBody(msg Editable, body []byte) {
 	RemoveHeaders(msg, "Content-Type")
 	msg.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))

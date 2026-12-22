@@ -216,11 +216,10 @@ func DigestParam(value, name string) (string, bool) {
 }
 
 // DigestIdentity identifies one credential attempt: its username as sent
-// ("" when absent), its nonce, and a 64-bit
-// FNV-1a key over the fields that make it a distinct attempt (username,
-// realm, nonce, uri, response, cnonce, nc). The same attempt read from raw
-// bytes and from a parsed header yields the same key, whatever the spacing
-// and quoting. A value without a response is keyed by its trimmed text.
+// ("" when absent), its nonce, and a 64-bit FNV-1a key over the fields that
+// make it a distinct attempt. The same attempt read from raw bytes and from a
+// parsed header yields the same key, whatever the spacing and quoting. A
+// value without a response is keyed by its trimmed text.
 func DigestIdentity(value string) (user, nonce string, key uint64) {
 	fields := [...]string{"username", "realm", "nonce", "uri", "response", "cnonce", "nc"}
 	var vals [len(fields)]string

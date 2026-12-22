@@ -14,16 +14,12 @@ import (
 
 // Metrics are the edge proxy's counters and gauges.
 //
-// Deliberately free of high-cardinality labels: a Call-ID
-// belongs in a log line or a trace, never in a metric, because each
-// distinct value would create a permanent time series. Status classes are a
-// bounded set; request methods and transports come off the wire, so they
-// are bounded here (metricMethods, metricTransports) with one "OTHER"
-// bucket each rather than labelled by whatever a client wrote
-// (P2-EDG-002).
+// Deliberately free of high-cardinality labels: a Call-ID belongs in a log
+// line, never in a metric, because each distinct value would create a
+// permanent time series. Request methods and transports come off the wire, so
+// they are bounded here (metricMethods, metricTransports) with one "OTHER"
+// bucket each.
 type Metrics struct {
-	// requestsIn is a fixed table, one counter per known method (plus
-	// OTHER) per known transport (plus OTHER): no request can add a row.
 	requestsIn   [len(metricMethods) + 1][len(metricTransports) + 1]atomic.Uint64
 	responsesOut sync.Map // status class ("2xx") → *atomic.Uint64
 
@@ -51,8 +47,8 @@ type Metrics struct {
 	dtlsFailures  atomic.Uint64
 	handlerPanics atomic.Uint64
 
-	// parseFailures counts messages sipgo's parser rejected on a read, one
-	// counter per known transport plus OTHER (sipgolog.go).
+	// parseFailures counts messages sipgo's parser rejected on a read, by
+	// transport (sipgolog.go).
 	parseFailures [len(metricTransports) + 1]atomic.Uint64
 
 	// upgradeFailures counts WS/WSS connections sipgo closed because the
@@ -60,19 +56,18 @@ type Metrics struct {
 	upgradeFailures [len(metricTransports) + 1]atomic.Uint64
 
 	// peerErrors counts sipgo transport and transaction errors triggered by a
-	// remote peer, one counter per fixed kind (sipgolog.go).
+	// remote peer (sipgolog.go).
 	peerErrors [numPeerErrorKinds]atomic.Uint64
 
 	// admissionDrops counts public requests dropped silently by the
-	// admission policy, one counter per (fixed) reason (admission.go).
+	// admission policy (admission.go).
 	admissionDrops [numDropReasons]atomic.Uint64
 
 	// structureDrops counts public messages dropped over a structural cap,
 	// indexed by fsip.Limit (structcap.go); LimitNone is never counted.
 	structureDrops [fsip.NumLimits]atomic.Uint64
 
-	// callsEnded counts confirmed calls by the reason they ended
-	// (dialog.go), one counter per (fixed) reason.
+	// callsEnded counts confirmed calls by the reason they ended (dialog.go).
 	callsEnded [numEndReasons]atomic.Uint64
 
 	// ackMissed counts 2xx ACKs that never came, by the plane that owed
@@ -80,7 +75,7 @@ type Metrics struct {
 	ackMissed [2]atomic.Uint64
 
 	// inviteRejects counts final responses the edge itself originated to an
-	// out-of-dialog INVITE, one counter per (fixed) reason (invite.go).
+	// out-of-dialog INVITE (invite.go).
 	inviteRejects [numInviteRejects]atomic.Uint64
 
 	// inviteFailures counts out-of-dialog INVITEs that ended without a
@@ -88,8 +83,8 @@ type Metrics struct {
 	inviteFailures [numFailLegs][numFailDirs][numFailClasses]atomic.Uint64
 
 	// registerBindingRejects counts 2xx REGISTER answers that did not
-	// record a binding because the request did not prove what it claims,
-	// one counter per (fixed) reason (registerproof.go).
+	// record a binding because the request did not prove what it claims
+	// (registerproof.go).
 	registerBindingRejects [numBindingRejects]atomic.Uint64
 
 	// credentialMismatches counts public INVITE, MESSAGE and SUBSCRIBE
@@ -99,21 +94,18 @@ type Metrics struct {
 
 	// streamConns is the gauge of open stream connections per transport
 	// (streamTransports); streamRefused counts connections refused at
-	// accept, streamClosed connections closed by policy, both by (fixed)
-	// reason (stream.go).
+	// accept, streamClosed connections closed by policy (stream.go).
 	streamConns   [len(streamTransports)]atomic.Int64
 	streamRefused [numStreamRefusals]atomic.Uint64
 	streamClosed  [numStreamCloses]atomic.Uint64
 
-	// carrierReqs counts requests of the carrier path by (carrier,
-	// direction, method) — key "carrier/direction/method". The carrier is a
+	// carrierReqs is keyed "carrier/direction/method". The carrier is a
 	// configured name or "unknown", the direction one of two, the method
 	// folded like requestsIn, so the set is bounded.
 	carrierReqs sync.Map // string → *atomic.Uint64
 
-	// carrierRegs is the live carrier registration count per carrier name
-	// (a configured name, so the set is bounded), replaced whole by
-	// SetCarrierRegistrations.
+	// carrierRegs is the live carrier registration count per carrier name,
+	// replaced whole by SetCarrierRegistrations.
 	carrierRegsMu sync.Mutex
 	carrierRegs   map[string]int64
 
@@ -147,9 +139,7 @@ func bump(m *sync.Map, key string) {
 // transport is counted in.
 const metricOther = "OTHER"
 
-// metricMethods are the request methods counted under their own label: the
-// methods sipgo names (RFC 3261 and its extensions). Anything else is
-// OTHER.
+// metricMethods are the request methods counted under their own label.
 var metricMethods = [...]sip.RequestMethod{
 	sip.INVITE, sip.ACK, sip.CANCEL, sip.BYE, sip.REGISTER, sip.OPTIONS,
 	sip.SUBSCRIBE, sip.NOTIFY, sip.REFER, sip.INFO, sip.MESSAGE, sip.PRACK,
@@ -179,8 +169,7 @@ func transportIndex(transport string) int {
 	return len(metricTransports)
 }
 
-// RequestIn counts one received request by method and transport, each
-// folded into a bounded label set.
+// RequestIn counts one received request by method and transport.
 func (m *Metrics) RequestIn(method, transport string) {
 	m.requestsIn[methodIndex(method)][transportIndex(transport)].Add(1)
 }
@@ -205,8 +194,8 @@ func (m *Metrics) ResponseOut(code int) {
 func (m *Metrics) Registered()         { m.registrationTotal.Add(1) }
 func (m *Metrics) RegistrationFailed() { m.registrationFailure.Add(1) }
 
-// RegisterAuthFailed counts one failed REGISTER credential attempt struck
-// against its source.
+// RegisterUnanswered counts one REGISTER attempt that drew no response from a
+// switch node.
 func (m *Metrics) RegisterUnanswered()      { m.registerUnanswered.Add(1) }
 func (m *Metrics) RegisterBreakerRejected() { m.registerBreakerRejects.Add(1) }
 func (m *Metrics) RegisterAuthFailed()      { m.registerAuthFailures.Add(1) }
@@ -284,18 +273,15 @@ func (m *Metrics) SetCarrierRegistrations(counts map[string]int) {
 // HandlerPanicked counts a SIP handler panic the guard recovered.
 func (m *Metrics) HandlerPanicked() { m.handlerPanics.Add(1) }
 
-// ParseFailed counts one read sipgo's parser rejected, by transport (folded
-// into the bounded label set).
+// ParseFailed counts one read sipgo's parser rejected, by transport.
 func (m *Metrics) ParseFailed(transport string) { m.parseFailures[transportIndex(transport)].Add(1) }
 
-// UpgradeFailed counts one failed WebSocket upgrade, by transport (folded
-// into the bounded label set).
+// UpgradeFailed counts one failed WebSocket upgrade, by transport.
 func (m *Metrics) UpgradeFailed(transport string) {
 	m.upgradeFailures[transportIndex(transport)].Add(1)
 }
 
-// PeerError counts one sipgo transport or transaction error triggered by a
-// remote peer, by fixed kind (sipgolog.go).
+// PeerError counts one sipgo error triggered by a remote peer, by kind.
 func (m *Metrics) PeerError(kind string) {
 	if i := peerErrorKindIndex(kind); i >= 0 {
 		m.peerErrors[i].Add(1)
@@ -341,8 +327,8 @@ func (m *Metrics) MediaStarted(webrtc bool, key any, stats func() media.Stats) {
 
 // MediaEnded moves a finished session from live to the process totals and
 // drops the gauges. The final counters are read again under mediaMu, after
-// the session closed: counters only grow, so the folded value is never below
-// what an earlier scrape saw live and the totals never go backwards.
+// the session closed, so the totals never go below what an earlier scrape saw
+// live.
 func (m *Metrics) MediaEnded(webrtc bool, key any, stats func() media.Stats) {
 	m.mediaSessions.Add(-1)
 	if webrtc {
@@ -365,7 +351,7 @@ func (m *Metrics) MediaEnded(webrtc bool, key any, stats func() media.Stats) {
 }
 
 // rtpTotals is the finished sessions' totals plus the live sessions'
-// current counters, sampled now.
+// current counters.
 func (m *Metrics) rtpTotals() (t media.LegStats, rejectedPublic, rejectedPrivate uint64) {
 	m.mediaMu.Lock()
 	defer m.mediaMu.Unlock()
@@ -389,9 +375,8 @@ func (m *Metrics) rtpTotals() (t media.LegStats, rejectedPublic, rejectedPrivate
 	return t, rejectedPublic, rejectedPrivate
 }
 
-// WebRTCFailure classifies a browser-leg failure as ICE or DTLS, so an
-// operator can tell "the browser never reached us" from "it reached us and
-// the handshake failed" — very different problems.
+// WebRTCFailure classifies a browser-leg failure as ICE (the browser's media
+// never reached us) or DTLS (it did, and the handshake failed).
 func (m *Metrics) WebRTCFailure(err error) {
 	if err == nil {
 		return
@@ -401,14 +386,14 @@ func (m *Metrics) WebRTCFailure(err error) {
 		m.dtlsFailures.Add(1)
 	default:
 		// ICE is the catch-all: media.ErrICEFailed, ErrWebRTCNotReady, and
-		// a leg closed before it established all mean the browser's media
-		// never reached us.
+		// a leg closed before it established.
 		m.iceFailures.Add(1)
 	}
 }
 
 // Snapshot is the flat view the admin API and the Prometheus exporter
-// render.
+// render. A map keyed by a fixed label set (all but RequestsIn, ResponsesOut and
+// the carrier maps) holds every key, zero or not.
 type Snapshot struct {
 	ActiveRegistrations  int64
 	ActiveSubscriptions  int64
@@ -424,20 +409,17 @@ type Snapshot struct {
 	RegistrationFailure uint64
 	// RegisterAuthFailures is the failed REGISTER credential attempts
 	// struck against their source (shield.register_ban).
-	RegisterAuthFailures uint64
-	// RegisterUnanswered and RegisterBreakerRejects: see Metrics.
+	RegisterAuthFailures   uint64
 	RegisterUnanswered     uint64
 	RegisterBreakerRejects uint64
 
 	RequestsIn   map[string]uint64
 	ResponsesOut map[string]uint64
 
-	RTPPacketsRx uint64
-	RTPPacketsTx uint64
-	RTPBytesRx   uint64
-	RTPBytesTx   uint64
-	// RTPRejectedPublic and RTPRejectedPrivate count RTP packets the media
-	// latch refused on the public (side A) and private (side B) plane.
+	RTPPacketsRx       uint64
+	RTPPacketsTx       uint64
+	RTPBytesRx         uint64
+	RTPBytesTx         uint64
 	RTPRejectedPublic  uint64
 	RTPRejectedPrivate uint64
 
@@ -446,53 +428,41 @@ type Snapshot struct {
 	WebRTCDTLSFailures          uint64
 	HandlerPanics               uint64
 
-	// ParseFailures is keyed by upper-case transport (or OTHER); every
-	// transport is present, zero or not.
+	// ParseFailures and UpgradeFailures are keyed by upper-case transport
+	// (or OTHER).
 	ParseFailures map[string]uint64
 
-	// UpgradeFailures counts WebSocket upgrades sipgo rejected, keyed like
-	// ParseFailures.
 	UpgradeFailures map[string]uint64
 
-	// PeerErrors counts sipgo transport and transaction errors triggered by a
-	// remote peer, keyed by kind (peerErrorKindLabels); every kind is present,
-	// zero or not.
+	// PeerErrors is keyed by kind (peerErrorKindLabels).
 	PeerErrors map[string]uint64
 
-	// AdmissionDrops is keyed by drop reason (dropReasonLabels); every
-	// reason is present, zero or not.
+	// AdmissionDrops is keyed by drop reason (dropReasonLabels).
 	AdmissionDrops map[string]uint64
 
-	// StructureDrops is keyed by structural cap (fsip.Limit's String: via,
-	// route, record_route, header_line, headers); every cap is present, zero
-	// or not.
+	// StructureDrops is keyed by structural cap (fsip.Limit's String).
 	StructureDrops map[string]uint64
 
 	// CallsEnded is keyed by end reason (endReasonLabels), InviteRejects by
-	// reject reason (inviteRejectLabels); every reason is present, zero or
-	// not.
+	// reject reason (inviteRejectLabels).
 	CallsEnded    map[string]uint64
 	InviteRejects map[string]uint64
 	// InviteFailures is keyed "leg/direction/class" (failLegLabels,
-	// failDirLabels, failClassLabels); every combination is present.
+	// failDirLabels, failClassLabels).
 	InviteFailures map[string]uint64
 
-	// RegisterBindingRejects is keyed by reason (bindingRejectLabels); every
-	// reason is present, zero or not.
+	// RegisterBindingRejects is keyed by reason (bindingRejectLabels).
 	RegisterBindingRejects map[string]uint64
 
-	// CredentialMismatches is keyed by method (credMethodLabels); every
-	// method is present, zero or not.
+	// CredentialMismatches is keyed by method (credMethodLabels).
 	CredentialMismatches map[string]uint64
 
 	// AckMissed is the 2xx ACKs that never came, keyed by the plane that
-	// owed them ("public", "private"); both are always present.
+	// owed them ("public", "private").
 	AckMissed map[string]uint64
 
-	// StreamConnections is the open stream connections by lower-case
-	// transport (tcp, tls, ws, wss), every one present. StreamRefused is
-	// keyed by refusal reason and StreamClosed by policy-close reason, every
-	// reason present.
+	// StreamConnections is keyed by lower-case transport (tcp, tls, ws, wss),
+	// StreamRefused by refusal reason and StreamClosed by policy-close reason.
 	StreamConnections map[string]int64
 	StreamRefused     map[string]uint64
 	StreamClosed      map[string]uint64
@@ -614,7 +584,7 @@ func (m *Metrics) Snapshot() Snapshot {
 		for j := range m.requestsIn[i] {
 			n := m.requestsIn[i][j].Load()
 			if n == 0 {
-				continue // as before: a label pair appears once it is counted
+				continue // a label pair appears once it is counted
 			}
 			transport := metricOther
 			if j < len(metricTransports) {

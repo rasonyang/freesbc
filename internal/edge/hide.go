@@ -11,22 +11,15 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// This file holds topology hiding on every public leg: carriers (issue
-// #96) and registered clients (issues #166, #167). The switch behind
-// FreeSBC is on a private LAN, so nothing toward a public party may name a
-// private address or identify the switch. On a call the proxy keeps every
-// Via below its own; the rules below are what a public party is shown
-// instead. A carrier and a client differ in one way only: a client leg also
-// gets the header allowlist (filterToClient), because a client has no use
-// for a header the switch added, whereas a carrier legitimately receives
-// the switch's dialplan headers (P-Charge-Info, X-Account...).
+// This file holds topology hiding on every public leg, carriers and
+// registered clients. The switch behind FreeSBC is on a private LAN, so
+// nothing toward a public party may name a private address or identify the
+// switch. A client leg also gets the header allowlist (filterToClient),
+// because a client has no use for a header the switch added, whereas a
+// carrier legitimately receives the switch's dialplan headers
+// (P-Charge-Info, X-Account...).
 //
-// The rules, per message:
-//
-// Request toward a public party (a carrier's out-of-dialog REGISTER,
-// INVITE and OPTIONS and every in-dialog request of a carrier call; a
-// switch-originated INVITE, SUBSCRIBE, NOTIFY, MESSAGE and every in-dialog
-// request toward a client), hideToPublic:
+// Request toward a public party (hideToPublic):
 //   - Via: every Via the switch added is removed; the one Via is FreeSBC's
 //     public one. The switch's own Vias are restored on the response.
 //   - Record-Route: only FreeSBC's public entry, and only when the request
@@ -37,55 +30,37 @@ import (
 //     request the remaining Routes are the route set learned from the far
 //     end's own Record-Routes (a multi-hop carrier proxy chain needs them)
 //     and are kept: the only private entry in the switch's route set is
-//     FreeSBC's, already stripped. The send-to address is unchanged.
-//   - Identity: the host of From, To, P-Asserted-Identity,
-//     P-Preferred-Identity, Remote-Party-ID, Diversion, History-Info,
-//     Referred-By, Refer-To, Call-Info, Alert-Info and Error-Info is
-//     rewritten to public.ip (port dropped) when it is private.ip or the IP
-//     of an edge.switch node (Asterisk and FreeSWITCH default to their own
-//     IP). User, parameters and tags are kept. Any other host (a carrier
-//     domain) is left alone. Call-ID is the switch's and passes through
-//     unchanged (its host, if any, is the switch's business, #168).
+//     FreeSBC's, already stripped.
+//   - Identity: the host of From, To and identityHeaders is rewritten to
+//     public.ip (port dropped) when it is private.ip or the IP of an
+//     edge.switch node (Asterisk and FreeSWITCH default to their own IP).
+//     User, parameters and tags are kept. Any other host (a carrier domain)
+//     is left alone. Call-ID is the switch's and passes through unchanged.
 //   - Contact: FreeSBC's public address (a carrier REGISTER carries the
 //     rewritten binding instead, carrierreg.go).
-//   - X-FreeSBC-*: removed, as for every forwarded request.
-//   - Client legs only: every header outside clientHeaderAllowlist is
-//     removed (Server, User-Agent, Warning, X-*, P-* other than the
-//     identity ones).
 //
-// Request from a public party toward the switch (a client's, or a carrier's
-// in-dialog request): From and To are restored to the switch's own URIs
-// where the dialog or subscription record knows them (restoreIdentity),
-// since the far end echoes the masked form in its in-dialog requests.
+// Request from a public party toward the switch: From and To are restored to
+// the switch's own URIs where the dialog or subscription record knows them
+// (restoreIdentity), since the far end echoes the masked form in its
+// in-dialog requests.
 //
 // Response to the switch (respToSwitch): our public Via is popped, then the
 // switch's original Vias are restored, so its transaction matches, and the
 // original From and To addresses are restored (the tags stay as answered). An
 // INVITE's 1xx/2xx additionally gets FreeSBC's private Record-Route
 // inserted right after the public one (addPrivateRecordRoute): the switch,
-// as UAC, reverses the list, so its route set starts at the private socket and
-// its in-dialog requests reach the private socket.
+// as UAC, reverses the list, so its route set starts at the private socket.
 //
-// Response to a carrier (respToCarrier, a carrier-originated request that
-// went to the switch): any Record-Route naming the private socket is
-// removed, and a Contact, if present, is FreeSBC's public one, so no
-// private address leaves in a response either.
+// Response to a carrier (respToCarrier): any Record-Route naming the private
+// socket is removed, and a Contact, if present, is FreeSBC's public one.
 //
-// Response to a client (respToClient, the switch's answer to a
-// client-originated request): Record-Routes naming the private socket or
-// the switch are removed (a client sees FreeSBC's public entry alone),
-// the identity rule above is applied, a Contact is FreeSBC's public one
-// (except in a REGISTER response, whose Contact list is the client's own
-// bindings, restored by register.go), and the allowlist is applied. That
-// drops Path, Service-Route and P-Associated-URI from a REGISTER 200. A
-// digest challenge passes verbatim: its realm may name the switch's
-// domain, but the client's digest is computed over it, so rewriting it would
-// break the credential.
-//
-// ACK, CANCEL, BYE, re-INVITE, PRACK, UPDATE, INFO and NOTIFY in a dialog
-// all take the same rules because they all leave through
-// prepareForwardFor / relayResponseHide. SDP is rebuilt from scratch on
-// every leg already, so no body carries a foreign address.
+// Response to a client (respToClient): Record-Routes naming the private
+// socket or the switch are removed, the identity rule and the allowlist are
+// applied, and a Contact is FreeSBC's public one (except in a REGISTER
+// response, whose Contact list is the client's own bindings, restored by
+// register.go). A digest challenge passes verbatim: its realm may name the
+// switch's domain, but the client's digest is computed over it, so rewriting
+// it would break the credential.
 
 // respHide selects the topology-hiding rewrite a relayed response gets.
 type respHide int
@@ -97,8 +72,7 @@ const (
 	respToClient                  // switch's response to a client's request
 )
 
-// hideKind selects the topology-hiding rewrite a request going to a public
-// party gets (hideToPublic).
+// hideKind selects the rewrite a request going to a public party gets.
 type hideKind int
 
 const (
@@ -117,7 +91,6 @@ func (s *Server) prepareForwardFor(req *sip.Request, from, to side, dest string,
 	return out, nil
 }
 
-// prepareForwardHidden is prepareForward for a request going to a carrier.
 func (s *Server) prepareForwardHidden(req *sip.Request, from, to side, dest string, recordRoute bool) (*sip.Request, error) {
 	return s.prepareForwardFor(req, from, to, dest, recordRoute, hideCarrier)
 }
@@ -147,24 +120,13 @@ func (s *Server) isSwitchHost(host string) bool {
 	return s.topo.private.advIP == ip || s.switches().fromUpstream(ip)
 }
 
-// maskURI rewrites a private host to the public address, dropping the port.
 func (s *Server) maskURI(u *sip.Uri, pub netip.Addr) {
 	if s.isSwitchHost(u.Host) {
 		u.Host, u.Port = s.topo.hostOf(pub), 0
 	}
 }
 
-// identityMsg is a request or a response whose identity headers can be
-// masked.
-type identityMsg interface {
-	fsip.Editable
-	Headers() []sip.Header
-	From() *sip.FromHeader
-	To() *sip.ToHeader
-}
-
-// identityHeaderIndex is the index of name in identityHeaders, compared
-// without ASCII case as sipgo's GetHeaders compares, or -1.
+// identityHeaderIndex is the index of name in identityHeaders, or -1.
 func identityHeaderIndex(name string) int {
 	for i, n := range identityHeaders {
 		if asciiEqualFold(name, n) {
@@ -176,8 +138,7 @@ func identityHeaderIndex(name string) int {
 
 // headersNamed is m.GetHeaders(name) without its cost: sipgo lower-cases
 // the name of every header the message carries on each call, allocating
-// for each one outside its short list of common names. The match is the
-// same, ASCII letters without case.
+// for each one outside its short list of common names.
 func headersNamed(m interface{ Headers() []sip.Header }, name string) []sip.Header {
 	var hs []sip.Header
 	for _, h := range m.Headers() {
@@ -200,7 +161,7 @@ func hasHeader(m interface{ Headers() []sip.Header }, name string) bool {
 
 // maskIdentity applies the identity rule of the file comment to a message
 // going to a public party.
-func (s *Server) maskIdentity(out identityMsg, pub netip.Addr) {
+func (s *Server) maskIdentity(out fsip.Editable, pub netip.Addr) {
 	if f := out.From(); f != nil {
 		s.maskURI(&f.Address, pub)
 	}
@@ -276,16 +237,13 @@ func (s *Server) restoreIdentity(out *sip.Request, pub netip.Addr, uriOf func(ta
 	}
 }
 
-// clientHeaderAllowlist is every header (lower case) a client leg may
-// carry toward a client (responses and switch-originated requests; a
-// client's own User-Agent and X-* reach the switch). It is an allowlist because the switch adds
-// headers FreeSBC cannot enumerate (Server, User-Agent, Warning, X-*, P-*)
-// and each names or fingerprints it. What stays is the RFC 3261 core and
-// the headers a client acts on; the identity ones have their hosts masked
-// (identityHeaders). Organization is dropped with Server and User-Agent;
-// Path, Service-Route and P-Associated-URI (a REGISTER 200) name the
-// switch. The compact forms are listed for headers sipgo does not
-// canonicalise.
+// clientHeaderAllowlist is every header (lower case) FreeSBC may send toward
+// a client. It is an allowlist because the switch adds headers FreeSBC cannot
+// enumerate (Server, User-Agent, Warning, X-*, P-*) and each names or
+// fingerprints it. What stays is the RFC 3261 core and the headers a client
+// acts on. Path, Service-Route and P-Associated-URI (a REGISTER 200) name the
+// switch and are left out. The compact forms are listed for headers sipgo
+// does not canonicalise.
 var clientHeaderAllowlist = func() map[string]bool {
 	m := map[string]bool{}
 	for _, n := range []string{
@@ -310,7 +268,7 @@ var clientHeaderAllowlist = func() map[string]bool {
 // filterToClient removes every header outside clientHeaderAllowlist.
 // sipgo's RemoveHeader is exact-name and removes one header per call, so
 // the names are collected first, one per occurrence.
-func filterToClient(m headerSet) {
+func filterToClient(m fsip.Editable) {
 	var drop []string
 	for _, h := range m.Headers() {
 		if !allowedToClient(h.Name()) {
@@ -323,11 +281,9 @@ func filterToClient(m headerSet) {
 }
 
 // allowedToClient is clientHeaderAllowlist[strings.ToLower(name)] without
-// the allocation ToLower makes for every name with a capital letter. An
-// ASCII name is lower-cased into a stack buffer, which is exactly what
-// ToLower does to it; any other name (or one too long for the buffer,
-// which no allowlisted name is) goes through ToLower itself, since a
-// non-ASCII rune can lower-case into ASCII (the Kelvin sign to k).
+// the allocation ToLower makes for every name with a capital letter. A
+// non-ASCII name goes through ToLower itself, since a non-ASCII rune can
+// lower-case into ASCII (the Kelvin sign to k).
 func allowedToClient(name string) bool {
 	var buf [32]byte
 	if len(name) > len(buf) {
@@ -347,11 +303,9 @@ func allowedToClient(name string) bool {
 	return clientHeaderAllowlist[string(b)]
 }
 
-// hideToPublic strips everything private from a prepared request going to a
-// carrier or a client: all Vias but the top one (ours, public), every
-// Record-Route and Route, the switch's identity, and whatever internal
-// headers remain. recordRoute adds back FreeSBC's public Record-Route
-// alone. kind hideClient also applies the header allowlist.
+// hideToPublic applies the request rules of the file comment to a prepared
+// request going to a carrier or a client. recordRoute adds back FreeSBC's
+// public Record-Route alone.
 func (s *Server) hideToPublic(out *sip.Request, to side, recordRoute, inDialog bool, kind hideKind) {
 	if top := out.Via(); top != nil {
 		fsip.RemoveHeaders(out, "Via")
@@ -458,8 +412,8 @@ func (s *Server) hideResponse(res *sip.Response, orig *sip.Request, mode respHid
 			}
 		}
 	case respToClient:
-		// A 3xx Contact is FreeSBC's too: the issue asks for every client-bound
-		// Contact, so a switch redirect is not usable as a redirect target.
+		// A 3xx Contact is FreeSBC's too, so a switch redirect is not usable as
+		// a redirect target.
 		s.hideRecordRoutesToClient(res)
 		if pub, ok := s.publicSideFor(orig); ok {
 			s.maskIdentity(res, pub.advIP)
@@ -474,9 +428,8 @@ func (s *Server) hideResponse(res *sip.Response, orig *sip.Request, mode respHid
 }
 
 // hideRecordRoutesToClient removes every Record-Route naming the private
-// socket or a switch from a response going to a public client, so what the
-// switch echoed (FreeSBC's private entry) or added (its own) never reaches
-// it. Entries of other hops, such as the client's own proxies, stay.
+// socket or a switch from a response going to a public client. Entries of
+// other hops, such as the client's own proxies, stay.
 func (s *Server) hideRecordRoutesToClient(res *sip.Response) {
 	var keep []*sip.RecordRouteHeader
 	for _, h := range headersNamed(res, "Record-Route") {
@@ -491,11 +444,10 @@ func (s *Server) hideRecordRoutesToClient(res *sip.Response) {
 }
 
 // addPrivateRecordRoute inserts FreeSBC's private Record-Route into an
-// INVITE or SUBSCRIBE response bound for the switch (from a carrier or a
-// client: neither echoes it), immediately after the
-// public one the carrier echoed (or at the end of the list when the carrier
-// dropped it: FreeSBC's entries are the last it added on the way out, so
-// the bottom of the list is where they belong).
+// INVITE or SUBSCRIBE response bound for the switch, immediately after the
+// public one the far end echoed (or at the end of the list when it dropped
+// it: FreeSBC's entries are the last it added on the way out, so the bottom
+// of the list is where they belong).
 func (s *Server) addPrivateRecordRoute(res *sip.Response) {
 	var all []*sip.RecordRouteHeader
 	for _, h := range headersNamed(res, "Record-Route") {
@@ -523,10 +475,8 @@ func (s *Server) addPrivateRecordRoute(res *sip.Response) {
 	}
 }
 
-// isPrivateURI reports whether u names the private socket.
 func (s *Server) isPrivateURI(u sip.Uri) bool { return sideMatches(s.topo.private, u) }
 
-// isPublicURI reports whether u names one of FreeSBC's public listeners.
 func (s *Server) isPublicURI(u sip.Uri) bool {
 	if hasRecordRouteMarker(u) {
 		return true
@@ -552,11 +502,9 @@ func sideMatches(sd side, u sip.Uri) bool {
 }
 
 // hideLeg decides which topology hiding a request of an in-dialog exchange
-// gets and what its response gets: kind says how the request is hidden when
-// it goes to a public party (carrier or client), resp is the rewrite its
-// response gets. A request toward the switch is never hidden. A carrier
-// dialog (or a request from a carrier's source) takes the carrier rules, any
-// other the client rules.
+// gets (kind) and what its response gets (resp). A carrier dialog (or a
+// request from a carrier's source) takes the carrier rules, any other the
+// client rules.
 func (s *Server) hideLeg(snap *carrierSnapshot, req *sip.Request, d *dialog, from, to side) (kind hideKind, resp respHide) {
 	name := ""
 	if d != nil {

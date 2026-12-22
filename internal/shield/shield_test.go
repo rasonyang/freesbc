@@ -47,7 +47,6 @@ func TestCheckScannerInstantBan(t *testing.T) {
 	}
 }
 
-// audit: P2-SHD-001
 // A scanner verdict bans only on a connection-oriented transport. Over UDP,
 // or with no transport known, the request is dropped and counted, but the
 // forgeable source address is not banned.
@@ -135,12 +134,11 @@ func TestShieldStatsCountsDrops(t *testing.T) {
 	if st.DropsByReason["banned"] < 1 {
 		t.Errorf("banned drops = %d, want >=1", st.DropsByReason["banned"])
 	}
-	if st.BannedCurrent < 1 {
-		t.Errorf("banned current = %d, want >=1", st.BannedCurrent)
+	if st.BansByKind[BanKindIP] < 1 {
+		t.Errorf("current IP bans = %d, want >=1", st.BansByKind[BanKindIP])
 	}
 }
 
-// audit: P2-SHD-001
 // With the source port known (CheckFrom, the edge plane's path), a UDP
 // scanner verdict bans only that socket, and only briefly: another socket
 // on the same IP is untouched, the IP table stays empty, and the ban lapses
@@ -170,7 +168,6 @@ func TestCheckFromUDPScannerBansSocketOnly(t *testing.T) {
 	}
 }
 
-// audit: P2-SHD-001
 // A forged-datagram flood fills at most the socket table; a real scanner
 // over TCP still gets its IP banned.
 func TestSocketBanFloodLeavesIPTableFree(t *testing.T) {
@@ -194,7 +191,6 @@ func TestSocketBanFloodLeavesIPTableFree(t *testing.T) {
 	}
 }
 
-// audit: P2-SHD-009
 // Ban keys are unmapped, so a lookup by the 4in6 form of an IPv4 address
 // finds that address's ban. (The admin unban this finding was about has
 // since been removed.)
@@ -305,4 +301,23 @@ func TestAllowRateThenCheckScannerChargesOnce(t *testing.T) {
 		s.CheckFrom(other, "Zoiper", "udp") != Drop {
 		t.Fatal("CheckFrom must charge exactly one token per call")
 	}
+}
+
+// CheckFrom is the edge's whole path for one request: the ban check and rate
+// token of the read filter, then the guard's CheckScanner.
+func (s *Shield) CheckFrom(src netip.AddrPort, userAgent, transport string) Verdict {
+	if s.DropBanned(src, transport) || !s.AllowRate(src, transport) {
+		return Drop
+	}
+	return s.CheckScanner(src, userAgent, transport)
+}
+
+// Check is CheckFrom with no source port.
+func (s *Shield) Check(src netip.Addr, userAgent, transport string) Verdict {
+	return s.CheckFrom(netip.AddrPortFrom(src, 0), userAgent, transport)
+}
+
+// Banned reports an IP ban, which holds on every transport.
+func (s *Shield) Banned(src netip.Addr) bool {
+	return s.BannedFrom(netip.AddrPortFrom(src, 0), "")
 }

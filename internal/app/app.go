@@ -1,8 +1,6 @@
 // Package app owns construction and lifecycle: it turns a config file path
-// into a running set of components (config watcher, edge,
-// admin HTTP surface) and runs them until the context is
-// cancelled or one of them fails. cmd/freesbc does argv parsing and exit
-// codes; everything else lives here.
+// into running components (config watcher, edge, admin HTTP surface) and runs
+// them until the context is cancelled or one of them fails.
 package app
 
 import (
@@ -36,9 +34,7 @@ type Options struct {
 // ctx is cancelled or the first component fails. The first error cancels the
 // rest and is what Run returns; a clean shutdown (ctx cancelled) returns nil.
 //
-// Run takes a plain context and installs no signal handlers of its own, so a
-// test can drive it with context.WithCancel. Signal handling belongs to the
-// caller (cmd/freesbc).
+// Run installs no signal handlers of its own; that belongs to the caller.
 func Run(ctx context.Context, opts Options) error {
 	log := opts.Log
 	if log == nil {
@@ -47,8 +43,7 @@ func Run(ctx context.Context, opts Options) error {
 
 	// cfg is the startup snapshot. Every startup decision below reads it,
 	// never store.Current(): the watcher starts part-way through, and a
-	// reload landing then must not give one startup two configurations
-	// (audit P2-APP-004).
+	// reload landing then must not give one startup two configurations.
 	cfg, sum, err := config.LoadSnapshot(opts.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
@@ -75,9 +70,8 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	if cfg.SharedSocket() {
-		// Said once, at startup: private.ip equals public.bind, so one UDP
-		// socket serves both sides and the switch is identified by its
-		// source IP (docs/edge.md, "Single-IP host behind a 1:1 NAT").
+		// Startup only: the switch is identified by its source IP here
+		// (docs/edge.md, "Single-IP host behind a 1:1 NAT").
 		sw := make([]string, 0, len(cfg.Switches()))
 		for _, ap := range cfg.Switches() {
 			sw = append(sw, ap.Addr().String())
@@ -87,8 +81,6 @@ func Run(ctx context.Context, opts Options) error {
 			"forward", fmt.Sprintf("udp/%d and rtp %d-%d", cfg.PrivateAddr().Port(), cfg.RTP.Min, cfg.RTP.Max))
 	}
 
-	// The edge: public SIP/UDP + WS/WSS toward phones, browsers and
-	// carriers, the switch behind it, media anchored through the SBC.
 	edgeOpts := append([]edge.Option(nil), testHookEdgeOptions...)
 	var hepSender *hep.Sender
 	if cfg.HEP != nil {
@@ -110,15 +102,14 @@ func Run(ctx context.Context, opts Options) error {
 	log.Info("media planes ready", "rtp", fmt.Sprintf("%d-%d", cfg.RTP.Min, cfg.RTP.Max),
 		"public_bind", cfg.PublicBind().String(), "private", cfg.PrivateIP().String())
 
-	// One errgroup for every long-running component: the first non-nil
-	// error cancels the shared context, which is how a fatal bind error in
-	// any one listener tears the whole process down.
+	// The first non-nil error cancels the shared context, which is how a fatal
+	// bind error in any one listener tears the whole process down.
 	g, gctx := errgroup.WithContext(ctx)
 
 	g.Go(func() error {
 		// The edge applies edge.switch, edge.switch_carrier_port,
-		// edge.carriers and edge.carrier_sources itself (issues #424, #425):
-		// its hook can fail a reload, and is told when one is published.
+		// edge.carriers and edge.carrier_sources itself: its hook can fail a
+		// reload, and is told when one is published.
 		if err := config.Watch(gctx, opts.ConfigPath, store, log, edgeSrv.PrepareReload); err != nil && gctx.Err() == nil {
 			log.Error("config watcher exited", "err", err)
 		}
@@ -137,9 +128,8 @@ func Run(ctx context.Context, opts Options) error {
 		return nil
 	})
 
-	// Always build the admin server and pass cfg.TLS so the health ticker,
-	// /api/tls, tls_cert_* conditions and the local control socket work even
-	// when no admin: section is configured.
+	// Always built, with cfg.TLS: the health ticker, /api/tls, the tls_cert_*
+	// conditions and the local control socket work without an admin: section.
 	deps := adminDeps(edgeSrv, opts.Version, cfg, store)
 	if hepSender != nil {
 		deps.HEP = hepStats(hepSender)
@@ -161,9 +151,8 @@ func Run(ctx context.Context, opts Options) error {
 	return g.Wait()
 }
 
-// newHEPSender builds the HEP sender from the hep section. It dials nothing:
-// the sender connects on its first packet, so a collector that is down at
-// startup is not fatal.
+// newHEPSender dials nothing: the sender connects on its first packet, so a
+// collector that is down at startup is not fatal.
 func newHEPSender(h *config.HEPConfig, log *slog.Logger) (*hep.Sender, error) {
 	opts := hep.Options{
 		Network:   h.Transport,
@@ -181,8 +170,8 @@ func newHEPSender(h *config.HEPConfig, log *slog.Logger) (*hep.Sender, error) {
 	return hep.New(opts)
 }
 
-// hepTLSConfig is the client TLS config toward a tls collector, the one
-// `run` and `check --deploy` both build.
+// hepTLSConfig is the client TLS config that both `run` and `check --deploy`
+// build.
 func hepTLSConfig(h *config.HEPConfig) (*tls.Config, error) {
 	host, _, err := net.SplitHostPort(h.Address)
 	if err != nil {
@@ -195,7 +184,7 @@ func hepTLSConfig(h *config.HEPConfig) (*tls.Config, error) {
 	return hep.TLSConfig(ca, cert, key, host)
 }
 
-// closeHEPSender flushes the queue, bounded, at shutdown.
+// closeHEPSender flushes the queue, for at most 3 s.
 func closeHEPSender(s *hep.Sender, log *slog.Logger) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -204,7 +193,6 @@ func closeHEPSender(s *hep.Sender, log *slog.Logger) {
 	}
 }
 
-// hepStats adapts the sender's counters for /metrics.
 func hepStats(s *hep.Sender) func() *admin.HEPStats {
 	return func() *admin.HEPStats {
 		st := s.Stats()
@@ -212,11 +200,9 @@ func hepStats(s *hep.Sender) func() *admin.HEPStats {
 	}
 }
 
-// adminDeps assembles the admin API's view of the running edge plane.
 func adminDeps(edgeSrv *edge.Server, version string, running *config.Config, store *config.Store) admin.Deps {
 	return admin.Deps{
 		Version: version,
-		// The startup snapshot: the baseline for restart-only comparison.
 		Running: func() *config.Config { return running },
 		Reload:  store.ReloadStatus,
 		Ready:   edgeSrv.Ready,
@@ -368,21 +354,18 @@ func adminDeps(edgeSrv *edge.Server, version string, running *config.Config, sto
 	}
 }
 
-// testHookEdgeOptions are extra options passed to edge.New. Only tests set
-// it, to override the fixed private socket (edge.WithPrivateAddr) with a
-// loopback port.
+// testHookEdgeOptions lets tests replace the fixed private socket
+// (edge.WithPrivateAddr) with a loopback port.
 var testHookEdgeOptions []edge.Option
 
-// testHookConfigLoaded, when non-nil, runs right after Run loads the config,
-// before the watcher exists. Only tests set it, to write the file in the gap.
+// testHookConfigLoaded runs after the config is loaded and before the watcher
+// exists, so a test can write the file in that gap.
 var testHookConfigLoaded func()
 
-// testHookWatchStarted, when non-nil, runs right after Run starts the
-// config watcher, with the store the watcher replaces snapshots in. Only
-// tests set it, to land a reload in the middle of startup.
+// testHookWatchStarted runs right after the watcher starts, so a test can land
+// a reload in the middle of startup.
 var testHookWatchStarted func(*config.Store)
 
-// nopWriter discards log output, for a caller that passed no logger.
 type nopWriter struct{}
 
 func (nopWriter) Write(p []byte) (int, error) { return len(p), nil }

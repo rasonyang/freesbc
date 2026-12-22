@@ -92,7 +92,7 @@ func startForwardHarness(t *testing.T, tune func(*streamLimits), opts ...Option)
 }
 
 func bannedIP(h *harness, ip string) bool {
-	return h.srv.currentShield().Banned(netip.MustParseAddr(ip))
+	return h.srv.currentShield().BannedFrom(netip.AddrPortFrom(netip.MustParseAddr(ip), 0), "")
 }
 
 // failedAttempts drives challenge-and-guess cycles for user from c until the

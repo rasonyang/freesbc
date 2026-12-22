@@ -36,8 +36,7 @@ never writes a colour.
 ### Section 1: shadcn neutral (shared contract)
 
 Same names and values as the shadcn/ui neutral theme
-(<https://ui.shadcn.com/docs/theming>). Any shadcn codebase in the stack
-(`web-sip-phone`, for example) can share values with this file 1:1.
+(<https://ui.shadcn.com/docs/theming>).
 
 - Never rename or remove a token here. To track upstream, copy the new
   values in: the `:root` value is the first `light-dark()` argument, the
@@ -126,14 +125,14 @@ shadcn's `cva` variant names and keeps one base class per component.
 | Button | `<button class="btn" data-variant="outline" data-size="sm">` | `default` (primary, one per view), `secondary`, `outline`, `ghost`, `destructive`; sizes `sm`, `icon`. Icon first, then label. Icon-only buttons need `aria-label`. |
 | Card | `.card > .card-header > .card-heading > .card-title + .card-description`, `.card-action`, `.card-content` (`.flush` for edge-to-edge tables) | The unit of grouping. Don't nest cards. |
 | Stat tile | `.card.stat` with `.stat-value`, `.stat-foot` | One number per tile. Put the unit or total in `<small>`. |
-| Diff | `pre.diff` of `span.diff-line[data-op]` (`add`, `del`, `ctx`, `skip`, `note`) | Config candidate vs current file. Rows use the badge tint recipe; each added or removed row starts with `+ ` or `- `, so colour is never the only cue. Fill rows with `textContent`. |
+| Diff | `pre.diff` of `span.diff-line[data-op]` (`add`, `del`, `ctx`, `skip`, `note`) | Config candidate vs current file. Rows use the badge tint recipe; each added or removed row starts with `+ ` or `- `, so colour is never the only cue. |
 | Meter | `.meter[data-level] > span` and `role="meter"` | Width is set from script through `el.style`. Levels: `normal`, `warning` (≥ 80 %), `critical` (≥ 95 %), always with the level in words beside it. |
 | Badge | `<span class="badge" data-variant="success">` | `secondary` for counts, `outline` for labels (transports), status variants for state. |
 | Table | `.table-wrap > table.table` | Horizontal scroll inside the card, never a squeezed column. `th scope="col"`. |
 | List | `ul.list` (`data-layout="grid"` for short lists) | Key/value or label/address rows. |
 | Alert | `.alert[data-variant] > svg.icon + .alert-title + .alert-body` | Inline, in place. `role="alert"` only for errors. |
 | Banner | `.banner` | Page-wide and persistent: session expired, restart required (restart-only keys changed on disk) and reload failed. Each is its own banner and hidden when it does not apply; the last two follow `reload` in `/api/status`. |
-| Login page | `login.html`: `.card` with a password `.input`, one default `.btn`, an `.alert` for errors | The only page served without auth. Submit is taken over by `login.js` (`fetch` `POST /api/login`; the CSP keeps `form-action 'none'`). 401 shows "Invalid password", 429 a separate "Too many failed attempts, try again later", each as a worded `.alert` with `role="alert"`; success does `location.replace('/')`. Focus returns to the password field on an error. Light and dark through `theme.js`. |
+| Login page | `login.html`: `.card` with a password `.input`, one default `.btn`, an `.alert` for errors | The only page served without auth. Submit is taken over by `login.js` (`fetch`), because the CSP keeps `form-action 'none'`. 401 shows "Invalid password", 429 a separate "Too many failed attempts, try again later", each as a worded `.alert` with `role="alert"`; success does `location.replace('/')`. Focus returns to the password field on an error. |
 | Empty state | `.empty` | Says what is missing and what will fill it. Never an empty table. |
 | Live status | `.status[data-state] > .dot + text` | `live`, `stale`, `expired`; `role="status"`. |
 
@@ -179,13 +178,13 @@ The data on this console is SIP state, so these rules are the core of
   Confirm sends `POST` or `DELETE /api/drain`. Never `window.confirm`. A poll
   that finds the state changed under an open confirmation closes it.
   `/api/drain` renders independently like the other endpoints.
-- **The TLS certificate card** renders `/api/tls` with the other polled endpoints and is hidden while `loaded` is false. Its banner (an `.alert`, warning variant under 30 days or on a failed reload, destructive once expired) follows the server's `expired`, `expiring_soon`, `disk_differs` and `disk_error` fields; the 30-day rule lives in the server, not the script. A valid certificate whose renewed files on disk failed to load (`disk_differs` with `disk_error`) gets the warning banner "Renewed certificate could not be loaded" and the badge "Reload failed"; a `disk_error` alone gets "TLS certificate files cannot be loaded" and "Disk error"; when it is also expired or expiring, the expiry title stays and the text explains that FreeSBC checks every 10 minutes and applies a valid pair automatically without a restart. Long values (SHA-256, the two paths, the Disk row) take a full-width row (`data-wide`) and wrap instead of truncating. Values are set with `textContent`. The card, the health banner (`tls_cert_renewed`, `tls_cert_disk_error`) and `/metrics` all read the cached outcome of the edge's 10-minute check.
+- **The TLS certificate card** renders `/api/tls` with the other polled endpoints and is hidden while `loaded` is false. Its banner (an `.alert`, warning variant under 30 days or on a failed reload, destructive once expired) follows the server's `expired`, `expiring_soon`, `disk_differs` and `disk_error` fields; the 30-day rule lives in the server, not the script. When a certificate that is expired or expiring also has a disk error, the expiry title stays. Long values (SHA-256, the two paths, the Disk row) take a full-width row (`data-wide`) and wrap instead of truncating.
 - **Polls never overlap.** The next poll is scheduled with `setTimeout` when
   the previous one has settled, and each request is abandoned after 4 s
   (below the 5 s interval). The session banner clears on the next successful
   response.
-- **The State tab** lists `GET /api/registrations`, `/api/carrier-registrations`, `/api/shield/bans`, `/api/switch-nodes` and `/api/carriers` as five cards, each with its own empty state and count badge. It is fetched when opened and on Reload, not polled, and the five requests fail independently (the status line says how many). Registrations have a user search (debounced) and bans show `ban_adds_rejected`; both page 50 at a time with Previous and Next. Times are local `HH:MM:SS` with the RFC 3339 original in `title`; durations use `fmtDuration`; a missing value is `—`. Node and carrier state is a badge with a word (`cooling down`, `failing`), never colour alone; a node a reload removed that is still in use has a second, `outline` badge `retiring`. The search box is the `.input` control.
-- **The Audit tab** lists `GET /api/audit` (newest first; sign-ins and drain changes) when it is opened and on Reload; it is not polled. Time is local `HH:MM:SS` with the RFC 3339 original in `title`; the result is a badge (`ok` success, anything else warning).
+- **The State tab** lists `GET /api/registrations`, `/api/carrier-registrations`, `/api/shield/bans`, `/api/switch-nodes` and `/api/carriers` as five cards, each with its own empty state and count badge. It is fetched when opened and on Reload, not polled, and the five requests fail independently (the status line says how many). Registrations have a user search (debounced) and bans show `ban_adds_rejected`; both page 50 at a time with Previous and Next. Node and carrier state is a badge with a word (`cooling down`, `failing`), never colour alone; a node a reload removed that is still in use has a second, `outline` badge `retiring`.
+- **The Audit tab** lists `GET /api/audit` (newest first; sign-ins and drain changes) when it is opened and on Reload; it is not polled. The result is a badge (`ok` success, anything else warning).
 - **The header health badge** shows `GET /api/health`'s status as a word
   (`OK`, `Degraded`, `Critical`, plus the condition count) in the existing
   `success`, `warning` and `destructive` badge variants, so no new token is
@@ -195,8 +194,7 @@ The data on this console is SIP state, so these rules are the core of
   message with optional detail, since) rendered from the Overview poll, and the
   history from `GET /api/health/history` (newest first), fetched when the tab
   opens, on Reload and after each poll while the tab is visible. Empty states
-  say so ("No active conditions", "No events"). All API strings go in through
-  `textContent`.
+  say so ("No active conditions", "No events").
 - **Sign-out.** The header has a Log out button (`.btn`, outline or ghost, with a label; an icon-only form needs `aria-label`) that sends `POST /api/logout` and then goes to `/login`. A 401 from any API call shows the session banner with a link to `/login`, not "reload the page".
 - **Restart-only facts say so** where they are shown (listeners, the config
   hint), so nobody expects an edit to rebind a socket.
@@ -213,15 +211,7 @@ The data on this console is SIP state, so these rules are the core of
 ## Accessibility
 
 Contrast is computed, not eyeballed: `TestUITokenContrast` checks every
-text/surface pair the components render, in both themes. Current minima:
-
-| Pair | Light | Dark |
-|---|---|---|
-| muted text on card / table head | 4.73 / 4.53 | 6.91 / 6.39 |
-| status text on card | ≥ 4.76 | ≥ 6.19 |
-| status ink on its 12 % badge tint (also the config diff's added and removed rows) | ≥ 5.12 | ≥ 5.29 |
-| white on destructive button | 4.76 | 6.48 |
-| meter fill on its track (non-text, 3:1) | ≥ 3.31 | ≥ 4.63 |
+text/surface pair the components render, in both themes.
 
 Also:
 
@@ -274,7 +264,6 @@ and leave the shadcn tokens alone:
 4. Checked in light, dark, a pinned theme opposite to the OS, and at 390 px
    wide.
 5. Empty, loading, stale (API down) and error states are all designed.
-6. API strings go through `textContent`.
-7. A change to the login page keeps it on `tokens.css` and `ui.css` only, with no inline script or style (`TestUIHasNoInlineScriptOrStyle`), every string set with `textContent`, a generic error for a wrong password and a separate message for 429, state shown by words and not colour alone, and checked in light and dark. Any new file served without auth is added to the unauthenticated list on purpose, never by default.
-8. `go test -race ./internal/admin` passes. `docs/design.md` §13.7 still
+6. Any new file served without auth is added to the unauthenticated list on purpose, never by default.
+7. `go test -race ./internal/admin` passes. `docs/design.md` §13.7 still
    describes the UI.

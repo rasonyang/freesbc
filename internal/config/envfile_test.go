@@ -105,25 +105,21 @@ func TestLoadEnvFileMissingIsReadFailed(t *testing.T) {
 	}
 }
 
-func TestLoadWithEnvOverlayDoesNotMutateProcessEnv(t *testing.T) {
+func TestEnvFileOverlayDoesNotMutateProcessEnv(t *testing.T) {
 	dir := t.TempDir()
 	envPath := filepath.Join(dir, "freesbc.env")
 	if err := os.WriteFile(envPath, []byte("TEST_ENVFILE_PUB=203.0.113.7\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(dir, "freesbc.yaml")
 	src := "public: { ip: \"${TEST_ENVFILE_PUB}\" }\nprivate: { ip: 10.77.0.2 }\nedge:\n  switch: [10.77.0.10:5060]\n  listen: { udp: 5060 }\n"
-	if err := os.WriteFile(cfgPath, []byte(src), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	vars, err := LoadEnvFile(envPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := LoadWithEnv(cfgPath, LookupWithEnv(vars, os.LookupEnv))
+	cfg, err := ParseWithEnv([]byte(src), LookupWithEnv(vars, os.LookupEnv))
 	if err != nil {
-		t.Fatalf("LoadWithEnv: %v", err)
+		t.Fatalf("ParseWithEnv: %v", err)
 	}
 	if cfg.Public.IP != "203.0.113.7" {
 		t.Errorf("Public.IP = %q, want 203.0.113.7", cfg.Public.IP)

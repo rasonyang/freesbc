@@ -13,21 +13,18 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// This file is the outbound half of the carrier stream transports: the tcp
-// and tls connections FreeSBC itself opens to a carrier.
+// The tcp and tls connections FreeSBC itself opens to a carrier.
 //
-// sipgo v1.6.0 (unchanged since v1.4.3) can dial a stream destination, but it does so with one
+// sipgo v1.6.0 can dial a stream destination, but it does so with one
 // process-wide tls.Config and the destination host it was given, so it
 // cannot carry a per-carrier server name, root set or client certificate.
 // FreeSBC therefore dials and handshakes the connection itself, wraps it in
-// the same streamConn every accepted connection gets (caps, framer, read
-// and write deadlines, metrics) and hands it to sipgo through a listener
-// that only ever yields such connections (dialListener). sipgo's own
-// Serve loop then pools it under its remote address and reads it: a request
-// sent to that address finds the connection, responses and the carrier's
-// own requests on it reach the normal handlers, and it is closed with
-// the transport layer on shutdown. One connection per carrier address is
-// reused; when it is lost the next request dials again.
+// the same streamConn every accepted connection gets and hands it to sipgo
+// through a listener that only ever yields such connections (dialListener).
+// sipgo's own Serve loop then pools it under its remote address and reads it:
+// a request sent to that address finds the connection, responses and the
+// carrier's own requests on it reach the normal handlers, and it is closed
+// with the transport layer on shutdown.
 //
 // The TLS config sipgo itself would use is made to trust nothing (Run), so a
 // connection sipgo dials in a race, after this file's check and before its
@@ -41,14 +38,12 @@ func (dialListener) Accept() (net.Conn, error) { return nil, net.ErrClosed }
 func (dialListener) Close() error              { return nil }
 func (l dialListener) Addr() net.Addr          { return l.addr }
 
-// carrierConns dials and pools the stream connections to carriers.
 type carrierConns struct {
 	s *Server
 	// lis hands a dialed connection to sipgo, one per stream transport
-	// ("tcp", "tls"). Both exist from New and Run serves them beside the
-	// public listeners whether or not a carrier uses them yet, so the first
-	// tcp or tls carrier a reload brings needs no new goroutine (issue
-	// #424).
+	// ("tcp", "tls"). Both exist from New and Run serves them whether or not a
+	// carrier uses them yet, so the first tcp or tls carrier a reload brings
+	// needs no new goroutine.
 	lis map[string]*streamListener
 
 	mu    sync.Mutex
@@ -93,7 +88,6 @@ func carrierTLSConfig(c config.Carrier) (*tls.Config, error) {
 	return conf, nil
 }
 
-// listeners are the dial listeners Run serves.
 func (cc *carrierConns) listeners() []listener {
 	var out []listener
 	for _, tr := range []string{config.CarrierTCP, config.CarrierTLS} {
@@ -103,7 +97,6 @@ func (cc *carrierConns) listeners() []listener {
 	return out
 }
 
-// destLock is the mutex that serialises dials to one destination.
 func (cc *carrierConns) destLock(dest string) *sync.Mutex {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
@@ -136,8 +129,7 @@ func (c *carrierSnapshot) carrierTarget(network, dest string) (string, bool) {
 
 // ensure returns once sipgo's pool holds a connection to dest, dialing the
 // carrier when it holds none. conf is the carrier's TLS client config, from
-// the same snapshot that named it (nil for tcp). It does not hold a
-// reference to the connection.
+// the same snapshot that named it (nil for tcp).
 func (cc *carrierConns) ensure(ctx context.Context, name, network, dest string, conf *tls.Config) error {
 	m := cc.destLock(dest)
 	m.Lock()
@@ -174,7 +166,6 @@ func (cc *carrierConns) ensure(ctx context.Context, name, network, dest string, 
 	}
 }
 
-// dial opens, handshakes and hands over one connection to a carrier.
 func (cc *carrierConns) dial(ctx context.Context, network, dest string, conf *tls.Config) error {
 	s := cc.s
 	lim := s.streamLim

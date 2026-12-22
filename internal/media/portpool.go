@@ -35,20 +35,16 @@ type portPair struct {
 	RTCP *net.UDPConn
 }
 
-// RTPPort returns the bound RTP port (the RTCP port is RTPPort()+1).
 func (pp *portPair) RTPPort() int {
 	return pp.RTP.LocalAddr().(*net.UDPAddr).Port
 }
 
-// Close closes both sockets.
 func (pp *portPair) Close() {
 	_ = pp.RTP.Close()
 	_ = pp.RTCP.Close()
 }
 
-// PlaneParams is one pool's live configuration, re-read on every
-// allocation so a hot-reloaded range or bind address applies to new
-// sessions without disturbing established ones.
+// PlaneParams is one pool's configuration, read on every allocation.
 type PlaneParams struct {
 	// MinPort and MaxPort bound the RTP/RTCP ports this pool hands out.
 	MinPort, MaxPort uint16
@@ -111,7 +107,7 @@ func (p DestPolicy) refuses(ip netip.Addr) bool {
 // PlanePool allocates RTP/RTCP port pairs from one network plane's range.
 // The edge proxy runs two of them — a public pool facing phones and
 // browsers, a private pool facing FreeSWITCH — so the two planes can bind
-// different addresses and draw from disjoint ranges.
+// different addresses.
 //
 // Safe for concurrent use; allocation is O(range) in the worst case. A
 // candidate port is RESERVED under the mutex (so no two callers can ever
@@ -143,7 +139,7 @@ type PlanePool struct {
 }
 
 // NewPlanePool builds a pool whose range and bind address come from params
-// on every allocation. name appears in exhaustion errors and metrics.
+// on every allocation. name appears in exhaustion errors and latch logs.
 //
 // reserved lists UDP ports the process itself holds on the pool's bind
 // address (its SIP sockets). The pair containing each one, whether it is the
@@ -182,24 +178,10 @@ func (p *PlanePool) ExcludedPairs(lo, hi int) []int {
 	return out
 }
 
-// isExcluded reports whether the pair at the even port is left out.
-func (p *PlanePool) isExcluded(port int) bool {
-	_, ok := p.excluded[port]
-	return ok
-}
-
-// allocatePair binds a free RTP/RTCP pair, starting the search at a random
-// pair (see sweep). Ports occupied by other processes are skipped; a full
-// sweep with no free pair returns an ErrPortsExhausted error naming the
-// configured range. The sweep walks only even ports inside [lo, hi] and
-// wraps before hi, so a pair (port, port+1) can never be bound outside the
-// configured range — even when hi is odd or lo is odd.
-func (p *PlanePool) allocatePair() (*portPair, error) {
-	return p.allocatePairWith(p.params())
-}
-
-// allocatePairWith is allocatePair from params the caller already read, so
-// one allocation acts on one snapshot of the pool's configuration.
+// allocatePairWith binds a free RTP/RTCP pair (see sweep) from params the
+// caller already read, so one allocation acts on one snapshot of the pool's
+// configuration. A pair (port, port+1) is never bound outside the configured
+// range, even when hi is odd or lo is odd.
 func (p *PlanePool) allocatePairWith(par PlaneParams) (*portPair, error) {
 	pair, err := sweep(p, par, func(port int) (*portPair, error) { return bindPair(port, par.BindIP) })
 	if err != nil {
@@ -224,7 +206,6 @@ func (p *PlanePool) allocateSingle() (*net.UDPConn, error) {
 	return conn, nil
 }
 
-// errSweepExhausted ends a sweep that tried every pair in the range.
 var errSweepExhausted = errors.New("media: sweep exhausted")
 
 // sweep walks the range one even port per candidate, from a random pair
@@ -272,7 +253,6 @@ func sweep[T any](p *PlanePool, par PlaneParams, bind func(port int) (T, error))
 	return zero, errSweepExhausted
 }
 
-// startSlot is the random pair index, in [0, n), a sweep starts from.
 func (p *PlanePool) startSlot(n int) int {
 	if p.pick != nil {
 		return p.pick(n)
@@ -288,7 +268,6 @@ func randomSlot(n int) int {
 	return int(binary.LittleEndian.Uint64(b[:]) % uint64(n))
 }
 
-// reserveResult is what reserve did with one candidate.
 type reserveResult uint8
 
 const (
@@ -297,13 +276,10 @@ const (
 	reserveQuarantined                      // free but released less than PortQuarantine ago
 )
 
-// reserve enters the RTP port of one candidate pair in inUse when it is
-// free in this pool and, unless takeQuarantined, not in PortQuarantine at
-// now.
 func (p *PlanePool) reserve(port int, now time.Time, takeQuarantined bool) reserveResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.isExcluded(port) {
+	if _, ok := p.excluded[port]; ok {
 		return reserveTaken
 	}
 	if _, used := p.inUse[port]; used {
@@ -335,8 +311,7 @@ func (p *PlanePool) Stats() (inUse, total int) {
 	}
 	// Only reservations inside the CURRENT range count. After a reload
 	// that moves or shrinks the range, live calls keep their old ports
-	// until they end; counting those against the new capacity would
-	// report more in use than the range can hold (P2-MED-011).
+	// until they end; counting those could exceed the new capacity.
 	p.mu.Lock()
 	for port := range p.inUse {
 		if port >= lo && port+1 <= hi {
@@ -383,8 +358,6 @@ func bindPair(port int, bind netip.Addr) (*portPair, error) {
 	return &portPair{RTP: rtp, RTCP: rtcp}, nil
 }
 
-// udpAddr builds the local address for one socket: port with bind when it
-// is valid, else the wildcard address.
 func udpAddr(port int, bind netip.Addr) *net.UDPAddr {
 	a := &net.UDPAddr{Port: port}
 	if bind.IsValid() {

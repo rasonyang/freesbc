@@ -13,16 +13,14 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// failFunc is validate's error collector. Every section check takes it, so
-// every problem in the file is reported in one pass.
+// failFunc collects an error, so every problem in the file is reported in one
+// pass.
 type failFunc func(format string, args ...any)
 
-// validate checks value constraints and cross-references, collecting every
-// problem instead of stopping at the first, and compiles derived state
-// (switch nodes, carrier list, carrier source prefixes). It does no
+// validate checks value constraints and cross-references, and compiles derived
+// state (switch nodes, carrier list, carrier source prefixes). It does no
 // locality checks (whether an address is assigned to this host is `run`'s
-// business) and opens no files. It is unexported: Parse is the only
-// supported entry point into the lifecycle described on Config.
+// business) and opens no files.
 func (c *Config) validate() error {
 	var errs []string
 	// Messages may name a value, and validation runs after ${VAR}
@@ -70,17 +68,14 @@ func specificIP(fail failFunc, label, value string) (netip.Addr, bool) {
 	return ip.Unmap(), true
 }
 
-// validateTopology checks public and private.
 func (c *Config) validateTopology(fail failFunc) {
 	specificIP(fail, "public.ip", c.Public.IP)
 	bind, bindOK := specificIP(fail, "public.bind", c.Public.Bind)
 	priv, privOK := specificIP(fail, "private.ip", c.Private.IP)
-	// private.ip equal to public.bind is the single-IP layout (one socket
-	// for both sides) only behind 1:1 NAT, where public.ip differs from
-	// public.bind. Every other condition of that layout is
-	// validateSharedSocket's, which runs once edge.switch and the carrier
-	// lists are compiled. With public.ip equal to public.bind there is no
-	// NAT and the sides stay separate, as they always were.
+	// private.ip equal to public.bind is allowed only behind 1:1 NAT, where
+	// public.ip differs from public.bind. The other conditions of that
+	// single-IP layout are validateSharedSocket's, which runs once edge.switch
+	// and the carrier lists are compiled.
 	if bindOK && privOK && bind == priv {
 		if pub, err := netip.ParseAddr(c.Public.IP); err != nil || pub.Unmap() == bind {
 			fail("private.ip: %q must differ from public.bind; the two sides need separate sockets", c.Private.IP)
@@ -91,20 +86,16 @@ func (c *Config) validateTopology(fail failFunc) {
 // cgnatPrefix is the shared address space (RFC 6598).
 var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
-// PrivateOrCGNAT reports whether ip is in a private class (RFC 1918, IPv6
-// ULA) or in CGNAT space. The edge uses it too: for the public media plane's
-// destination policy and the carrier address clamp, both lifted when
-// public.ip is itself in one of these classes.
+// PrivateOrCGNAT reports whether ip is in a private class (RFC 1918, IPv6 ULA)
+// or in CGNAT space.
 func PrivateOrCGNAT(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	return ip.IsPrivate() || cgnatPrefix.Contains(ip)
 }
 
 // validateSharedSocket holds the conditions of the single-IP layout, where
-// private.ip equals public.bind and one UDP socket serves both sides. It
-// does nothing for a config with separate addresses. When public.ip equals
-// public.bind validateTopology has already refused the equal addresses and
-// nothing more is said here.
+// private.ip equals public.bind and one UDP socket serves both sides. When
+// public.ip equals public.bind too, validateTopology has already refused it.
 //
 // The layout trusts the switch by its source IP on a socket the internet can
 // reach, so everything that keeps that source IP unforgeable or unambiguous
@@ -133,9 +124,8 @@ func (c *Config) validateSharedSocket(fail failFunc) {
 	if pairs := c.PublicPairs(); c.RTP.Min >= 1024 && pairs < 2 {
 		fail("rtp: %d-%d holds %d usable pair (the pair holding udp port %d is left out) when private.ip equals public.bind; a call takes two pairs from the one range, so it needs at least 2", c.RTP.Min, c.RTP.Max, pairs, c.Edge.Listen.UDP)
 	}
-	quiet := func(string, ...any) {}
 	for i, s := range c.Edge.Switch {
-		ap, ok := parseIPPort(quiet, "", s)
+		ap, ok := ParseSwitchNode(s)
 		if !ok {
 			continue // already reported by validateEdge
 		}
@@ -156,8 +146,8 @@ func (c *Config) validateSharedSocket(fail failFunc) {
 	}
 }
 
-// validateRTP checks the RTP range. PortRange already guarantees 0 < min <
-// max; the pool needs an unprivileged range that holds a pair.
+// validateRTP needs an unprivileged range that holds a pair. PortRange already
+// guarantees 0 < min < max.
 func (c *Config) validateRTP(fail failFunc) {
 	r := c.RTP
 	if r.Min < 1024 {
@@ -171,7 +161,6 @@ func (c *Config) validateRTP(fail failFunc) {
 	}
 }
 
-// validateTLS checks the top-level tls pair and who requires it.
 func (c *Config) validateTLS(fail failFunc) {
 	if c.TLS != nil {
 		if c.TLS.Cert == "" || c.TLS.Key == "" {
@@ -190,8 +179,6 @@ func (c *Config) validateTLS(fail failFunc) {
 	}
 }
 
-// validateEdge checks edge.switch, switch_carrier_port, listen and
-// carrier_sources.
 func (c *Config) validateEdge(fail failFunc) {
 	e := &c.Edge
 	priv := c.PrivateAddr()
@@ -259,10 +246,9 @@ func (c *Config) validateEdge(fail failFunc) {
 	}
 }
 
-// validateAdvertise checks edge.advertise: each port in range and set only
-// for a transport edge.listen enables. tcp, tls, ws and wss are all TCP ports
-// on public.ip once advertised, so no two of them may advertise one port,
-// just as no two may listen on one.
+// validateAdvertise allows a port only for a transport edge.listen enables.
+// tcp, tls, ws and wss are all TCP ports on public.ip once advertised, so no
+// two of them may advertise one port, just as no two may listen on one.
 func (c *Config) validateAdvertise(fail failFunc) {
 	e := &c.Edge
 	for _, tr := range Transports {
@@ -297,7 +283,6 @@ func (c *Config) validateAdvertise(fail failFunc) {
 	}
 }
 
-// dnsLabel is one DNS label: letters, digits and interior hyphens.
 var dnsLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 
 // carrierName is the allowed shape of an edge.carriers key: it ends up in
@@ -305,10 +290,9 @@ var dnsLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$
 var carrierName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // ParseCarrierHost splits an edge.carriers value "host[:port]" (port
-// default 5060; IPv6 literals with a port need brackets) into its parts.
-// host is a literal IP or a DNS name; the returned host is lower-cased
-// without a trailing dot. It exists so the edge applies the same grammar
-// the validator did.
+// default 5060; IPv6 literals with a port need brackets) into its parts. The
+// returned host is a literal IP or a DNS name, lower-cased without a trailing
+// dot.
 func ParseCarrierHost(s string) (host string, port int, addr netip.Addr, err error) {
 	port = DefaultCarrierPort
 	s = strings.TrimSpace(s)
@@ -367,8 +351,7 @@ func finishCarrierHost(h string, port int) (string, int, netip.Addr, error) {
 }
 
 // validateCarriers checks edge.carriers and compiles the carrier list. It
-// opens no file: ca_file, client_cert and client_key are loaded when the
-// edge starts and when it applies a reload of edge.carriers.
+// opens no file: the edge loads the PEM files at start and on a reload.
 func (c *Config) validateCarriers(fail failFunc) {
 	e := &c.Edge
 	e.carriers = nil
@@ -452,7 +435,6 @@ func (c *Config) validateCarriers(fail failFunc) {
 	}
 }
 
-// validateShield checks the shield section.
 func (c *Config) validateShield(fail failFunc) {
 	if _, err := ParseRateLimit(c.Shield.RateLimit); err != nil {
 		fail("shield.rate_limit: %v", c.envRedact.detail(c.Shield.RateLimit, err))
@@ -489,7 +471,7 @@ func (c *Config) validateShield(fail failFunc) {
 		fail("shield.admission_ban: %v", c.envRedact.detail(c.Shield.AdmissionBan, err))
 	}
 	// The long stages are validated alone: no relation to the short value is
-	// required (an existing register_ban: 10/1h must still load).
+	// required, so register_ban: 10/1h loads with the default long stage.
 	if _, err := ParseStrikeLimit(c.Shield.RegisterBanLong); err != nil {
 		fail("shield.register_ban_long: %v", c.envRedact.detail(c.Shield.RegisterBanLong, err))
 	}
@@ -501,7 +483,6 @@ func (c *Config) validateShield(fail failFunc) {
 	}
 }
 
-// validateAdmin checks the optional admin section.
 func (c *Config) validateAdmin(fail failFunc) {
 	if c.Admin == nil {
 		return
@@ -510,9 +491,8 @@ func (c *Config) validateAdmin(fail failFunc) {
 	if err != nil {
 		fail("admin.listen: %q is not IP:port", c.Admin.Listen)
 	} else if !ap.Addr().IsLoopback() && !c.Admin.AllowRemote {
-		// The admin API exposes the full config guarded only by the
-		// admin password (Basic auth or a login session): a
-		// non-loopback bind must be an explicit opt-in.
+		// The admin API exposes the full config guarded only by the admin
+		// password, so a non-loopback bind must be an explicit opt-in.
 		fail("admin.listen: %q is not loopback; set admin.allow_remote: true (requires tls) to bind it", c.Admin.Listen)
 	}
 	seen := make(map[string]bool, len(c.Admin.AllowedHosts))
@@ -540,8 +520,8 @@ func (c *Config) validateAdmin(fail failFunc) {
 // maxHEPNodeName keeps the node name chunk well inside one HEP packet.
 const maxHEPNodeName = 255
 
-// validateHEP checks the optional hep section. It opens no files and dials
-// nothing: a missing CA file shows up when the sender is built.
+// validateHEP opens no files: a missing CA file shows up when the sender is
+// built.
 func (c *Config) validateHEP(fail failFunc) {
 	h := c.HEP
 	if h == nil {
@@ -595,8 +575,7 @@ func (c *Config) validateSockets(fail failFunc) {
 }
 
 // hostsCollide reports whether two listeners on one protocol and port bind
-// overlapping addresses: an empty or unspecified host is every interface
-// and collides with anything; two IPs collide only when equal.
+// overlapping addresses. An empty or unspecified host is every interface.
 func hostsCollide(a, b string) bool {
 	wildcard := func(h string) bool {
 		ip, err := netip.ParseAddr(h)
@@ -613,8 +592,7 @@ func hostsCollide(a, b string) bool {
 	return ia.Unmap() == ib.Unmap()
 }
 
-// sortedKeys returns m's keys in order, so errors come out stable.
-func sortedKeys[M ~map[string]V, V any](m M) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
@@ -623,9 +601,14 @@ func sortedKeys[M ~map[string]V, V any](m M) []string {
 	return keys
 }
 
+// ParseSwitchNode parses one edge.switch entry the way validation does. Equal
+// results are the same node, however each entry is spelled.
+func ParseSwitchNode(s string) (netip.AddrPort, bool) {
+	return parseIPPort(func(string, ...any) {}, "", s)
+}
+
 // parseIPPort parses a literal "IP:port" with a port in 1-65535. The edge
-// does no DNS for its switch nodes, so `check` rejects a hostname exactly
-// as `run` would. label is the full config key.
+// does no DNS for its switch nodes, so a hostname is refused.
 func parseIPPort(fail failFunc, label, address string) (netip.AddrPort, bool) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -649,10 +632,8 @@ func parseIPPort(fail failFunc, label, address string) (netip.AddrPort, bool) {
 	return netip.AddrPortFrom(ip.Unmap(), uint16(p)), true
 }
 
-// allowedPrefix parses and checks one source-prefix entry — the edge's
-// carrier_sources — returning the
-// canonical prefix to match sources against. label names the list in the
-// error messages (e.g. "edge.carrier_sources").
+// allowedPrefix parses one source-prefix entry into the canonical prefix to
+// match sources against.
 func allowedPrefix(fail failFunc, label, s string) (netip.Prefix, bool) {
 	pfx, err := parsePrefixOrAddr(s)
 	if err != nil {
@@ -660,9 +641,8 @@ func allowedPrefix(fail failFunc, label, s string) (netip.Prefix, bool) {
 		return netip.Prefix{}, false
 	}
 	// Transport sources are Unmap()ed before matching (sip/addr.go), and an
-	// IPv6 prefix never contains an IPv4 address, so an IPv4-mapped entry
-	// as written could never match anything (audit P2-CFG-008). Match what
-	// the operator meant: the IPv4 prefix it maps.
+	// IPv6 prefix never contains an IPv4 address, so an IPv4-mapped entry as
+	// written could never match anything. Match the IPv4 prefix it maps.
 	if pfx.Addr().Is4In6() {
 		if pfx.Bits() < 96 {
 			fail("%s: %q mixes IPv4-mapped and native IPv6 addresses; write the IPv4 prefix instead", label, s)
@@ -683,13 +663,11 @@ func allowedPrefix(fail failFunc, label, s string) (netip.Prefix, bool) {
 		fail("%s: %q is wider than /%d", label, s, minBits)
 		return netip.Prefix{}, false
 	}
-	// Store the canonical (Masked) form: a non-canonical input like
-	// 10.0.1.5/16 matches exactly what the operator intended once
-	// normalized, instead of silently mismatching netip semantics.
+	// Masked, so a non-canonical input like 10.0.1.5/16 matches what the
+	// operator meant.
 	return pfx.Masked(), true
 }
 
-// checkPort fails unless port is unset (0) or 1-65535.
 func checkPort(fail failFunc, label string, port int) {
 	if port != 0 && (port < 1 || port > 65535) {
 		fail("%s: must be 1-65535, got %d", label, port)
@@ -713,8 +691,8 @@ func parsePrefixOrAddr(s string) (netip.Prefix, error) {
 // digits, hyphens and underscores, with an optional trailing dot.
 var hostNameRE = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?(\.[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?)*\.?$`)
 
-// checkAllowedHost returns why h is not a valid admin.allowed_hosts entry
-// (a bare host name or IP literal), or "" when it is.
+// checkAllowedHost returns why h is not a valid admin.allowed_hosts entry, or
+// "" when it is.
 func checkAllowedHost(h string) string {
 	switch {
 	case h == "":

@@ -20,7 +20,9 @@ func init() {
 			"        change keys: the result is validated, then replaces the file atomically\n" +
 			"        (KEY=- reads the value from one line of stdin)\n" +
 			"  freesbc config unset KEY... [-c freesbc.yaml] [--if-exists] [--dry-run]\n" +
-			"        [--confirm-risk CODE[,CODE]]   remove keys or sections the same way\n",
+			"        [--confirm-risk CODE[,CODE]]   remove keys or sections the same way\n" +
+			"        every command that edits the file also takes --apply [--apply-timeout DURATION] [--socket PATH] [--timeout DURATION]:\n" +
+			"        exit 0 only when the running process has loaded the change and none of it waits for a restart\n",
 		AllowJSON: true,
 		Verbs: []*command{
 			{Name: "get", AllowJSON: true, Run: configGetCmd},
@@ -32,8 +34,7 @@ func init() {
 
 func configGetCmd(ctx *cliCtx) int {
 	fs := ctx.newFlagSet()
-	path := fs.String("c", "freesbc.yaml", "path to config file")
-	envFile := fs.String("env-file", "", "load KEY=VALUE variables for ${VAR} expansion from FILE")
+	path, envFile := configFileFlags(fs)
 	pos, exit, ok := ctx.parseFlags(fs)
 	if !ok {
 		return exit
@@ -68,8 +69,6 @@ func configGetCmd(ctx *cliCtx) int {
 	})
 }
 
-// valueText is how config get prints v: a string as it is, anything else as
-// JSON, and no value as nothing.
 func valueText(v any) ([]byte, error) {
 	switch v := v.(type) {
 	case nil:

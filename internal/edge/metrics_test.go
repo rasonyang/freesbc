@@ -36,8 +36,6 @@ func TestWebRTCFailureClassification(t *testing.T) {
 	}
 }
 
-// audit: P2-EDG-002
-//
 // Request counters are labelled from a bounded set: known methods and
 // transports keep their own label, and anything a client invents lands
 // in OTHER.

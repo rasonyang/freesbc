@@ -1,9 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,18 +13,16 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// This file holds the use cases of the commands that ask a running process,
-// over its local control socket. None of them parses the config file: it
-// names the instance, and its bytes are hashed to compare them with what the
-// process loaded.
+// The use cases of the commands that ask a running process, over its local
+// control socket. None of them parses the config file: it names the instance,
+// and its bytes are hashed to compare them with what the process loaded.
 
 // Warning code of a runtime command.
 const WarnVersionMismatch = "version_mismatch"
 
 const (
 	// runtimePoll is how often --wait asks again.
-	runtimePoll = 200 * time.Millisecond
-	// maxStatusConditions bounds health.conditions of a status.
+	runtimePoll         = 200 * time.Millisecond
 	maxStatusConditions = 10
 )
 
@@ -187,29 +187,166 @@ func Reload(ctx context.Context, o RuntimeOptions) (ReloadSummary, []Warning, er
 	case a.rl.FailedSHA256 == a.sum:
 		// Before the success test: a reload published but not fully
 		// applied gives the file as both.
-		return ReloadSummary{}, nil, reloadRefused(a.rl, a.data)
+		return ReloadSummary{}, nil, reloadRefused(a.rl, a.data, "the file on disk")
 	}
 	res := reloadSummary(a.rl, true)
-	var warnings []Warning
-	if len(res.RestartRequired) > 0 {
-		warnings = append(warnings, Warning{Code: WarnRestartPending,
-			Message: "the file is loaded, but these keys take effect only after a restart: " + strings.Join(res.RestartRequired, ", ")})
-	}
-	return res, warnings, nil
+	return res, restartPending(res.RestartRequired), nil
 }
 
-// reloadRefused is the failure of a reload of data: reload_failed first, then
-// the process's problems, with the line of each key in data.
-func reloadRefused(rl admin.StatusReload, data []byte) error {
-	msg := "the process refused the file on disk and keeps the previous configuration"
+func restartPending(keys []string) []Warning {
+	if len(keys) == 0 {
+		return nil
+	}
+	return []Warning{{Code: WarnRestartPending,
+		Message: "the file is loaded, but these keys take effect only after a restart: " + strings.Join(keys, ", ")}}
+}
+
+// reloadRefused puts reload_failed first, then the process's problems. data
+// is the file the process read, and file what to call it.
+func reloadRefused(rl admin.StatusReload, data []byte, file string) error {
+	msg := "the process refused " + file + " and keeps the previous configuration"
 	if rl.SHA256 == rl.FailedSHA256 {
-		msg = "the process loaded the file on disk but did not apply all of it; a restart applies it"
+		msg = "the process loaded " + file + " but did not apply all of it; a restart applies it"
 	}
 	list := []Error{{Code: CodeReloadFailed, Message: msg}}
 	for _, p := range rl.Problems {
 		list = append(list, Error{Code: p.Code, Key: p.Key, Message: p.Message, Line: p.Line})
 	}
 	return withLines(&Errors{List: list}, data)
+}
+
+// applier is the --apply side of one edit.
+type applier struct {
+	opts      RuntimeOptions
+	cli       *admin.ControlClient
+	data      []byte   // the file the edit leaves; the process is judged on these bytes alone
+	keys      []string // what the command names
+	old, next *config.Config
+	before    admin.StatusReload // before the write
+}
+
+// precheck asks the process once, before anything is written, and refuses
+// what it cannot take without a restart. src is the file on disk. It returns
+// res unless the process was not reached.
+func (a *applier) precheck(res EditResult, src []byte) (EditResult, error) {
+	var st admin.StatusResponse
+	if err := a.cli.Get(context.Background(), "/api/status", &st); err != nil {
+		return EditResult{}, withHint(&Errors{List: AsErrors(runtimeError(err))},
+			"nothing was written; without --apply the command needs no running process")
+	}
+	rl, sum := st.Reload, config.Sum(src)
+	a.before = rl
+	res.Reload.Apply.RestartRequired = append([]string{}, rl.RestartRequired...)
+	// A process that has not loaded src yet reports on an older file; then
+	// confirm finds the keys that wait.
+	if loaded(rl, sum) {
+		if err := a.waiting(rl, src); err != nil {
+			return res, err
+		}
+	}
+	if !rl.Watching && (res.Changed || rl.SHA256 != sum && rl.FailedSHA256 != sum) {
+		return res, &Error{Code: CodeApplyNeedsRestart,
+			Message: "the process does not watch its config file, so only a restart loads it; nothing was written",
+			Hint:    "run without --apply to write a change, then restart with a person's agreement: a restart drops every call"}
+	}
+	return res, nil
+}
+
+// waiting is the error for the named keys that rl says wait for a restart, or
+// nil.
+func (a *applier) waiting(rl admin.StatusReload, src []byte) error {
+	var keys []string
+	for _, r := range rl.RestartRequired {
+		if slices.ContainsFunc(a.keys, func(k string) bool {
+			return k == r || strings.HasPrefix(k, r+".") || strings.HasPrefix(r, k+".")
+		}) {
+			keys = append(keys, r)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return &Errors{List: needsRestart(keys, src, "an earlier change to it waits for a restart; nothing was written",
+		"restart with a person's agreement: a restart drops every call")}
+}
+
+// needsRestart is one apply_needs_restart for each key, the hint on the first.
+func needsRestart(keys []string, src []byte, msg, hint string) []Error {
+	var list []Error
+	for _, k := range keys {
+		list = append(list, Error{Code: CodeApplyNeedsRestart, Key: k, Message: msg, Line: labelLine(src, k), Hint: hint})
+		hint = ""
+	}
+	return list
+}
+
+// confirm waits, without the file's lock, until the process has loaded or
+// refused a.data, and completes res. After a write every failure is of the
+// class not_applied: the file stays as written.
+func (a *applier) confirm(res *EditResult) error {
+	ctx, cancel := a.opts.bound(context.Background())
+	defer cancel()
+	sum := config.Sum(a.data)
+	rl, decided, err := await(ctx, a.opts.Wait, func() (admin.StatusReload, error) {
+		var st admin.StatusResponse
+		err := a.cli.Get(ctx, "/api/status", &st)
+		return st.Reload, err
+	}, func(rl admin.StatusReload) bool {
+		if rl.FailedSHA256 != sum {
+			return rl.SHA256 == sum
+		}
+		// The process may have refused the same bytes before this write, for
+		// a reason that is gone. Its answer to this write is a later one.
+		return !res.Written || a.before.FailedSHA256 != sum || !sameTime(rl.LastErrorAt, a.before.LastErrorAt)
+	})
+	file, state := "the file on disk", "nothing was written"
+	if res.Written {
+		file, state = "the file this command wrote", "the file is written"
+	}
+	if err != nil {
+		return a.notInSync(state+", but the process did not confirm that it runs it: "+err.Error(), true)
+	}
+	res.Reload.Apply.RestartRequired = append([]string{}, rl.RestartRequired...)
+	switch {
+	case rl.FailedSHA256 == sum:
+		list := AsErrors(reloadRefused(rl, a.data, file))
+		for i := range list {
+			list[i].Message = a.next.RedactEnv(a.old.RedactEnv(list[i].Message))
+		}
+		list[0].Message += "; " + state
+		return &Errors{List: list}
+	case !decided:
+		return a.notInSync(fmt.Sprintf("%s, but the process has not loaded it after %s", state, a.opts.Wait), rl.Watching)
+	}
+	if err := a.waiting(rl, a.data); err != nil {
+		if !res.Written {
+			return err
+		}
+		var keys []string
+		for _, e := range AsErrors(err) {
+			keys = append(keys, e.Key)
+		}
+		return &Error{Code: CodeNotInSync, Key: keys[0],
+			Message: "the file is written and loaded, but an earlier change waits for a restart: " + strings.Join(keys, ", "),
+			Hint:    "restart with a person's agreement: a restart drops every call"}
+	}
+	res.Reload.Apply.Applied = true
+	res.Warnings = append(res.Warnings, restartPending(rl.RestartRequired)...)
+	return nil
+}
+
+func (a *applier) notInSync(msg string, watching bool) error {
+	e := &Error{Code: CodeNotInSync, Message: msg, Hint: "freesbc reload with the same -c and --wait 5s asks again"}
+	if now, err := config.ReadFile(a.opts.ConfigPath); err != nil || !bytes.Equal(now, a.data) {
+		e.Hint = "another writer changed the file after this command: freesbc reload, with the same -c, answers for the current file"
+	} else if !watching {
+		e.Hint = "its file watcher is not running: only a restart loads the file"
+	}
+	return e
+}
+
+func sameTime(a, b *string) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }
 
 // Drain reports the drain state.
@@ -309,7 +446,6 @@ func (o RuntimeOptions) client() *admin.ControlClient {
 	return cli
 }
 
-// runtimeError turns a failure to get an answer into an *Error.
 func runtimeError(err error) error {
 	var ce *admin.ControlError
 	if !errors.As(err, &ce) {

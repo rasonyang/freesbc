@@ -85,7 +85,6 @@ type configFile struct {
 	decoded bool
 }
 
-// document decodes the whole file, once.
 func (f *configFile) document() (any, error) {
 	if !f.decoded {
 		f.doc, f.docErr = config.DecodeAny(f.src)
@@ -184,7 +183,7 @@ func (f *configFile) masked(key config.SchemaKey, v any) any {
 	return mask("", v)
 }
 
-// ConfigSet writes one or more scalar keys in one edit of the file.
+// ConfigSet writes scalar keys in one edit of the file.
 func ConfigSet(opts EditOptions, pairs []KeyValue) (EditResult, error) {
 	var plan editPlan
 	written := map[string]any{}
@@ -204,13 +203,13 @@ func ConfigSet(opts EditOptions, pairs []KeyValue) (EditResult, error) {
 			return EditResult{}, err
 		}
 		written[p.Key] = shown
+		plan.keys = append(plan.keys, p.Key)
 		plan.ops = append(plan.ops, yamledit.Set(yamledit.KeyPath(key.Path...), yamledit.ScalarValue(val)))
 	}
 	plan.entryName, plan.entry = "set", written
-	return editConfig(opts, func([]byte, *config.Config) (editPlan, error) { return plan, nil })
+	return editConfig(opts, func([]byte, *config.Config, envLookup) (editPlan, error) { return plan, nil })
 }
 
-// typedValue reads text as the key's type, for the file and for the result.
 func typedValue(key config.SchemaKey, text string) (val yamledit.Scalar, shown any, err error) {
 	switch key.Kind {
 	case config.KeyInt:
@@ -248,8 +247,8 @@ func ConfigUnset(opts EditOptions, names []string, ifExists bool) (EditResult, e
 		}
 		keys = append(keys, key)
 	}
-	return editConfig(opts, func(src []byte, _ *config.Config) (editPlan, error) {
-		plan := editPlan{entryName: "unset"}
+	return editConfig(opts, func(src []byte, _ *config.Config, _ envLookup) (editPlan, error) {
+		plan := editPlan{entryName: "unset", keys: names}
 		removed := []string{}
 		var missing Errors
 		for _, key := range keys {
@@ -294,23 +293,23 @@ func findKey(name string) (config.SchemaKey, error) {
 	return key, &Error{Code: CodeUsage, Message: fmt.Sprintf("%q is not a key of the config", name), Hint: hint}
 }
 
-// editableKey is findKey for a command that changes the key. The lists and
-// the carrier map of edge have commands that know their entries. Each of
-// these commands shortens its hint when it is added.
+// editableKey is findKey for a command that changes the key. It refuses the
+// switch nodes, which freesbc switch changes, and the carriers, whose commands
+// are not in this build yet.
 func editableKey(name string) (config.SchemaKey, error) {
 	const byHand = "edit the file by hand and run freesbc check; "
-	for _, owned := range []struct{ key, command string }{
-		{"edge.switch", "freesbc switch"},
-		{"edge.carriers", "freesbc carrier"},
-		{"edge.carrier_sources", "freesbc carrier source"},
+	for _, owned := range []struct{ key, hint string }{
+		{"edge.switch", "use freesbc switch add, set, delete or update"},
+		{"edge.carriers", byHand + "freesbc carrier is not in this build yet"},
+		{"edge.carrier_sources", byHand + "freesbc carrier source is not in this build yet"},
 	} {
 		if name == owned.key || strings.HasPrefix(name, owned.key+".") || strings.HasPrefix(name, owned.key+"[") {
-			return config.SchemaKey{}, usageError(owned.key, "has its own command", byHand+owned.command+" is not in this build yet")
+			return config.SchemaKey{}, usageError(owned.key, "has its own command", owned.hint)
 		}
 	}
 	if name == "edge" {
 		return config.SchemaKey{}, usageError(name, "holds the switch nodes and the carriers, which have their own commands",
-			byHand+"freesbc switch and freesbc carrier are not in this build yet; or name a key under edge")
+			"name a key under edge, use freesbc switch for the switch nodes, or "+byHand+"freesbc carrier is not in this build yet")
 	}
 	return findKey(name)
 }

@@ -16,27 +16,23 @@ import (
 	"github.com/freesbc/freesbc/internal/sip/sdp"
 )
 
-// dialogState is where one proxied call stands in its life. The three
-// states are the ones the code actually distinguishes.
+// dialogState is where one proxied call stands in its life.
 type dialogState int
 
 const (
 	// dialogEarly: an INVITE is in flight and no 2xx has been relayed. The
 	// media session is allocated but not committed, and a CANCEL still
-	// applies — the attempt below is what one is built from. A failover
-	// series stays in this state across every attempt, and every early
-	// dialog the far side opens (one per To tag, see earlyFork) hangs off
-	// this one record.
+	// applies. A failover series stays in this state across every attempt,
+	// and every early dialog the far side opens (one per To tag, see
+	// earlyFork) hangs off this one record.
 	dialogEarly dialogState = iota
 	// dialogConfirmed: a 2xx was accepted. The record now names exactly one
-	// dialog — Call-ID, the caller's tag and the answering fork's tag — the
-	// media session is committed, both endpoints' signaling addresses and
-	// Contacts are recorded, and in-dialog requests carrying those three
-	// identifiers are routed by this record.
+	// dialog (Call-ID, the caller's tag and the answering fork's tag), and
+	// in-dialog requests carrying those identifiers are routed by it.
 	dialogConfirmed
 	// dialogEnded: terminal. The media session is closed and the record is
-	// out of the table. Every later end() is a no-op, which is what makes
-	// the teardown paths safe to race one another.
+	// out of the table. Every later end() is a no-op, which makes the
+	// teardown paths safe to race one another.
 	dialogEnded
 )
 
@@ -80,7 +76,6 @@ const (
 	numEndReasons
 )
 
-// endReasonLabels are the log values and metric labels of the end reasons.
 var endReasonLabels = [numEndReasons]string{
 	endByeCaller:       "bye_caller",
 	endByeCallee:       "bye_callee",
@@ -123,7 +118,6 @@ func (r endReason) terminator() terminator {
 
 func (r endReason) String() string { return endReasonLabels[r] }
 
-// endReasonOf maps why a media session closed onto an end reason.
 func endReasonOf(c media.CloseCause) endReason {
 	switch c {
 	case media.CloseSilence:
@@ -139,20 +133,17 @@ func endReasonOf(c media.CloseCause) endReason {
 
 // inviteAttempt is the INVITE FreeSBC currently has in flight for an early
 // dialog.
-//
 // req is the request AS FORWARDED, because a CANCEL must carry the same
-// top Via branch as the INVITE it cancels (RFC 3261 §9.1) and that branch
-// is only in the forwarded copy. cancel is always the WHOLE series'
-// cancel, never a per-attempt one, so a CANCEL that lands between two
-// attempts still ends the series.
+// top Via branch as the INVITE it cancels (RFC 3261 §9.1). cancel is always
+// the WHOLE series' cancel, never a per-attempt one, so a CANCEL that lands
+// between two attempts still ends the series.
 //
 // An attempt is tracked BEFORE its INVITE is sent, so a CANCEL can never
 // fall in a window where the INVITE is out but untracked. sent and
-// cancelled (guarded by the table's mutex) settle the one race that is
-// left: a CANCEL that takes the attempt before the INVITE is on the wire
-// must not send its CANCEL ahead of the INVITE (the next hop would answer
-// 481 and then ring), so it leaves that to the sender, which CANCELs as
-// soon as markSent tells it the attempt was taken.
+// cancelled (guarded by the table's mutex) settle the race that is left: a
+// CANCEL that takes the attempt before the INVITE is on the wire must not be
+// sent ahead of the INVITE (the next hop would answer 481 and then ring), so
+// the sender CANCELs as soon as markSent tells it the attempt was taken.
 type inviteAttempt struct {
 	req    *sip.Request
 	cancel context.CancelFunc
@@ -164,16 +155,14 @@ type inviteAttempt struct {
 //
 // The remotes are transport source addresses (or, for the callee, the
 // address the call was finally connected to), never a Contact host: a
-// client behind NAT — and a browser, whose Contact host is a fiction —
-// can only be reached at the address its packets came from.
+// client behind NAT, and a browser, whose Contact host is a fiction, can
+// only be reached at the address its packets came from.
 //
-// The contacts are the two endpoints' own Contact URIs, as they wrote
-// them. They are needed because the proxy replaced both: each side was
-// given FreeSBC's Contact as the dialog's remote target, so an in-dialog
-// request from either arrives with FreeSBC's own URI as its Request-URI.
-// Restoring the far endpoint's real Contact is what makes that request
-// addressed to somebody — sofia tolerates the SBC's URI, a strict UA does
-// not.
+// The contacts are the two endpoints' own Contact URIs. Each side was given
+// FreeSBC's Contact as the dialog's remote target, so an in-dialog request
+// from either arrives with FreeSBC's own URI as its Request-URI, and the far
+// endpoint's real Contact must be restored: sofia tolerates the SBC's URI, a
+// strict UA does not.
 type dialogRoute struct {
 	publicRemote  string
 	privateRemote string
@@ -188,20 +177,16 @@ type dialogRoute struct {
 // the session (RFC 4566): a changed id means a NEW session, which some
 // endpoints answer by tearing the old one down. The version must go up by
 // exactly one on every new body the same leg is sent (RFC 3264 §8), which
-// is why there is one origin per leg rather than one per call: a shared
-// counter would advance for the other leg's bodies too, and each endpoint
-// would see its versions jump.
+// is why there is one origin per leg rather than one per call.
 type sdpOrigin struct {
 	id      uint64
 	version uint64
 }
 
 // newSDPOrigin starts a session identity. RFC 4566 wants the id to be
-// "globally unique"; a nanosecond clock reading is what every
-// implementation actually uses.
+// "globally unique"; a nanosecond clock reading serves.
 func newSDPOrigin() sdpOrigin { return sdpOrigin{id: uint64(time.Now().UnixNano())} }
 
-// next returns the identity and the next version for one generated body.
 func (o *sdpOrigin) next() (id, version uint64) {
 	o.version++
 	return o.id, o.version
@@ -211,13 +196,10 @@ func (o *sdpOrigin) next() (id, version uint64) {
 // forwarded, identified by the To tag its responses carry (RFC 3261
 // §12.1.2, §13.2.2.4).
 //
-// Each fork's answer is its own (RFC 3264 §6): the body FreeSBC built for
-// the caller from it, the codecs it agreed, the media address it signalled
-// and the o= identity of the bodies the caller is sent on its behalf. A
-// later response on the same fork that restates the answer gets the SAME
-// body again; a response on another fork is negotiated afresh, and the
-// anchored media follows whichever fork answered last — and, once one of
-// them sends a 2xx, that one.
+// Each fork's answer is its own (RFC 3264 §6). A later response on the same
+// fork that restates the answer gets the SAME body again; a response on
+// another fork is negotiated afresh, and the anchored media follows whichever
+// fork answered last and, once one of them sends a 2xx, that one.
 type earlyFork struct {
 	answer []byte
 	codecs []sdp.Codec
@@ -228,10 +210,6 @@ type earlyFork struct {
 	// route is where an in-dialog request that names this fork goes while
 	// the dialog is still early (PRACK, UPDATE); routed says it was
 	// recorded. It is the route a 2xx on this fork would confirm.
-	//
-	// Per-dialog offer/answer state for early-dialog SDP exchanges (an
-	// UPDATE offer, a PRACK answer) belongs here too, next to the answer
-	// the fork already holds.
 	route  dialogRoute
 	routed bool
 
@@ -248,26 +226,18 @@ type earlyFork struct {
 }
 
 // dialog is one proxied call, from the first forwarded INVITE to the
-// teardown of its media — the single owner of everything whose lifetime is
-// the call's.
+// teardown of its media.
 //
-// The proxy does not own the dialog on the wire (the endpoints do), so
-// this record holds only what the proxy needs: the dialog identifiers to
-// match an in-dialog request against, the media session whose lifetime
-// must follow the dialog's, the CANCEL bridge while the INVITE is in
-// flight, the per-fork answers while it is early, and the per-leg o=
-// identities.
-//
-// Every mutable field is guarded by the owning table's mutex; the record
-// is never mutated directly outside this file.
+// The endpoints, not the proxy, own the dialog on the wire, so this record
+// holds only what the proxy needs. Every mutable field is guarded by the
+// owning table's mutex; the record is never mutated directly outside this
+// file.
 type dialog struct {
 	tab    *dialogTable
 	callID string
 	// callerTag is the From tag of the INVITE that opened the record.
 	// calleeTag is the To tag of the 2xx that confirmed it; empty while
-	// early. Together with the Call-ID they are the RFC 3261 §12 dialog
-	// identifier, and an in-dialog request must name both to be routed by
-	// this record.
+	// early.
 	callerTag string
 	calleeTag string
 	// callerPlane is the plane the caller's in-dialog requests arrive on.
@@ -282,16 +252,15 @@ type dialog struct {
 	// early, an "IP:port" on earlyTransport: the caller's source for a
 	// public caller, the destination for a public callee, the same for
 	// every fork. usesRemote counts it, so the stream connection a ringing
-	// call rides is not closed as idle before the final response (a carrier
-	// a reload removed is no longer kept busy as a carrier source, issue
-	// #424). earlyPrivate is the private end, the switch node: privateIPs
-	// counts it, so a node a reload removed is not dropped under a call
-	// still ringing (issue #425). Set by pumpInvite (setEarlyRemote).
+	// call rides is not closed as idle before the final response.
+	// earlyPrivate is the private end, the switch node: privateIPs counts
+	// it, so a node a reload removed is not dropped under a call still
+	// ringing.
 	earlyRemote, earlyTransport, earlyPrivate string
 
-	// carrier names the carrier a carrier-originated call came from
-	// (edge.carriers name, or "unknown"); empty for every other call. Set
-	// once right after the record is created (setCarrier).
+	// carrier names the carrier at the public end of a carrier call, in
+	// either direction (edge.carriers name, or "unknown"); empty for every
+	// other call. Set once right after the record is created.
 	carrier string
 	// srtp is the SDES policy of the call's public leg (sdes.go).
 	srtp srtpPolicy
@@ -305,17 +274,15 @@ type dialog struct {
 	// the backstop), so nothing more may be sent on it.
 	cancelled, callerGone bool
 
-	// The dialog's two identities, as the caller's INVITE named them (the
-	// From and To addresses; the tags are above), and the highest CSeq each
-	// endpoint has used in it (index 0 the caller, 1 the callee). They are
-	// what a BYE FreeSBC originates itself — when the media ends the call —
-	// is built from: RFC 3261 §12.2.1.1 wants the sender's local CSeq to go
-	// up, and the proxy can only know it by watching.
+	// The dialog's two identities, as the caller's INVITE named them, and the
+	// highest CSeq each endpoint has used in it (index 0 the caller, 1 the
+	// callee). A BYE FreeSBC originates itself is built from them: RFC 3261
+	// §12.2.1.1 wants the sender's local CSeq to go up, and the proxy can only
+	// know it by watching.
 	callerURI, calleeURI sip.Uri
 	cseq                 [2]uint32
 
-	// confirmedAt is when the record was confirmed (the admin call list's
-	// start time). Written under tab.mu in confirm.
+	// confirmedAt is the admin call list's start time.
 	confirmedAt time.Time
 
 	// media is the anchored session. It is attached once, right after the
@@ -334,9 +301,7 @@ type dialog struct {
 	// RFC 6026 §7.2) — never re-negotiated.
 	ok *sip.Response
 	// hook is what sipgo's transaction callbacks (OnCancel, OnRetransmission)
-	// capture instead of the record itself; end releases it, so a
-	// transaction that lingers after the call (Timer J/M, about 32 s) does
-	// not keep the record, its media session and its forks reachable.
+	// capture instead of the record itself; end releases it.
 	hook *dialogHook
 
 	// origin is the o= identity per leg, indexed by plane.
@@ -346,8 +311,8 @@ type dialog struct {
 	// re-INVITE requests FreeSBC has forwarded and not yet seen answered.
 	// An UPDATE offer is only forwarded when neither is pending, and a
 	// re-INVITE offer only when no UPDATE offer is (RFC 3311 §5.2: an offer
-	// while one is outstanding is answered 491); crossing re-INVITEs stay
-	// as they were, each answered from its own transaction.
+	// while one is outstanding is answered 491). Crossing re-INVITEs are each
+	// answered from their own transaction.
 	updateOffers, reInviteOffers int
 
 	// owed is the answer FreeSBC still owes the callee in an offerless
@@ -368,42 +333,37 @@ type dialog struct {
 	// finds its answer to restate (it is not guarded by the table mutex).
 	ackMu sync.Mutex
 
-	// relaxedNotify is set the first time a private-plane NOTIFY whose
-	// tags name no dialog was routed to this record by Call-ID alone
-	// (issue #84; see relaxedNotifyDirection), so the WARN is logged once
+	// relaxedNotify is set the first time a NOTIFY was routed to this record
+	// by Call-ID alone (relaxedNotifyDirection), so the WARN is logged once
 	// per dialog rather than once per retry.
 	relaxedNotify bool
 }
 
 // dialogTable is the proxy's one store of calls.
 //
-// Records are grouped by Call-ID for lookup, and a Call-ID may carry more
-// than one: RFC 3261 §12 identifies a dialog by the Call-ID AND both tags,
-// so two calls that share a Call-ID (a client that reuses one, or a
-// spiral) are two records, and a request is matched against a record's
-// tags before anything acts on it. Every record leaves the table through
-// end(), so it can never grow without bound.
+// A Call-ID may carry more than one record: RFC 3261 §12 identifies a dialog
+// by the Call-ID AND both tags, so two calls that share a Call-ID (a client
+// that reuses one, or a spiral) are two records, and a request is matched
+// against a record's tags before anything acts on it. Every record leaves the
+// table through end(), so it can never grow without bound.
 type dialogTable struct {
 	mu       sync.Mutex
 	byCallID map[string][]*dialog
 
-	// closed is set when shutdown begins (see close): from then on no
-	// dialog is opened and no media is attached, so an INVITE still in
-	// flight can neither allocate after shutdown began nor leak what it
-	// allocated (audit P2-EDG-027).
+	// closed is set when shutdown begins: from then on no dialog is opened
+	// and no media is attached, so an INVITE still in flight can neither
+	// allocate after shutdown began nor leak what it allocated.
 	closed bool
 
-	// sessions is how many dialogs hold a session slot: every record
-	// from begin (early or confirmed) until end() takes it out of the
-	// table. Checked against shield.max_sessions and incremented in
-	// begin's critical section, decremented in end()'s single state
-	// transition, so it cannot leak or exceed the limit. Guarded by mu.
+	// sessions is how many dialogs hold a session slot: every record from
+	// begin (early or confirmed) until end(). Checked against
+	// shield.max_sessions and incremented in begin's critical section,
+	// decremented in end()'s single state transition, so it cannot leak or
+	// exceed the limit.
 	sessions int
 
 	// onMediaEnd is called, once, for a confirmed dialog that ended because
-	// its media did (the silence watchdog, an established browser leg's ICE
-	// Failed, or a WebRTC leg that fails establishment or certificate
-	// verification), rather than by signaling. Both endpoints still believe
+	// its media did rather than by signaling. Both endpoints still believe
 	// the call is up, so the server tells them. Set once, before any call
 	// exists.
 	onMediaEnd func(d *dialog, why endReason)
@@ -416,33 +376,26 @@ func newDialogTable(m *Metrics, log *slog.Logger) *dialogTable {
 	return &dialogTable{byCallID: map[string][]*dialog{}, metrics: m, log: log}
 }
 
-// beginResult is what begin did.
 type beginResult int
 
 const (
-	// beginOK: the record is open and holds a session slot.
 	beginOK beginResult = iota
 	// beginMerged: an early record with the same Call-ID and caller tag
 	// exists (RFC 3261 §8.2.2.2).
 	beginMerged
-	// beginClosed: the table is closed for shutdown.
 	beginClosed
-	// beginFull: the session cap is reached.
 	beginFull
 )
 
 // begin opens an early dialog for an INVITE a call is being placed with.
 //
-// It refuses (ok false) when an early record with the same Call-ID and
-// caller tag already exists: that is a second INVITE for a transaction
-// still in progress — a merged request (RFC 3261 §8.2.2.2), which the
-// caller answers 482. A CONFIRMED record with the same identifiers is
-// left alone: the new INVITE opens a new record beside it, and only the
-// tags of later requests decide which one they belong to. An INVITE can
-// therefore never tear down somebody else's call by reusing its Call-ID.
+// An early record with the same Call-ID and caller tag makes it a merged
+// request (beginMerged, answered 482). A CONFIRMED record with the same
+// identifiers is left alone: the new INVITE opens a new record beside it, and
+// only the tags of later requests decide which one they belong to. An INVITE
+// can therefore never tear down somebody else's call by reusing its Call-ID.
 //
-// limit is the session cap (<= 0 is unlimited): when that many records
-// already hold a slot the result is beginFull and nothing is opened.
+// limit is the session cap (<= 0 is unlimited).
 func (t *dialogTable) begin(req *sip.Request, callerPlane plane, limit int) (*dialog, beginResult) {
 	callID, callerTag := fsip.CallID(req), fsip.FromTag(req)
 	d := &dialog{
@@ -478,13 +431,6 @@ func (t *dialogTable) begin(req *sip.Request, callerPlane plane, limit int) (*di
 	t.sessions++
 	t.metrics.SetSessions(t.sessions)
 	return d, beginOK
-}
-
-// sessionCount is how many dialogs hold a session slot right now.
-func (t *dialogTable) sessionCount() int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.sessions
 }
 
 // early returns the in-flight record a CANCEL applies to: same Call-ID and
@@ -558,15 +504,12 @@ func (t *dialogTable) lookupEarly(callID, fromTag, toTag string) (d *dialog, r d
 }
 
 // newestRoutedByCallID returns the most recently created record carrying
-// callID that has a public route to send to (route.publicRemote set), with
-// that route. It exists for one caller: onInDialog's relaxed routing of a
-// private-plane NOTIFY whose tags name no dialog (issue #84).
+// callID that has a public route to send to, with that route. It exists for
+// the relaxed routing of a private-plane NOTIFY whose tags name no dialog
+// (relaxedNotifyDirection).
 //
-// Records are appended to byCallID in creation order (begin), so the
-// newest is the last one that qualifies. Only a confirmed record has a
-// route: dialogRoute is written in confirm and nowhere else, so an early
-// record never qualifies and the choice is, in effect, the newest
-// confirmed dialog. An ended record is already out of the table.
+// Records are appended to byCallID in creation order (begin). Only a
+// confirmed record has a route, so an early record never qualifies.
 func (t *dialogTable) newestRoutedByCallID(callID string) (*dialog, dialogRoute, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -601,8 +544,6 @@ func (t *dialogTable) usesRemote(transport, remote string) bool {
 	return false
 }
 
-// setEarlyRemote records the two ends of the INVITE leg (earlyRemote,
-// earlyPrivate).
 func (d *dialog) setEarlyRemote(remote, transport, private string) {
 	d.tab.mu.Lock()
 	d.earlyRemote, d.earlyTransport, d.earlyPrivate = remote, transport, private
@@ -628,7 +569,7 @@ func (t *dialogTable) privateIPs(into map[netip.Addr]struct{}) {
 	}
 }
 
-// count is the number of calls that are up — the same number the dialog
+// count is the number of calls that are up, the same number the dialog
 // gauge carries.
 func (t *dialogTable) count() int {
 	t.mu.Lock()
@@ -654,7 +595,6 @@ type CallRecord struct {
 	StartUnixNano int64
 }
 
-// calls lists the confirmed dialogs: the same set count counts.
 func (t *dialogTable) calls() []CallRecord {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -686,16 +626,13 @@ func (t *dialogTable) calls() []CallRecord {
 }
 
 // close refuses every later begin and attach. Run calls it the moment
-// shutdown begins, before the listeners close; byeOnShutdown then ends the
-// confirmed dialogs with a BYE, and closeAll ends what is left.
+// shutdown begins, before the listeners close.
 func (t *dialogTable) close() {
 	t.mu.Lock()
 	t.closed = true
 	t.mu.Unlock()
 }
 
-// confirmedDialogs lists the dialogs that are up: the same set count
-// counts.
 func (t *dialogTable) confirmedDialogs() []*dialog {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -743,14 +680,12 @@ func (t *dialogTable) removeLocked(d *dialog) {
 	t.byCallID[d.callID] = ds
 }
 
-// errShuttingDown refuses a call because the proxy is shutting down.
 var errShuttingDown = errors.New("proxy: shutting down")
 
-// attach records the media session this dialog anchors. Called once, on
-// the allocation that immediately follows begin. When the dialog can no
-// longer own it — shutdown began, or the dialog already ended — the
-// session is closed here instead and errShuttingDown returned: nothing
-// else would ever close it.
+// attach records the media session this dialog anchors. When the dialog can
+// no longer own it (shutdown began, or the dialog already ended) the session
+// is closed here instead and errShuttingDown returned: nothing else would
+// ever close it.
 func (d *dialog) attach(sess *mediaSession) error {
 	d.tab.mu.Lock()
 	if d.tab.closed || d.state == dialogEnded {
@@ -773,14 +708,12 @@ func (d *dialog) open() bool {
 	return !d.tab.closed && d.state != dialogEnded
 }
 
-// session is the anchored media session, or nil before one is attached.
 func (d *dialog) session() *mediaSession {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
 	return d.media
 }
 
-// routeSnapshot is the confirmed dialog's routing record.
 func (d *dialog) routeSnapshot() dialogRoute {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -803,14 +736,12 @@ func (d *dialog) routeFor(req *sip.Request) dialogRoute {
 	return dialogRoute{}
 }
 
-// setCarrier records the carrier a call came from.
 func (d *dialog) setCarrier(name string) {
 	d.tab.mu.Lock()
 	d.carrier = name
 	d.tab.mu.Unlock()
 }
 
-// carrierName is the carrier the call came from, "" if none.
 func (d *dialog) carrierName() string {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -825,9 +756,8 @@ func (d *dialog) tags() (caller, callee string) {
 	return d.callerTag, d.calleeTag
 }
 
-// noteRelaxedNotify records that a NOTIFY was routed to this dialog by
-// Call-ID alone (issue #84) and reports whether it was the first time, so
-// the proxy warns once per dialog and logs the retries at Debug.
+// noteRelaxedNotify reports whether this is the first NOTIFY routed to this
+// dialog by Call-ID alone.
 func (d *dialog) noteRelaxedNotify() (first bool) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -918,9 +848,8 @@ func (d *dialog) originFor(f *earlyFork, toward plane) (id, version uint64) {
 // on its fork: callerBody is the last body the caller was shown, so a
 // later 2xx or a retransmitted 18x restates it rather than an older
 // answer; remote and rtcp are where the callee's media now goes (left as
-// they were when invalid); codecs the list agreed. The media follows this
-// fork from here on. It does nothing once the dialog is confirmed: the
-// record's own state is used then.
+// they were when invalid). The media follows this fork from here on. It does
+// nothing once the dialog is confirmed.
 func (d *dialog) noteForkUpdate(f *earlyFork, callerBody []byte, remote, rtcp netip.AddrPort, codecs []sdp.Codec) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -937,10 +866,15 @@ func (d *dialog) noteForkUpdate(f *earlyFork, callerBody []byte, remote, rtcp ne
 	d.applied = f
 }
 
-// fork returns the early dialog for a To tag, creating it on first sight.
 func (d *dialog) fork(tag string) *earlyFork {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
+	return d.forkLocked(tag)
+}
+
+// forkLocked returns the fork tagged tag, creating it on first use. The
+// caller holds the table's mutex.
+func (d *dialog) forkLocked(tag string) *earlyFork {
 	f, ok := d.forks[tag]
 	if !ok {
 		// A fresh o= identity per fork: each is a separate dialog, and so a
@@ -960,11 +894,7 @@ func (d *dialog) setForkRoute(tag string, r dialogRoute) {
 	if d.state != dialogEarly || d.forks == nil {
 		return
 	}
-	f, ok := d.forks[tag]
-	if !ok {
-		f = &earlyFork{origin: newSDPOrigin()}
-		d.forks[tag] = f
-	}
+	f := d.forkLocked(tag)
 	f.route, f.routed = r, true
 }
 
@@ -976,29 +906,22 @@ func (d *dialog) setForkTo(tag string, u sip.Uri) {
 	if d.state != dialogEarly || d.forks == nil {
 		return
 	}
-	f, ok := d.forks[tag]
-	if !ok {
-		f = &earlyFork{origin: newSDPOrigin()}
-		d.forks[tag] = f
-	}
+	f := d.forkLocked(tag)
 	f.to, f.toSet = u, true
 }
 
-// forkAnswer is the answer already built for a fork, or nil.
 func (d *dialog) forkAnswer(f *earlyFork) []byte {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
 	return f.answer
 }
 
-// setForkAnswer records a fork's negotiated answer.
 func (d *dialog) setForkAnswer(f *earlyFork, body []byte, codecs []sdp.Codec, remote, rtcp netip.AddrPort) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
 	f.answer, f.codecs, f.remote, f.rtcp = body, codecs, remote, rtcp
 }
 
-// forkMedia is what a fork's answer signalled and agreed.
 func (d *dialog) forkMedia(f *earlyFork) (remote, rtcp netip.AddrPort, codecs []sdp.Codec) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -1013,42 +936,36 @@ func (d *dialog) nextForkOrigin(f *earlyFork) (id, version uint64) {
 	return f.origin.next()
 }
 
-// lastApplied is the fork whose answer the media currently follows, or nil.
 func (d *dialog) lastApplied() *earlyFork {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
 	return d.applied
 }
 
-// setForkSDES records the SDES plan of a fork's answer.
 func (d *dialog) setForkSDES(f *earlyFork, p sdesPlan) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
 	f.sdes = p
 }
 
-// forkSDES is the SDES plan recorded for a fork.
 func (d *dialog) forkSDES(f *earlyFork) sdesPlan {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
 	return f.sdes
 }
 
-// setSRTP records the SDES policy of the call's public leg.
 func (d *dialog) setSRTP(p srtpPolicy) {
 	d.tab.mu.Lock()
 	d.srtp = p
 	d.tab.mu.Unlock()
 }
 
-// publicSRTP is the SDES policy of the call's public leg.
 func (d *dialog) publicSRTP() srtpPolicy {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
 	return d.srtp
 }
 
-// setApplied records the fork whose answer the media now follows.
 func (d *dialog) setApplied(f *earlyFork) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -1066,7 +983,6 @@ func (d *dialog) relayed2xx(calleeTag string) *sip.Response {
 	return d.ok
 }
 
-// setRelayed2xx records the 2xx as relayed, for its retransmissions.
 func (d *dialog) setRelayed2xx(res *sip.Response) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -1075,9 +991,9 @@ func (d *dialog) setRelayed2xx(res *sip.Response) {
 
 // track points the CANCEL bridge at the INVITE about to be sent. A
 // failover series re-tracks per attempt, deliberately overwriting the
-// previous entry: it is one dialog the caller is waiting on, whatever we
-// had to try to connect it. It refuses (false) once the series has been
-// cancelled: the INVITE must then not be sent at all.
+// previous entry: it is one dialog the caller is waiting on. It refuses
+// (false) once the series has been cancelled: the INVITE must then not be
+// sent at all.
 func (d *dialog) track(a *inviteAttempt) bool {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -1123,10 +1039,10 @@ const (
 )
 
 // cancelSeries gives up on the call: no 2xx may confirm it from now on,
-// and the in-flight INVITE, if any, is taken — removed, so exactly one
-// caller ever cancels it. sendNow says whether that INVITE is already on
-// the wire and needs a CANCEL now; when it is not, markSent hands the
-// CANCEL to the sender.
+// and the in-flight INVITE, if any, is taken, so exactly one caller ever
+// cancels it. sendNow says whether that INVITE is already on the wire and
+// needs a CANCEL now; when it is not, markSent hands the CANCEL to the
+// sender.
 func (d *dialog) cancelSeries(why cancelReason) (a *inviteAttempt, sendNow bool) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -1148,7 +1064,6 @@ func (d *dialog) cancelSeries(why cancelReason) (a *inviteAttempt, sendNow bool)
 	return a, a.sent
 }
 
-// wasCancelled reports whether the call has been given up on.
 func (d *dialog) wasCancelled() bool {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -1163,8 +1078,6 @@ func (d *dialog) callerCancelled() bool {
 	return d.callerGone
 }
 
-// noteCSeq records the CSeq of an in-dialog request, by the endpoint that
-// sent it.
 func (d *dialog) noteCSeq(req *sip.Request) {
 	seq := fsip.CSeqNumber(req)
 	d.tab.mu.Lock()
@@ -1205,9 +1118,8 @@ func (d *dialog) setCalleeURI(u sip.Uri) {
 }
 
 // uriForTag is the real From/To address the record kept for the dialog
-// party that owns tag (the caller's or the callee's), as the caller's
-// INVITE named it: what restoreIdentity puts back on a request the far end
-// echoed in masked form.
+// party that owns tag: what restoreIdentity puts back on a request the far
+// end echoed in masked form.
 func (d *dialog) uriForTag(tag string) (sip.Uri, bool) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -1250,17 +1162,14 @@ func (d *dialog) byes() [2]byeInfo {
 }
 
 // confirm promotes an early dialog to a confirmed one: a 2xx from the fork
-// tagged calleeTag was accepted, so the record now names exactly that
-// dialog, the fork's state becomes the dialog's, and the media session's
-// lifetime is tied to the dialog's — whichever ends first, a BYE or the
-// media watchdog noticing silence, tears the other down.
+// tagged calleeTag was accepted. It ties the media session's lifetime to the
+// dialog's: whichever ends first tears the other down.
 //
 // It runs BEFORE the 2xx is relayed, so the ACK the caller sends the
 // moment it sees the 2xx always finds the record.
 //
 // It reports false for a dialog that has already ended (shutdown racing
-// the answer), has no media, or was cancelled: nothing may be committed on
-// top of any of them.
+// the answer), has no media, or was cancelled.
 func (d *dialog) confirm(calleeTag string, r dialogRoute) bool {
 	t := d.tab
 	t.mu.Lock()
@@ -1287,14 +1196,12 @@ func (d *dialog) confirm(calleeTag string, r dialogRoute) bool {
 	t.metrics.MediaStarted(sess.IsWebRTC(), sess, sess.Stats)
 	t.mu.Unlock()
 
-	// One goroutine per call watching for the media session to end. It has
-	// an explicit exit (the session's Done channel, closed by Close or by
-	// the silence watchdog), so it cannot outlive the call.
+	// It exits on the session's Done channel (closed by Close or by the
+	// silence watchdog), so it cannot outlive the call.
 	go func() {
 		<-sess.Done()
 		// Whoever ended the dialog first closed the session; only when the
-		// media ended it — nobody else had — are the endpoints still to be
-		// told, and the session says why it closed.
+		// media ended it are the endpoints still to be told.
 		why := endReasonOf(sess.Cause())
 		if d.end(why) && t.onMediaEnd != nil {
 			t.onMediaEnd(d, why)
@@ -1303,32 +1210,29 @@ func (d *dialog) confirm(calleeTag string, r dialogRoute) bool {
 	return true
 }
 
-// endUnlessUp ends a dialog whose INVITE never connected. It is what every
-// INVITE path defers: the record's own state is the flag.
+// endUnlessUp ends a dialog whose INVITE never connected. Every INVITE path
+// defers it.
 func (d *dialog) endUnlessUp() {
 	d.tab.mu.Lock()
 	early := d.state == dialogEarly
 	d.tab.mu.Unlock()
 	if early {
-		// An INVITE that never connected: the reason is never reported.
+		// The reason is never reported.
 		d.end(endShutdown)
 	}
 }
 
-// end is the single exit every teardown path goes through — a BYE, the
-// media watchdog, shutdown and a failed INVITE. It closes the media
-// session, drops the record and, for a call that was up, reports the
+// end is the single exit every teardown path goes through. It closes the
+// media session, drops the record and, for a call that was up, reports the
 // dialog's end exactly once.
 //
 // Idempotent, and safe to race: the state transition under the table's
-// mutex is what elects the one caller that does the work, and so the one
-// whose reason is recorded. It reports whether this call ended a confirmed
-// dialog.
+// mutex elects the one caller that does the work, and so the one whose
+// reason is recorded. It reports whether this call ended a confirmed dialog.
 func (d *dialog) end(reason endReason) bool {
 	return d.endBy(reason, reason.terminator())
 }
 
-// endBy is end with the side that ended the call named for the log.
 func (d *dialog) endBy(reason endReason, by terminator) bool {
 	t := d.tab
 	t.mu.Lock()
@@ -1363,8 +1267,7 @@ func (d *dialog) endBy(reason endReason, by terminator) bool {
 	webrtc := sess.IsWebRTC()
 	_ = sess.Close()
 	if !wasUp {
-		// An INVITE that never connected: nothing was ever counted as
-		// started, so nothing is counted as ended.
+		// Nothing was counted as started, so nothing is counted as ended.
 		return false
 	}
 	t.metrics.DialogEnded()
@@ -1377,12 +1280,12 @@ func (d *dialog) endBy(reason endReason, by terminator) bool {
 }
 
 // dialogHook is the only reference to a dialog that a sipgo transaction
-// callback holds. A server or client transaction outlives the call by its
-// terminate timers (about 32 s), and its callbacks live as long as it does,
-// so a callback that captured the *dialog would keep the record, its media
-// session, early forks and bodies reachable for that long, at a cost that
-// scales with the call rate. dialog.end releases the hook; a callback that
-// runs afterwards sees no dialog and does what needs no record.
+// callback holds. A transaction outlives the call by its terminate timers
+// (about 32 s), and its callbacks live as long as it does, so a callback that
+// captured the *dialog would keep the record, its media session, early forks
+// and bodies reachable for that long, at a cost that scales with the call
+// rate. dialog.end releases the hook; a callback that runs afterwards sees no
+// dialog.
 type dialogHook struct {
 	mu sync.Mutex
 	d  *dialog
@@ -1410,14 +1313,12 @@ func (h *dialogHook) endReInviteOffer() {
 	}
 }
 
-// release drops the reference to the record.
 func (h *dialogHook) release() {
 	h.mu.Lock()
 	h.d = nil
 	h.mu.Unlock()
 }
 
-// isRejected reports whether a 2xx with this To tag was already refused.
 func (h *dialogHook) isRejected(tag string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()

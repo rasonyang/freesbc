@@ -136,8 +136,7 @@ const maxFMTP = 512
 //
 // The canonical form is rendered into a stack buffer (it is never longer
 // than raw, which is at most maxFMTP), and a value that is already
-// canonical — every value Build re-filters after Parse — is returned as
-// raw itself, so the common case allocates nothing (issue #173).
+// canonical is returned as raw itself, so the common case allocates nothing.
 func canonicalFMTP(name, raw string) string {
 	if raw == "" || len(raw) > maxFMTP {
 		return ""

@@ -13,9 +13,9 @@ import (
 
 const maxConfigBytes = 1 << 20 // 1 MiB
 
-// handleConfigRaw returns the on-disk config file verbatim, for an operator
-// to read or download. Unlike handleConfigGet, this is NOT redacted: the
-// caller is already authenticated as an admin.
+// handleConfigRaw returns the on-disk config file verbatim. Unlike
+// handleConfigGet it is NOT redacted: the caller is already authenticated as
+// an admin.
 func (s *Server) handleConfigRaw(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
@@ -32,27 +32,21 @@ func (s *Server) handleConfigRaw(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-// validateResult is the POST /api/config/validate response.
 type validateResult struct {
 	Valid           bool     `json:"valid"`
 	Errors          []string `json:"errors"`
 	RestartRequired []string `json:"restart_required"`
 }
 
-// handleConfigValidate checks a candidate config file without writing
-// anything or opening any file it names. It runs the same config.Parse as
-// `freesbc check`, which expands ${VAR} only after unmarshal and redacts
-// expanded values from validation messages, so no environment value reaches
-// the response, and then config.ValidateReload against the config the
-// process started with (Deps.Running), the check the config watcher's reload
-// makes too: edge.switch, edge.switch_carrier_port, edge.carriers and
-// edge.carrier_sources must fit the running process's restart-only
-// settings, and switch nodes that differ from the published config's may not
-// come with a move of the private socket (config.ValidateSwitchSocket). The
-// watcher's check of a carrier at a retiring node's IP needs the edge's pool
-// and is not made here. restart_required lists the restart-only keys the
-// candidate changes relative to that config, the same comparison the config
-// watcher logs on a reload. It is empty when the candidate is invalid.
+// handleConfigValidate checks a candidate config without writing anything or
+// opening any file it names. config.Parse expands ${VAR} only after unmarshal
+// and redacts expanded values from validation messages, so no environment
+// value reaches the response. The candidate is then checked against the config
+// the process started with (Deps.Running), as the watcher's reload does; a
+// move of the private socket together with changed switch nodes is refused
+// (config.ValidateSwitchSocket). The watcher's check of a carrier at a
+// retiring node's IP needs the edge's pool and is not made here.
+// restart_required is empty when the candidate is invalid.
 func (s *Server) handleConfigValidate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")

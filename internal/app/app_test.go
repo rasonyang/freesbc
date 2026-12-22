@@ -61,8 +61,6 @@ func TestCheckExamples(t *testing.T) {
 //
 // It used to sleep 200 ms and cancel, which passed just as well when the
 // listener had not bound yet: it never showed that startup succeeded.
-//
-// audit: P2-APP-009
 func TestRunStartsAndStopsOnCancel(t *testing.T) {
 	// The SIP port comes from the kernel and is closed again before Run
 	// binds it, so another socket can take it in between. That shows up as

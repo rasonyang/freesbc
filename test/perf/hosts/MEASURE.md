@@ -118,7 +118,7 @@ way to run M02, M05 and M06; it is itself started with nohup.
 | 10:00 to 12:00 | M03 on the whole host (about 35 min), then limited to 2 cores and to 1 core (35 min each; no 8-core run). Poll; meanwhile nothing else may use B. |
 | 12:00 to 13:00 | M01 CPS steps without media (call, carrier-in, carrier-out), pprof taken at the knee (M07). |
 | 13:00 to 14:15 | M02 concurrent G.711 calls up to the limit, pprof at the peak (M07), latency baseline. Decide the soak size. |
-| 14:15 to 14:45 | M04 registrations, then the #170 RSS per CPS run. |
+| 14:15 to 14:45 | M04 registrations, then the RSS per CPS run. |
 | 14:45 to 15:30 | M05 WebRTC. |
 | 15:30 to 16:30 | M06 FreeSWITCH as the switch. Optional if time allows: M03 again on FreeSWITCH (35 min). |
 | 16:30 to 17:00 | Day report: `daily-report.sh`, post to #109. Collect hostmon csvs. |
@@ -398,11 +398,11 @@ run.sh (`PROFILE_AT=4000 test/perf/run.sh -n -s 3500:4250:250:40 -H 2 carrier-in
 stack groups (`goroutine.txt`), heap in use and the top allocators, and what they suggest (syscall cost, GC share, timers). This is the data
 the 80% claim needs. **Duration:** inside M01 and M02 (about 2 minutes of work each).
 
-**The #170 RSS per CPS figure (also here).** The perf-rig note `docs/notes/170-sipgo-tx-linger.md` asks for this run to close the issue:
+**The RSS per CPS figure (also here):**
 
 ```sh
 ssh sbc freesbc-use sipp
-nohup test/perf/run.sh -n -s 1000:3500:500:60 -H 2 carrier-in > results/logs/m07-170-carrier-in.log 2>&1 &
+nohup test/perf/run.sh -n -s 1000:3500:500:60 -H 2 carrier-in > results/logs/m07-rss-carrier-in.log 2>&1 &
 # and the call step test:  test/perf/run.sh -n -u 12000 -s 1000:3500:500:60 -H 2 call
 ```
 
@@ -412,7 +412,7 @@ Compute RSS and goroutines per CPS from `steps.csv` (columns: `rate`, ..., `rss_
 awk -F, 'NR>1 && $4=="pass" {printf "%s cps: rss %.0f MB = %.2f MB/cps, goroutines %s = %.1f per cps\n",$1,$7,$7/$1,$8,$8/$1}' test/perf/out/<run>/steps.csv
 ```
 
-Compare with the pre-v1.6.0 figures (2.3 MB RSS and about 76 goroutines per CPS, 0.8 MB/CPS live heap at 2500 CPS carrier-in).
+Compare with the last published figures (`docs/performance.md`, "Memory, CPS and GOMEMLIMIT").
 A step at 60 s is beyond the 32 s transaction linger, so each step reaches its steady state. The limit is GOMEMLIMIT=6GiB:
 if RSS approaches it, GC CPU rises (say so). **Duration:** about 10 minutes per scenario.
 

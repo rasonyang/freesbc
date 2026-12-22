@@ -21,8 +21,7 @@ type NATForward struct {
 // cannot tell which, so the line says what to do in the proxy layout.
 const wsProxyNote = "ws, only a same-host TLS proxy: do not forward"
 
-// Required renders the line of the REQUIRED forwards list: String, except the
-// ws listener, which carries wsProxyNote instead of its bare label.
+// Required is String for the REQUIRED forwards list, with wsProxyNote for ws.
 func (f NATForward) Required() string {
 	if f.Label == "ws" {
 		return strings.Replace(f.String(), "(ws)", "("+wsProxyNote+")", 1)
@@ -43,21 +42,16 @@ func (f NATForward) String() string {
 	return s
 }
 
-// NATMode reports whether FreeSBC sits behind NAT: the advertised public.ip is
-// not the address public sockets bind (1:1 NAT), or edge.advertise names a
-// port other than a listener's own (port translation). The single-IP layout
-// (SharedSocket) is always NAT mode: it requires public.ip to differ from
-// public.bind. NATMode alone does not say it: it is also true for port
-// translation by itself.
+// NATMode reports whether FreeSBC sits behind NAT: public.ip is not the address
+// public sockets bind (1:1 NAT), or edge.advertise names a port other than a
+// listener's own (port translation). The single-IP layout (SharedSocket) is
+// always NAT mode.
 func (c *Config) NATMode() bool { return c.PublicBind() != c.PublicIP() || c.PortTranslated() }
 
 // NATForwards lists every public port that must be reachable from clients:
-// each configured edge.listen socket (by its advertised port, with the
-// listen port as To when edge.advertise translates it), then the rtp range
-// over UDP, which is never translated. It is nil outside NAT mode. The admin
-// API and a separate private socket are not here: neither binds on
-// public.bind. With a shared socket (SharedSocket) the udp entry is that
-// socket, which the switch uses too.
+// each edge.listen socket by its advertised port, then the rtp range over UDP,
+// which is never translated. It is nil outside NAT mode. The admin API and a
+// separate private socket are not here: neither binds on public.bind.
 func (c *Config) NATForwards() []NATForward {
 	if !c.NATMode() {
 		return nil
@@ -83,9 +77,8 @@ func (c *Config) NATForwards() []NATForward {
 	return out
 }
 
-// NATChecklist is the text `check`, `run` and `init` show for a NAT setup:
-// the advertised endpoints and the port forwards the router needs. It is
-// empty outside NAT mode, and ends with a newline otherwise.
+// NATChecklist is the text `check`, `run` and `init` show for a NAT setup. It
+// is empty outside NAT mode, and ends with a newline otherwise.
 func (c *Config) NATChecklist() string {
 	fw := c.NATForwards()
 	if fw == nil {
@@ -116,10 +109,9 @@ func (c *Config) NATChecklist() string {
 	return b.String()
 }
 
-// SharedSocketNote is the text `check`, `run` and `init` add when one UDP
-// socket serves both sides (SharedSocket). It is empty otherwise, and ends
-// with a newline when not. It states facts only: one socket, the switch
-// identified by its source IP, the forwards.
+// SharedSocketNote is the text `check`, `run` and `init` add in the single-IP
+// layout (SharedSocket). It is empty otherwise, and ends with a newline when
+// not.
 func (c *Config) SharedSocketNote() string {
 	if !c.SharedSocket() {
 		return ""

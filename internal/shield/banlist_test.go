@@ -214,3 +214,10 @@ func TestShieldBansRaceWithAdds(t *testing.T) {
 		t.Fatal("stats")
 	}
 }
+
+// size returns the number of currently-tracked (possibly expired) ban entries.
+func (b *banList[K]) size() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.until)
+}

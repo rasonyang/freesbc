@@ -2,11 +2,9 @@ package admin
 
 import "github.com/freesbc/freesbc/internal/config"
 
-// redactConfig returns a JSON-marshalable view of cfg with the one secret,
-// admin.password_hash, replaced by "***". The view is the config's own
-// shape with JSON-friendly keys: it builds a bespoke map rather than
-// marshaling cfg (which carries yaml: tags, not json:, and holds the live
-// secret) and never mutates cfg.
+// redactConfig returns a JSON view of cfg with the one secret,
+// admin.password_hash, replaced by "***". It builds a map rather than
+// marshaling cfg, which holds the live secret and carries yaml: tags, not json:.
 func redactConfig(cfg *config.Config) any {
 	view := map[string]any{
 		"public":  map[string]any{"ip": cfg.Public.IP, "bind": cfg.Public.Bind},
@@ -47,7 +45,6 @@ func redactConfig(cfg *config.Config) any {
 		v := map[string]any{"address": h.Address, "transport": h.Transport, "capture_id": h.CaptureID,
 			"node_name": h.NodeName, "redact_auth": cfg.HEPRedact()}
 		if h.TLS != nil {
-			// File paths, not key material.
 			v["tls"] = map[string]any{"ca": h.TLS.CA, "cert": h.TLS.Cert, "key": h.TLS.Key}
 		}
 		view["hep"] = v
@@ -64,8 +61,8 @@ func redactConfig(cfg *config.Config) any {
 }
 
 // redactCarriers shows a plain "host[:port]" carrier as that string and any
-// other as a mapping. Certificate and key entries are file paths, not key
-// material, so nothing here is secret.
+// other as a mapping. Certificate and key entries here, as in the tls and hep
+// sections, are file paths, not key material, so nothing is secret.
 func redactCarriers(m map[string]config.CarrierConfig) map[string]any {
 	out := make(map[string]any, len(m))
 	for name, c := range m {

@@ -12,7 +12,6 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// audit: P2-EDG-024
 // Re-INVITE glare: the phone and FreeSWITCH re-INVITE each other at the
 // same time, and each far end answers first in a 183 and then restates the
 // answer in its 200. Each 200 must carry the answer built for ITS OWN
@@ -110,11 +109,11 @@ func TestAuditReInviteGlareKeepsEachAnswer(t *testing.T) {
 		t.Fatalf("answer to FreeSWITCH: %v", err)
 	}
 	if toPhone.Audio.Port != publicPort {
-		t.Errorf("P2-EDG-024 confirmed: the phone's re-INVITE 200 carries port %d, want its public anchor %d (private anchor is %d)",
+		t.Errorf("the phone's re-INVITE 200 carries port %d, want its public anchor %d (private anchor is %d)",
 			toPhone.Audio.Port, publicPort, privatePort)
 	}
 	if toFS.Audio.Port != privatePort {
-		t.Errorf("P2-EDG-024 confirmed: FreeSWITCH's re-INVITE 200 carries port %d, want its private anchor %d (public anchor is %d)",
+		t.Errorf("FreeSWITCH's re-INVITE 200 carries port %d, want its private anchor %d (public anchor is %d)",
 			toFS.Audio.Port, privatePort, publicPort)
 	}
 }

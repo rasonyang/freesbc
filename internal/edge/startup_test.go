@@ -34,7 +34,6 @@ func TestFirstInviteAfterReadyIsForwarded(t *testing.T) {
 	sendAck(t, phone, invite, res, h.publicUDP)
 }
 
-// audit: P2-APP-005
 // The admin call list and the active-call count describe the same set: a
 // confirmed edge dialog is listed, not only counted.
 func TestCallsListsWhatActiveCallsCounts(t *testing.T) {
