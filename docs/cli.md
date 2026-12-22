@@ -229,6 +229,7 @@ Before the write, and with nothing written:
 | The edit is of class `restart`: `apply_needs_restart` for each key, after any `risk`. It cannot be confirmed | 4 |
 | No process answers, or it runs another file | 5 |
 | The process does not watch its file, or a key the command names was changed earlier and still waits for a restart: `apply_needs_restart` | 4 |
+| A staged change that moves the private SIP socket waits for a restart (`private`, or in the single-IP layout `public` or `edge.listen`) and the result would change the switch nodes (`edge.switch`, `edge.switch_carrier_port`) from what the process runs: `apply_needs_restart` for each staged key. A staged change in those sections that leaves the socket where it is, a non-switch edit, and an edit that undoes a switch change the process refused are not refused | 4 |
 
 The class compares with the file, not with the process: an edit that takes back
 a staged restart-only change is refused too. Run it without `--apply`, then ask
@@ -250,8 +251,9 @@ written, there is no rollback, and is always exit `6`:
 An edit that changes nothing (`changed:false`) is judged in the same way on the
 file as it is, so the same command run again answers whether it is live. It
 fails with `written:false`, and needs the watcher only when the file is not
-loaded yet. Changes to other keys that wait for a restart do not fail a command:
-they are the warning `restart_pending`.
+loaded yet. Changes to other keys that wait for a restart do not fail a command, except a
+staged move of the private SIP socket on a switch change above: they are the
+warning `restart_pending`.
 
 ## Commands
 

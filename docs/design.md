@@ -391,11 +391,15 @@ reads every restart-only setting from `edge.Server.boot`, never from the store,
 and the admin server holds its startup config.
 
 `Watch` is the only writer of `config.ReloadStatus`, one whole outcome per
-lock, so a reader never sees one reload's hash with another's result. A failed
-reload leaves `SHA256` and the restart-only list as they were, because the
-snapshot did not change; one published but not fully applied has `SHA256` equal
-to `FailedSHA256`. It is exposed as `reload` in `GET /api/status`
-(`docs/config.md`, "Reload classes").
+lock, so a reader never sees one reload's hash with another's result. Beside
+`RestartRequired` it records `PrivateSocketRestart`
+(`config.PrivateSocketChanges`, `internal/config/restart.go`), the subset of
+staged keys that move the private SIP socket (`Config.PrivateAddr`), which
+`applier.precheck` (`internal/app/runtimectl.go`) uses to refuse `--apply`
+switch edits before writing. A failed reload leaves `SHA256` and both lists as
+they were, because the snapshot did not change; one published but not fully
+applied has `SHA256` equal to `FailedSHA256`. It is exposed as `reload` in
+`GET /api/status` (`docs/config.md`, "Reload classes").
 
 ### 4.5 Shutdown
 
@@ -2823,7 +2827,7 @@ array, never `null`.
 | `/api/login` (**no auth**; POST) | takes JSON `{"password"}`, at most 4 KiB. **204** with `Set-Cookie: freesbc_session`; 401 with no `WWW-Authenticate` for a wrong password; 429 over the limiter's budget; 400 for a malformed or oversized body, which is not counted as a failure |
 | `/api/logout` (**no auth**; POST) | idempotent: deletes the session the cookie names, if any, and clears the cookie; always **204** |
 | `/metrics` (any method) | Prometheus text |
-| `/api/status` (any method) | `{"pid","config_path","version","started","ready","uptime_seconds","active_calls","ports":{"in_use","total"},"listeners":[…],"listener_info":[{"transport","bind","advertised","private","shared"}],"reload":{…}}`. `config_path` is absolute, symlinks not resolved; `ready` is true once the edge serves every socket (§4.3); the listeners are the sockets the edge bound, not the reloaded config's. In the single-IP layout the udp listener has `shared: true` and there is no private entry. `reload` is `{"last_ok","restart_required","last_error","last_error_at","sha256","failed_sha256","problems":[{"code","key","message","line"}],"watching"}` (§4.4): the times and `last_error` are null until they apply, and `sha256`, `failed_sha256` and a problem's `key` and `line` are left out without a value |
+| `/api/status` (any method) | `{"pid","config_path","version","started","ready","uptime_seconds","active_calls","ports":{"in_use","total"},"listeners":[…],"listener_info":[{"transport","bind","advertised","private","shared"}],"reload":{…}}`. `config_path` is absolute, symlinks not resolved; `ready` is true once the edge serves every socket (§4.3); the listeners are the sockets the edge bound, not the reloaded config's. In the single-IP layout the udp listener has `shared: true` and there is no private entry. `reload` is `{"last_ok","restart_required","private_socket_restart","last_error","last_error_at","sha256","failed_sha256","problems":[{"code","key","message","line"}],"watching"}` (§4.4): the times and `last_error` are null until they apply, and `sha256`, `failed_sha256` and a problem's `key` and `line` are left out without a value |
 | `/api/calls` (any method) | array of `{"id","call_id","from","to","started","duration_seconds"}`, the confirmed dialogs `active_calls` counts. `from`/`to`, caller first, are `edge:public` / `edge:private` for a client call and `carrier:<name>` / `switch:<ip:port>` for a carrier call |
 | `/api/tls` | `{"loaded": false}` when no listener loaded the `tls` pair; else `{"loaded": true,"subject","sans","issuer","not_before","not_after","key_type","key_size","key_curve","fingerprint_sha256","cert_file","key_file","loaded_at","listeners" (`tls`, `wss`, `admin`),"days_to_expiry" (truncated toward zero, negative once expired),"expired","expiring_soon" (under 30 days, not expired),"disk_differs","disk_error"}`. The two disk fields are the cached outcome of the edge's 10-minute check. Never the key or PEM |
 | `/api/registrations` | `?user=&limit=&offset=`: `{"items":[{"aor","user","transport","source","client"?,"expires_in" (seconds)}],"total","limit","offset"}`, sorted by AoR, source, transport. `client` is present only for a client address a same-host proxy reported. `user` is a case-insensitive substring of the user part (at most 256 bytes); `limit` defaults to 100 and is clamped to 1000; a bad value is 400; `total` counts the matches. No Contact, token or Call-ID |
