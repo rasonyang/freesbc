@@ -227,6 +227,8 @@ systemctl enable --now freesbc
 journalctl -u freesbc -f
 ```
 
+On a node of an active/standby pair, do not `enable` the service: the failover manager starts it ([two-node.md](two-node.md)).
+
 `check --deploy --local-addresses` opens the TLS certificates and keys, carrier CA files and HEP TLS files the way `run` will, prints each certificate's subject, SANs, issuer and expiry (an expired one is an error, one under 30 days a warning), and checks `public.bind` and `private.ip` are assigned to this host. It binds no configured port and contacts no peer (an unaliased 127/8 address is probed with a bind on an ephemeral port, as `run` does), so it is safe next to a running instance; run it on the target host, as the `freesbc` user to prove the service can read the files (`sudo -u freesbc`). On Linux it also notes, without failing, a `net.core.rmem_max` or `wmem_max` below what the UDP SIP sockets request (see [UDP socket buffers](#udp-socket-buffers)). Plain `check` opens none of this, and a bad path would otherwise turn into a restart loop under `Restart=on-failure`. The config and any TLS cert and key it names must be readable by the `freesbc` group (`root:freesbc`, mode 0640), so the service can read but not change its own config. `init` writes mode 0600 owned by root, hence the `chown` and `chmod`. To start from the annotated `freesbc.example.yaml` instead of `init`, install it in place with `install -m 0640 -o root -g freesbc freesbc.example.yaml /etc/freesbc/freesbc.yaml` and edit the addresses.
 
 ### Environment file
@@ -257,7 +259,7 @@ On SIGINT or SIGTERM FreeSBC refuses new calls (`503` + `Retry-After: 30`), send
 
 ## Restart and upgrade on one node
 
-Use this for an upgrade, a rollback, or a restart-only config change (everything except `shield.*`, `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` and `edge.carrier_sources`) when there is one FreeSBC. A renewed top-level `tls` certificate at the same file paths does not need a restart: FreeSBC picks it up automatically within 10 minutes. With two nodes the other one takes the new calls during the drain: see "Rolling restart" in [two-node.md](two-node.md#rolling-restart).
+Use this for an upgrade, a rollback, or a restart-only config change (everything except `shield.*`, `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` and `edge.carrier_sources`) when there is one FreeSBC. A renewed top-level `tls` certificate at the same file paths does not need a restart: FreeSBC picks it up automatically within 10 minutes. With a standby node, switch over instead: see [Planned switchover and upgrades](two-node.md#planned-switchover-and-upgrades).
 
 What the drain does on one node ([edge.md](edge.md#admission-and-abuse-controls), Drain mode):
 
