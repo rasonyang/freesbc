@@ -47,12 +47,13 @@ Rules:
   `line` and `column` (1-based; `column` counts characters, not bytes) refer to
   the YAML file on disk and are omitted when not applicable. YAML parser and
   strict-decode errors (`yaml_syntax`, `unknown_key`) carry `line` and `column`
-  without `key`; custom unmarshaler errors and a recovered decoder panic map to
-  `invalid_config` without `line` or `column` (`config.Problems`,
-  `internal/config/problems.go`); validation and `${VAR}` errors carry `key`
-  and the `line` of that key, without `column`. A key that is not itself in the
-  file has no `line`, even when its section is there (`withLines`,
-  `internal/app/apperr.go`).
+  without `key`; `edge.carriers` entry decode errors map to `invalid_config`
+  with `key` and `line` without `column`, while other custom unmarshaler errors
+  and a recovered decoder panic map to `invalid_config` without `line` or
+  `column` (`config.Problems`, `internal/config/problems.go`); validation and
+  `${VAR}` errors carry `key` and the `line` of that key, without `column`. A
+  key that is not itself in the file has no `line`, even when its section is
+  there (`withLines`, `internal/app/apperr.go`).
 - Times are RFC 3339 UTC to the second; durations are whole seconds in
   `*_seconds` fields.
 - No error message or deploy finding carries an excerpt of the config file or
