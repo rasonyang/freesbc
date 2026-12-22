@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -381,8 +382,12 @@ func TestProblemLines(t *testing.T) {
 	if ps := Problems(err); len(ps) != 1 || ps[0].Line != 4 {
 		t.Errorf("edge.switch: got %#v, want line 4", ps)
 	}
-	// The two messages name a key, which holds while each type has one.
-	for typ, want := range map[reflect.Type]string{reflect.TypeFor[Duration](): "shield.ban", reflect.TypeFor[PortRange](): "rtp"} {
+	// These types name a config key directly, which holds while each has one.
+	for typ, want := range map[reflect.Type]string{
+		reflect.TypeFor[Duration]():   "shield.ban",
+		reflect.TypeFor[PortRange]():  "rtp",
+		reflect.TypeFor[CarrierMap](): "edge.carriers",
+	} {
 		var got []string
 		var walk func([]SchemaKey)
 		walk = func(keys []SchemaKey) {
@@ -398,6 +403,162 @@ func TestProblemLines(t *testing.T) {
 			t.Errorf("keys of type %s: %v, want only %s", typ, got, want)
 		}
 	}
+}
+
+// TestCarrierProblemLines checks that an edge.carriers entry decode error
+// gives a line of the config file (never a position relative to the entry),
+// names the entry and what is wrong, and does not echo secret values.
+func TestCarrierProblemLines(t *testing.T) {
+	posRe := regexp.MustCompile(`\[\d+:\d+\]`)
+	const base = "public: { ip: 203.0.113.7 }\n" +
+		"private: { ip: 10.77.0.2 }\n" +
+		"edge:\n" +
+		"  switch: [10.77.0.10:5060]\n" +
+		"  listen: { udp: 5060 }\n" +
+		"  carriers:\n" +
+		"    first: sip.example.com\n"
+	baseLines := strings.Count(base, "\n") // 7
+
+	cases := []struct {
+		name    string
+		tail    string
+		key     string
+		line    int
+		wantMsg string
+	}{
+		{
+			name:    "unknown field",
+			tail:    "    second:\n      host: sip.example.net\n      prot: tcp\n",
+			key:     "edge.carriers.second",
+			line:    baseLines + 3,
+			wantMsg: `unknown field "prot"`,
+		},
+		{
+			name:    "wrong field type",
+			tail:    "    second:\n      host: sip.example.net\n      transport: [1]\n",
+			key:     "edge.carriers.second.transport",
+			line:    baseLines + 3,
+			wantMsg: "want a string",
+		},
+		{
+			name:    "wrong field type does not repeat value",
+			tail:    "    second:\n      host: sip.example.net\n      transport: [hunter2]\n",
+			key:     "edge.carriers.second.transport",
+			line:    baseLines + 3,
+			wantMsg: "want a string",
+		},
+		{
+			name:    "neither string nor mapping",
+			tail:    "    second: [1, 2]\n",
+			key:     "edge.carriers.second",
+			line:    baseLines + 1,
+			wantMsg: `want "host[:port]" or a mapping`,
+		},
+		{
+			name:    "neither string nor mapping does not repeat value",
+			tail:    "    second: [hunter2]\n",
+			key:     "edge.carriers.second",
+			line:    baseLines + 1,
+			wantMsg: `want "host[:port]" or a mapping`,
+		},
+		{
+			name:    "wrong field type (snake_case)",
+			tail:    "    second:\n      host: sip.example.net\n      ca_file: { a: 1 }\n",
+			key:     "edge.carriers.second.ca_file",
+			line:    baseLines + 3,
+			wantMsg: "want a string",
+		},
+		{
+			name:    "invalid carrier name keeps field name",
+			tail:    "    \"bad name\":\n      host: sip.example.net\n      transport: [1]\n",
+			key:     "edge.carriers",
+			line:    baseLines + 3,
+			wantMsg: "transport: want a string",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := Parse([]byte(base + c.tail))
+			if err == nil {
+				t.Fatal("want error")
+			}
+			text, ps := reloadFailure(err)
+			if len(ps) != 1 {
+				t.Fatalf("got %#v, want 1 problem", ps)
+			}
+			p := ps[0]
+			if p.Code != CodeInvalidConfig || p.Key != c.key || p.Line != c.line || p.Column != 0 {
+				t.Errorf("got %#v, want code=%q key=%q line=%d col=0", p, CodeInvalidConfig, c.key, c.line)
+			}
+			if !strings.Contains(p.Message, c.wantMsg) {
+				t.Errorf("message %q does not contain %q", p.Message, c.wantMsg)
+			}
+			for label, s := range map[string]string{"err": err.Error(), "problem": p.Message, "reload": text} {
+				if posRe.MatchString(s) {
+					t.Errorf("%s contains relative position: %q", label, s)
+				}
+				if strings.Contains(s, "hunter2") {
+					t.Errorf("%s repeats secret value: %q", label, s)
+				}
+			}
+			wantPrefix := "line "
+			if !strings.HasPrefix(text, wantPrefix) || !strings.Contains(text, c.key) {
+				t.Errorf("reload text = %q, want file line and key %q", text, c.key)
+			}
+		})
+	}
+
+	t.Run("duplicate key in carrier mapping keeps file lines", func(t *testing.T) {
+		src := base + "    second:\n      host: sip.example.net\n      host: sip.other.net\n"
+		_, err := Parse([]byte(src))
+		if err == nil {
+			t.Fatal("want error")
+		}
+		ps := Problems(err)
+		if len(ps) != 1 || ps[0].Code != CodeYAMLSyntax || ps[0].Line != baseLines+3 {
+			t.Fatalf("got %#v, want yaml_syntax at line %d", ps, baseLines+3)
+		}
+	})
+
+	t.Run("aliased bad entry keeps anchor file line", func(t *testing.T) {
+		src := "public: { ip: 203.0.113.7 }\n" +
+			"private: { ip: 10.77.0.2 }\n" +
+			"edge:\n" +
+			"  switch: &sw [10.77.0.10:5060]\n" +
+			"  listen: { udp: 5060 }\n" +
+			"  carriers:\n" +
+			"    first: sip.example.com\n" +
+			"    second: *sw\n"
+		_, err := Parse([]byte(src))
+		if err == nil {
+			t.Fatal("want error")
+		}
+		ps := Problems(err)
+		if len(ps) != 1 || ps[0].Code != CodeInvalidConfig || ps[0].Key != "edge.carriers.second" || ps[0].Line != 4 {
+			t.Fatalf("got %#v, want key edge.carriers.second line 4", ps)
+		}
+		if posRe.MatchString(err.Error()) || posRe.MatchString(ps[0].Message) {
+			t.Errorf("contains relative position: err=%q msg=%q", err.Error(), ps[0].Message)
+		}
+	})
+
+	t.Run("non-mapping edge.carriers stays top-level decode error", func(t *testing.T) {
+		src := "public: { ip: 203.0.113.7 }\n" +
+			"private: { ip: 10.77.0.2 }\n" +
+			"edge:\n" +
+			"  switch: [10.77.0.10:5060]\n" +
+			"  listen: { udp: 5060 }\n" +
+			"  carriers: [1, 2]\n"
+		_, err := Parse([]byte(src))
+		if err == nil {
+			t.Fatal("want error")
+		}
+		ps := Problems(err)
+		if len(ps) != 1 || ps[0].Code != CodeYAMLSyntax || ps[0].Line != 6 {
+			t.Fatalf("got %#v, want yaml_syntax at line 6", ps)
+		}
+	})
 }
 
 // TestValidationMessagesHaveLabel checks every validation failure path produces
