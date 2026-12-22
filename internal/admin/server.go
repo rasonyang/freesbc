@@ -34,11 +34,13 @@ import (
 
 // Call is one active call: plain metadata, no SIP dialog or media session.
 type Call struct {
-	ID            string // admin call ID, distinct from the SIP Call-ID
-	CallID        string // A-leg SIP Call-ID, for correlating with traces
-	FromPeer      string
-	ToPeer        string
-	StartUnixNano int64
+	ID                                string // admin call ID, distinct from the SIP Call-ID
+	CallID                            string // A-leg SIP Call-ID, for correlating with traces
+	FromPeer                          string
+	ToPeer                            string
+	StartUnixNano                     int64
+	PublicRTPTarget, PrivateRTPTarget string
+	PublicRTPPort, PrivateRTPPort     int
 }
 
 // ShieldStats is the shield's activity snapshot.

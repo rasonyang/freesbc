@@ -591,8 +591,10 @@ type CallRecord struct {
 	ID     string
 	CallID string
 	// From/To are the planes the caller and the callee are on.
-	From, To      string
-	StartUnixNano int64
+	From, To                          string
+	StartUnixNano                     int64
+	PublicRTPTarget, PrivateRTPTarget string
+	PublicRTPPort, PrivateRTPPort     int
 }
 
 func (t *dialogTable) calls() []CallRecord {
@@ -616,9 +618,13 @@ func (t *dialogTable) calls() []CallRecord {
 					from, to = "switch:"+d.route.privateRemote, "carrier:"+d.carrier
 				}
 			}
+			_, publicTarget, publicPort := d.media.mediaAddress(planePublic)
+			_, privateTarget, privatePort := d.media.mediaAddress(planePrivate)
 			out = append(out, CallRecord{
 				ID: "edge:" + d.callID + ";" + d.callerTag, CallID: d.callID,
 				From: from, To: to, StartUnixNano: d.confirmedAt.UnixNano(),
+				PublicRTPTarget: publicTarget, PrivateRTPTarget: privateTarget,
+				PublicRTPPort: publicPort, PrivateRTPPort: privatePort,
 			})
 		}
 	}

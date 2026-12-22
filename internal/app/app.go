@@ -212,6 +212,8 @@ func adminDeps(edgeSrv *edge.Server, version string, running *config.Config, sto
 			for _, r := range edgeSrv.Calls() {
 				out = append(out, admin.Call{
 					ID: r.ID, CallID: r.CallID, FromPeer: r.From, ToPeer: r.To, StartUnixNano: r.StartUnixNano,
+					PublicRTPTarget: r.PublicRTPTarget, PrivateRTPTarget: r.PrivateRTPTarget,
+					PublicRTPPort: r.PublicRTPPort, PrivateRTPPort: r.PrivateRTPPort,
 				})
 			}
 			return out

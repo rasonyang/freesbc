@@ -147,12 +147,16 @@ func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 		for _, c := range s.deps.Calls() {
 			start := time.Unix(0, c.StartUnixNano)
 			out = append(out, map[string]any{
-				"id":               c.ID,
-				"call_id":          c.CallID,
-				"from":             c.FromPeer,
-				"to":               c.ToPeer,
-				"started":          start.Format(time.RFC3339),
-				"duration_seconds": int(now.Sub(start).Seconds()),
+				"id":                 c.ID,
+				"call_id":            c.CallID,
+				"from":               c.FromPeer,
+				"to":                 c.ToPeer,
+				"started":            start.Format(time.RFC3339),
+				"duration_seconds":   int(now.Sub(start).Seconds()),
+				"public_rtp_target":  c.PublicRTPTarget,
+				"private_rtp_target": c.PrivateRTPTarget,
+				"public_rtp_port":    c.PublicRTPPort,
+				"private_rtp_port":   c.PrivateRTPPort,
 			})
 		}
 	}
