@@ -91,6 +91,14 @@ type envFileError struct {
 
 func (e *envFileError) Error() string { return e.msg }
 
+// bcryptText matches a bcrypt hash wherever it stands. It stops at a
+// backslash, so masking quoted text breaks no escape.
+var bcryptText = regexp.MustCompile(`\$2[a-z]?\$[^\s"',}\]\\]*`)
+
+// MaskHashes replaces every bcrypt hash in s with ***. A message can repeat
+// a value, and a password hash can be given to any key by mistake.
+func MaskHashes(s string) string { return bcryptText.ReplaceAllLiteralString(s, "***") }
+
 // configLabelRe matches a dotted config key label such as "public.ip",
 // "edge.switch[0]" or "edge.carriers.acme.transport".
 var configLabelRe = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[A-Za-z0-9._-]+|\[\d+\])*$`)
@@ -102,6 +110,36 @@ func splitLabel(s string) (key, msg string, ok bool) {
 		return "", s, false
 	}
 	return k, rest, true
+}
+
+// reloadFailure is what a running process keeps, logs and reports for a
+// failed reload: the problems of err with every password hash masked, and a
+// text built from them, so free of the file excerpt err itself carries. The
+// text keeps what wraps the validation lines (ValidateReload says there what
+// the file does not fit).
+func reloadFailure(err error) (text string, problems []Problem) {
+	problems = Problems(err)
+	parts := make([]string, len(problems))
+	for i := range problems {
+		p := &problems[i]
+		p.Key, p.Message = MaskHashes(p.Key), MaskHashes(p.Message)
+		s := p.Message
+		if p.Key != "" {
+			s = p.Key + ": " + s
+		}
+		if p.Line > 0 {
+			s = fmt.Sprintf("line %d: %s", p.Line, s)
+		}
+		parts[i] = s
+	}
+	text = strings.Join(parts, "; ")
+	var ve *validationError
+	if errors.As(err, &ve) {
+		if context, ok := strings.CutSuffix(err.Error(), ve.Error()); ok && context != "" {
+			text = MaskHashes(strings.TrimSpace(context)) + " " + text
+		}
+	}
+	return text, problems
 }
 
 // Problems extracts structured problems from any error returned by Load,

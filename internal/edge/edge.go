@@ -168,8 +168,8 @@ type Server struct {
 
 	// ready is closed once every listener is bound and served, and every
 	// UDP listener is in sipgo's connection pool (see awaitUDPServing).
-	// Nothing in production waits on it; it is the happens-before edge the
-	// tests use to read srv and client safely.
+	// Ready reports it; it is also the happens-before edge the tests use to
+	// read srv and client safely.
 	ready chan struct{}
 
 	// early counts, per public source IP, the INVITEs this proxy has taken
@@ -781,6 +781,16 @@ func (s *Server) pruneExpiredRegistrations() int {
 	n := s.loc.Prune()
 	s.metrics.SetRegistrations(s.loc.Count())
 	return n
+}
+
+// Ready reports whether Run has bound every socket and is serving it.
+func (s *Server) Ready() bool {
+	select {
+	case <-s.ready:
+		return true
+	default:
+		return false
+	}
 }
 
 // Run binds every listener and blocks until ctx is cancelled. It returns

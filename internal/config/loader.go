@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 
@@ -20,6 +22,29 @@ func LoadWithEnv(path string, lookup func(string) (string, bool)) (*Config, erro
 		return nil, err
 	}
 	return ParseWithEnv(data, lookup)
+}
+
+// LoadSnapshot reads the file at path once and parses those bytes, so sum,
+// their Sum, always belongs to the config or the error returned with it. sum
+// is empty when the file could not be read. It is what startup and the
+// watcher load through. A panic in the parser is an error (noPanic).
+func LoadSnapshot(path string) (cfg *Config, sum string, err error) {
+	data, err := ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+	err = noPanic("config parser", func() (err error) {
+		cfg, err = Parse(data)
+		return err
+	})
+	return cfg, Sum(data), err
+}
+
+// Sum is the SHA-256 of a config file's bytes in lower-case hex, the form
+// /api/status and the reload log lines give it in.
+func Sum(data []byte) string {
+	h := sha256.Sum256(data)
+	return hex.EncodeToString(h[:])
 }
 
 // ReadFile reads the config file at path without parsing it. Its error is

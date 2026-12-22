@@ -121,8 +121,9 @@ func statusReload(t *testing.T, s *Server) map[string]any {
 	return rl
 }
 
-// With no Reload dep the reload object is still present, with an empty
-// (never null) restart_required and null times and error.
+// With no Reload and Ready deps the reload object is still present, with empty
+// (never null) lists, null times and error and no hashes, and the process is
+// not ready.
 func TestAPIStatusReloadNilDeps(t *testing.T) {
 	rl := statusReload(t, testServer(t))
 	keys, ok := rl["restart_required"].([]any)
@@ -132,6 +133,32 @@ func TestAPIStatusReloadNilDeps(t *testing.T) {
 	for _, k := range []string{"last_ok", "last_error", "last_error_at"} {
 		if v, present := rl[k]; !present || v != nil {
 			t.Errorf("%s = %#v, want null", k, v)
+		}
+	}
+	for _, k := range []string{"sha256", "failed_sha256"} {
+		if v, present := rl[k]; present {
+			t.Errorf("%s = %#v, want it left out", k, v)
+		}
+	}
+	if p, ok := rl["problems"].([]any); !ok || len(p) != 0 || rl["watching"] != false {
+		t.Errorf("problems = %#v, watching = %#v, want [] and false", rl["problems"], rl["watching"])
+	}
+}
+
+func TestAPIStatusReadyAndStarted(t *testing.T) {
+	ready := false
+	deps := emptyDeps()
+	deps.Ready = func() bool { return ready }
+	s := newTestServer(t, deps)
+	s.started = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, want := range []bool{false, true} {
+		ready = want
+		var st StatusResponse
+		if err := json.Unmarshal(authGET(t, s, "/api/status"), &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.Ready != want || st.Started != "2026-01-02T03:04:05Z" {
+			t.Errorf("ready = %v, started = %q, want %v and the server's start", st.Ready, st.Started, want)
 		}
 	}
 }

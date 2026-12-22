@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/freesbc/freesbc/internal/config"
 	"github.com/freesbc/freesbc/internal/yamledit"
 )
 
@@ -123,10 +124,6 @@ const plainWord = `(?:\$\{[^}]*\}|[^\s,}#])(?:\$\{[^}]*\}|[^\s,}])*`
 var (
 	passwordHashPath = yamledit.KeyPath("admin", "password_hash")
 
-	// bcryptText matches a bcrypt hash wherever it stands, also in a comment
-	// or on the command line. It stops at a backslash, so masking quoted text
-	// breaks no escape.
-	bcryptText = regexp.MustCompile(`\$2[a-z]?\$[^\s"',}\]\\]*`)
 	// passwordHashComment matches a password_hash value in a comment, where
 	// nothing says how far it goes: to the end of the line.
 	passwordHashComment = regexp.MustCompile(`((?:^|\s)#.*?password_hash["']?\s*:\s*)\S.*`)
@@ -136,7 +133,7 @@ var (
 	passwordHashText = regexp.MustCompile(`(password_hash["']?\s*:\s*)("[^"]*"|'[^']*'|` + plainWord + `(?:\s+` + plainWord + `)*)`)
 )
 
-func maskHashes(s string) string { return bcryptText.ReplaceAllLiteralString(s, secretMask) }
+func maskHashes(s string) string { return config.MaskHashes(s) }
 
 // maskedLines splits src into lines that show no admin password hash.
 func maskedLines(src []byte) []string {

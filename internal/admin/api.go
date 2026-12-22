@@ -22,21 +22,40 @@ type StatusPorts struct {
 }
 
 // StatusReload is the "reload" object of /api/status. Times are RFC3339 UTC;
-// last_ok, last_error and last_error_at are null until they apply, and
-// restart_required is always an array.
+// last_ok, last_error and last_error_at are null until they apply,
+// restart_required and problems are always arrays, and sha256 and
+// failed_sha256 are left out without a value.
 type StatusReload struct {
 	LastOK          *string  `json:"last_ok"`
 	RestartRequired []string `json:"restart_required"`
 	LastError       *string  `json:"last_error"`
 	LastErrorAt     *string  `json:"last_error_at"`
+	// SHA256 is the hex SHA-256 of the file behind the running config;
+	// FailedSHA256 that of the file the last failed reload read.
+	SHA256       string          `json:"sha256,omitempty"`
+	FailedSHA256 string          `json:"failed_sha256,omitempty"`
+	Problems     []ReloadProblem `json:"problems"`
+	Watching     bool            `json:"watching"`
+}
+
+// ReloadProblem is one entry of reload.problems: a config.Problem of the last
+// failed reload. Line is set for a decode error.
+type ReloadProblem struct {
+	Code    string `json:"code"`
+	Key     string `json:"key,omitempty"`
+	Message string `json:"message"`
+	Line    int    `json:"line,omitempty"`
 }
 
 // StatusResponse is the /api/status response, shared by the server handler and
 // ControlClient.
 type StatusResponse struct {
-	PID           int          `json:"pid"`
-	ConfigPath    string       `json:"config_path"`
-	Version       string       `json:"version"`
+	PID        int    `json:"pid"`
+	ConfigPath string `json:"config_path"`
+	Version    string `json:"version"`
+	// Started is the instant UptimeSeconds counts from, RFC3339 UTC.
+	Started       string       `json:"started"`
+	Ready         bool         `json:"ready"`
 	UptimeSeconds int          `json:"uptime_seconds"`
 	ActiveCalls   int          `json:"active_calls"`
 	Ports         StatusPorts  `json:"ports"`
@@ -46,7 +65,16 @@ type StatusResponse struct {
 }
 
 func reloadResponse(st config.ReloadStatus) StatusReload {
-	b := StatusReload{RestartRequired: append([]string{}, st.RestartRequired...)}
+	b := StatusReload{
+		RestartRequired: append([]string{}, st.RestartRequired...),
+		SHA256:          st.SHA256,
+		FailedSHA256:    st.FailedSHA256,
+		Problems:        []ReloadProblem{},
+		Watching:        st.Watching,
+	}
+	for _, p := range st.Problems {
+		b.Problems = append(b.Problems, ReloadProblem{Code: p.Code, Key: p.Key, Message: p.Message, Line: p.Line})
+	}
 	if !st.LastOK.IsZero() {
 		t := st.LastOK.UTC().Format(time.RFC3339)
 		b.LastOK = &t
@@ -95,10 +123,16 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Reload != nil {
 		rs = s.deps.Reload()
 	}
+	var ready bool
+	if s.deps.Ready != nil {
+		ready = s.deps.Ready()
+	}
 	writeJSON(w, StatusResponse{
 		PID:           os.Getpid(),
 		ConfigPath:    s.cfgPath,
 		Version:       s.deps.Version,
+		Started:       s.started.UTC().Format(time.RFC3339),
+		Ready:         ready,
 		UptimeSeconds: int(time.Since(s.started).Seconds()),
 		ActiveCalls:   activeCalls,
 		Ports:         StatusPorts{InUse: inUse, Total: total},
