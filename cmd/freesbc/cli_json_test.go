@@ -701,6 +701,13 @@ Usage:
         (KEY=- reads the value from one line of stdin)
   freesbc config unset KEY... [-c freesbc.yaml] [--if-exists] [--dry-run]
         [--confirm-risk CODE[,CODE]]   remove keys or sections the same way
+  freesbc status [-c freesbc.yaml] [--wait DURATION]
+        is the running process ready, in sync with the file, draining, healthy
+  freesbc reload [-c freesbc.yaml] [--wait DURATION]
+        has the running process loaded the file on disk (it reloads by itself)
+  freesbc drain [status|on|off] [-c freesbc.yaml]   refuse new carrier calls, or stop refusing
+        [--wait DURATION]   with on: wait until no call is active
+        status, reload and drain also take [--socket PATH] [--timeout DURATION]
   freesbc version                   print the version and exit
   freesbc hash-password             print a bcrypt hash for admin.password_hash
                                     (prompts on a terminal, else reads one line of stdin)

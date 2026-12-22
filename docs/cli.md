@@ -95,9 +95,10 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 
 | Code | Meaning |
 |---|---|
-| `restart_pending` | The edit changes restart-only keys; a running process keeps its startup values until it restarts |
+| `restart_pending` | The edit changes restart-only keys, or the loaded file does (`reload`); a running process keeps its startup values until it restarts |
 | `reload_rejected` | With `restart_pending`: the edit changes switch or carrier keys together with a restart-only key they depend on, such as `private.ip`. A process that started with the previous file refuses the new one as a whole, so neither this edit nor a later one takes effect, `shield` keys included, until it restarts or the edit is undone |
 | `base_invalid` | The file does not validate. An edit: it did not before the edit, so the reload class is `unknown`. `config get`: the default of a key the file does not have is unknown |
+| `version_mismatch` | `status`: the process runs another version than the binary asking |
 | a risk code | A risk let through with `--confirm-risk` |
 
 ### Common flags
@@ -106,7 +107,10 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 |---|---|---|
 | `-h`, `--help` | all commands | Print usage and exit `0` |
 | `--json` | all commands except `run`, `skill`, `hash-password` | Emit one compact JSON line on `stdout`; unknown flag (text exit `2`) on `run`, `skill`, `hash-password` |
-| `-c FILE` | `run`, `check`, `init`, `config` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
+| `-c FILE` | `run`, `check`, `init`, `config`, `status`, `reload`, `drain` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
+| `--socket PATH` | `status`, `reload`, `drain` | The control socket of the process ([below](#commands-that-ask-the-running-process)) |
+| `--timeout DURATION` | `status`, `reload`, `drain` | Time one request may take (default `5s`) |
+| `--wait DURATION` | `status`, `reload`, `drain on` | Poll, and bound the whole command (default: ask once) |
 | `--control-socket PATH\|off` | `run` | Local control socket path, or `off` to disable (also `FREESBC_CONTROL_SOCKET`) |
 | `--env-file FILE` | `check`, `config` | Load `KEY=VALUE` variables for `${VAR}` expansion without exporting them into the process environment |
 | `--dry-run` | `init`, `config set`, `config unset` | Do everything but the write; an edit shows its diff |
@@ -367,6 +371,96 @@ Remove keys or whole sections in one edit (`configUnsetCmd`,
 `cmd/freesbc/cli_config.go`; `app.ConfigUnset`, `internal/app/configkeys.go`). A
 key the file does not have is `not_found` (exit `3`) and nothing is written;
 `--if-exists` accepts it. `result` adds `unset`, the list of keys removed.
+
+### Commands that ask the running process
+
+`status`, `reload` and `drain` ask the process over its
+[control socket](#freesbc-run), so they need no `admin:` section and no
+password, and run as root or as the user `freesbc` runs as (`runtimeFlags`,
+`cmd/freesbc/cli_runtime.go`; use cases in `internal/app/runtimectl.go`). They
+do not parse the config: `-c` names the instance, and `status` and `reload`
+hash its bytes to compare them with what the process loaded.
+
+- **Socket:** `--socket PATH`; else `FREESBC_CONTROL_SOCKET`; else
+  `/run/freesbc/control.sock` and then `.<config base name>.sock` beside the
+  absolute `-c` path, tried in that order on every attempt
+  (`admin.ControlSocketCandidates`, `internal/admin/controlsocket.go`).
+- **Instance:** a process is used only when the `config_path` it reports and
+  `-c` are the same file. A `-c` file that does not exist matches nothing.
+- **Exit 5** for all three: `not_running`, `no_response`, `permission_denied`
+  (run as root or as the service user) and `instance_mismatch` (the message
+  names the file the process runs).
+- **`--wait DURATION`** asks again every 200 ms until the command's condition
+  holds, through failures to reach the process, so a process that starts later
+  is found. It bounds the whole command, also when the process accepts the
+  connection and never answers; only `status`, once it has seen `ready`, reads
+  the rest under `--timeout` alone. Without it the command asks once.
+- A member a process does not send is never good news: without `ready` it is
+  not ready, without `sha256` not in sync.
+
+### `freesbc status`
+
+```sh
+freesbc status [-c freesbc.yaml] [--wait DURATION] [--socket PATH] [--timeout DURATION] [--json]
+```
+
+Report the running process (`app.Status`, `internal/app/runtimectl.go`). JSON
+`result` (`StatusResult`):
+
+| Member | Meaning |
+|---|---|
+| `version` | The version of the process |
+| `binary_version` | The version of this binary, only when it differs (warning `version_mismatch`) |
+| `pid`, `started`, `uptime_seconds`, `config_path` | The process |
+| `ready` | Every SIP socket is bound and served |
+| `draining`, `active_calls` | [Drain](#freesbc-drain) state and confirmed calls |
+| `ports` | `{in_use, total}` RTP port pairs |
+| `registrations` | Live client bindings |
+| `health` | `status` (`ok`, `degraded`, `critical`) and `conditions`, the ids of at most 10 active conditions, worst first |
+| `reload` | `in_sync` (the process has loaded the file on disk), `watching` (it loads edits), `last_ok` (left out before the first reload), `restart_required` |
+
+Exit 0 says the process answered, not that it is well: read `ready`, `health`
+and `reload.in_sync`. With `--wait` the command returns once `ready` is true.
+When the time runs out it is the exit 5 error if nothing answered, and
+`wait_timeout` (exit 6) if the process answered but is not ready.
+
+### `freesbc reload`
+
+```sh
+freesbc reload [-c freesbc.yaml] [--wait DURATION] [--socket PATH] [--timeout DURATION] [--json]
+```
+
+Say whether the running process has loaded the file that is on disk now
+(`app.Reload`, `internal/app/runtimectl.go`). It triggers nothing: the watcher
+loads the file when it changes, about 200 ms after the write.
+
+| Outcome | Exit |
+|---|---|
+| Loaded. `result` is `status`'s `reload` object. Loaded is not live: when `restart_required` is not empty, the warning `restart_pending` names the keys | 0 |
+| The process read these bytes and refused them, or published them and did not apply all of them: `reload_failed` first, then the process's problems with their own codes, keys and lines | 6 |
+| Neither: `not_in_sync`. The hint says so when the watcher is not running, and then only a restart loads the file | 6 |
+
+Without `--wait` the answer is immediate, so right after an edit it can be
+`not_in_sync`. With `--wait` the command polls until the process has loaded or
+refused the file, and is `not_in_sync` when the time runs out.
+
+### `freesbc drain`
+
+```sh
+freesbc drain [status|on|off] [-c freesbc.yaml] [--socket PATH] [--timeout DURATION] [--json]
+freesbc drain on [--wait DURATION]
+```
+
+Read or change [drain mode](edge.md#admission-and-abuse-controls), in which the
+edge refuses new carrier calls (`app.Drain`, `app.DrainOn`, `app.DrainOff`,
+`internal/app/runtimectl.go`). `drain` alone is `drain status`. The JSON
+`result` is `draining`, `since` (left out when not draining) and `active_calls`.
+
+`drain on --wait` then polls until `active_calls` is 0. When the time runs out
+it is `wait_timeout` (exit 6) and **the drain stays on**; `drain off` leaves it.
+It is `failed` (exit 1) if drain is left while it waits. `active_calls` counts
+confirmed calls only, and calls of registered clients are still admitted while
+draining. Nothing stops or restarts the process.
 
 ### `freesbc version`
 
