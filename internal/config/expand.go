@@ -34,16 +34,32 @@ var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // Expanded values are never re-scanned for further ${...} references: a secret
 // that happens to contain "${" is left verbatim.
 func expandEnv(c *Config, lookup func(string) (string, bool)) error {
+	e := newEnvExpander(lookup)
+	e.walk(reflect.ValueOf(c), "config", "")
+	c.envRedact = e.redact
+	return e.err()
+}
+
+// ExpandValue expands the ${VAR} references of s, the value of key, as Parse
+// does, also when the rest of the file does not validate.
+func ExpandValue(key, s string, lookup func(string) (string, bool)) (string, error) {
+	e := newEnvExpander(lookup)
+	e.expandString(reflect.ValueOf(&s).Elem(), key, key)
+	return s, e.err()
+}
+
+func newEnvExpander(lookup func(string) (string, bool)) *envExpander {
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
-	e := &envExpander{
+	return &envExpander{
 		seenMissing:    map[string]bool{},
 		seenMissingKey: map[envUndefinedItem]bool{},
 		lookup:         lookup,
 	}
-	e.walk(reflect.ValueOf(c), "config", "")
-	c.envRedact = e.redact
+}
+
+func (e *envExpander) err() error {
 	if len(e.malformed) > 0 {
 		return &envMalformedError{items: e.malformed}
 	}

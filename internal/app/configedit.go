@@ -71,8 +71,8 @@ type editPlan struct {
 }
 
 // editFunc decides an edit on the bytes read under the lock. old is nil when
-// they do not validate.
-type editFunc func(src []byte, old *config.Config) (editPlan, error)
+// they do not validate. lookup is the ${VAR} lookup of the edit.
+type editFunc func(src []byte, old *config.Config, lookup envLookup) (editPlan, error)
 
 // lockWait bounds the whole wait for the file's lock.
 var lockWait = 5 * time.Second
@@ -110,7 +110,7 @@ func editConfig(opts EditOptions, edit editFunc) (res EditResult, err error) {
 	if oldErr != nil {
 		oldErr = withLines(ConfigErrors(oldErr, opts.EnvFile), src)
 	}
-	plan, err := edit(src, old)
+	plan, err := edit(src, old, lookup)
 	if err != nil {
 		return EditResult{}, yamlError(err, oldErr)
 	}
@@ -133,9 +133,9 @@ func editConfig(opts EditOptions, edit editFunc) (res EditResult, err error) {
 
 	next, err := config.ParseWithEnv(out, lookup)
 	if err != nil {
-		return EditResult{}, candidateErrors(err, opts.EnvFile, src, hunks)
+		return EditResult{}, candidateErrors(err, opts.EnvFile, src, out, hunks)
 	}
-	blocked := res.evaluateRisks(old, next, src, opts.ConfirmRisk)
+	blocked := res.evaluateRisks(old, next, opts.ConfirmRisk, func(key string) int { return diskLine(src, out, hunks, key) })
 	res.classify(old, next)
 	if blocked != nil || opts.DryRun {
 		res.Diff = renderDiff(hunks, src, out)
@@ -197,18 +197,19 @@ func checkRiskCodes(codes []string) error {
 		if slices.Contains(known, c) {
 			continue
 		}
-		hint := "this build has no risk to confirm"
-		if len(known) > 0 {
-			hint = "known codes: " + strings.Join(known, ", ")
+		return &Error{
+			Code:    CodeUsage,
+			Message: fmt.Sprintf("--confirm-risk: unknown risk code %q", c),
+			Hint:    "known codes: " + strings.Join(known, ", "),
 		}
-		return &Error{Code: CodeUsage, Message: fmt.Sprintf("--confirm-risk: unknown risk code %q", c), Hint: hint}
 	}
 	return nil
 }
 
 // evaluateRisks adds the warnings of the edit to res, confirmed risks
-// included, and returns the risks nobody confirmed, or nil.
-func (res *EditResult) evaluateRisks(old, next *config.Config, src []byte, confirmed []string) error {
+// included, and returns the risks nobody confirmed, or nil. line gives the
+// line of a key of next in the file on disk.
+func (res *EditResult) evaluateRisks(old, next *config.Config, confirmed []string, line func(key string) int) error {
 	raised, warnings := config.EditRisks(old, next)
 	var blocked Errors
 	for _, r := range raised {
@@ -218,7 +219,7 @@ func (res *EditResult) evaluateRisks(old, next *config.Config, src []byte, confi
 			continue
 		}
 		blocked.List = append(blocked.List, Error{
-			Code: CodeRisk, Message: msg, Key: r.Key, Line: labelLine(src, r.Key), Confirm: r.Code,
+			Code: CodeRisk, Message: msg, Key: r.Key, Line: line(r.Key), Confirm: r.Code,
 		})
 	}
 	for _, w := range warnings {
@@ -283,7 +284,7 @@ func reloadRefusal(old, next *config.Config) error {
 
 // candidateErrors reports why the edited text does not validate, with lines
 // of the file on disk: the candidate itself is never written.
-func candidateErrors(err error, envFile string, src []byte, hunks []hunk) error {
+func candidateErrors(err error, envFile string, src, out []byte, hunks []hunk) error {
 	err = ConfigErrors(err, envFile)
 	var es *Errors
 	if errors.As(err, &es) {
@@ -292,10 +293,32 @@ func candidateErrors(err error, envFile string, src []byte, hunks []hunk) error 
 				if e.Line = oldLine(hunks, e.Line); e.Line == 0 {
 					e.Column = 0
 				}
+			} else {
+				e.Line = diskLine(src, out, hunks, e.Key)
 			}
 		}
 	}
-	return withLines(err, src)
+	return err
+}
+
+// diskLine is the line in src, the file on disk, of a key of the edited text
+// out, or 0 when src does not have it. An edit of a list moves its items, so
+// edge.switch[1] can name another item in out than it does in src.
+func diskLine(src, out []byte, hunks []hunk, key string) int {
+	was, wasErr := yamledit.LocateLabel(src, key)
+	is, isErr := yamledit.LocateLabel(out, key)
+	if isErr == nil && is.Found {
+		if line := oldLine(hunks, is.Line); line > 0 {
+			return line
+		}
+		if n := len(is.Matched); wasErr == nil && was.Found && is.Matched[n-1].IsIndex {
+			a, _ := yamledit.Get(src, was.Matched)
+			if b, _ := yamledit.Get(out, is.Matched); a != b {
+				return 0
+			}
+		}
+	}
+	return labelLine(src, key)
 }
 
 // yamlError translates an error of package yamledit; any other error passes

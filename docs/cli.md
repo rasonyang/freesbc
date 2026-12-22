@@ -66,7 +66,7 @@ Rules:
 | 0 | `ok` | Done, or nothing to do (`changed:false`) | Continue |
 | 1 | `failed` | Config invalid, check failed, or I/O failed; nothing was written | Read `errors` and fix the input |
 | 2 | `usage` | Bad flag, verb, argument or key | Fix the command line |
-| 3 | `conflict` | A key is missing, or the file changed or is locked | Use `--if-exists`, or retry |
+| 3 | `conflict` | A key or node is missing or already there, or the file changed or is locked | Use `set` or `--if-exists`, or retry |
 | 4 | `blocked` | A guardrail refused; nothing was written | Confirm with `--confirm-risk` |
 | 5 | `unreachable` | No process answers on the control socket, or it runs another file | Start FreeSBC or fix `-c` |
 | 6 | `not_applied` | The process has not loaded the file on disk, or a wait timed out | Inspect reload state and errors |
@@ -78,7 +78,7 @@ and `drain` exit `5` or `6`.
 
 Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 `cmd/freesbc/cli_output.go`). Any code not listed here maps to exit `1`
-(`failed`). No command emits `already_exists` or `apply_needs_restart` yet.
+(`failed`). No command emits `apply_needs_restart` yet.
 
 | Exit | Codes |
 |---|---|
@@ -97,6 +97,7 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 | `reload_rejected` | With `restart_pending`: the edit changes switch or carrier keys together with a restart-only key they depend on, such as `private.ip`. A process that started with the previous file refuses the new one as a whole, so neither this edit nor a later one takes effect, `shield` keys included, until it restarts or the edit is undone |
 | `base_invalid` | The file does not validate. An edit: it did not before the edit, so the reload class is `unknown`. `config get`: the default of a key the file does not have is unknown |
 | `version_mismatch` | `status`: the process runs another version than the binary asking |
+| `switch_pool_rehash` | The edit changes the set of switch nodes, so the users of a removed node and those an added node takes over move to another node ([Multiple switches](edge.md#multiple-switches-edgeswitch)). Not raised when the file did not validate before the edit |
 | a risk code | A risk let through with `--confirm-risk` |
 
 ### Common flags
@@ -105,14 +106,14 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 |---|---|---|
 | `-h`, `--help` | all commands | Print usage and exit `0` |
 | `--json` | all commands except `run`, `skill`, `hash-password` | Emit one compact JSON line on `stdout`; unknown flag (text exit `2`) on `run`, `skill`, `hash-password` |
-| `-c FILE` | `run`, `check`, `init`, `config`, `status`, `reload`, `drain` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
+| `-c FILE` | `run`, `check`, `init`, `config`, `switch`, `status`, `reload`, `drain` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
 | `--socket PATH` | `status`, `reload`, `drain` | The control socket of the process ([below](#commands-that-ask-the-running-process)) |
 | `--timeout DURATION` | `status`, `reload`, `drain` | Time one request may take (default `5s`) |
 | `--wait DURATION` | `status`, `reload`, `drain on` | Poll, and bound the whole command (default: ask once) |
 | `--control-socket PATH\|off` | `run` | Local control socket path, or `off` to disable (also `FREESBC_CONTROL_SOCKET`) |
-| `--env-file FILE` | `check`, `config` | Load `KEY=VALUE` variables for `${VAR}` expansion without exporting them into the process environment |
-| `--dry-run` | `init`, `config set`, `config unset` | Do everything but the write; an edit shows its diff |
-| `--confirm-risk CODE[,CODE]` | `config set`, `config unset` | Let the named risks through as warnings |
+| `--env-file FILE` | `check`, `config`, `switch` | Load `KEY=VALUE` variables for `${VAR}` expansion without exporting them into the process environment |
+| `--dry-run` | `init`, and every `config` and `switch` command that edits the file | Do everything but the write; an edit shows its diff |
+| `--confirm-risk CODE[,CODE]` | every `config` and `switch` command that edits the file | Let the named risks through as warnings |
 
 Flags come after the command (and its verb, when any), and may appear before or
 after positional arguments.
@@ -160,7 +161,12 @@ running process takes no part, and its watcher reloads the new file.
    is an error with code `risk` and its own code in `confirm`, and the command
    exits `4`. `--confirm-risk CODE` turns it into a warning; it never skips
    validation. An unknown code is a usage error, and a code that is not raised
-   is ignored. This build has no risk rule yet.
+   is ignored. The risks (`config.RiskRules`):
+
+   | Code | Raised for |
+   |---|---|
+   | `switch_public_address` | a switch node whose address is not private (RFC 1918, IPv6 ULA), CGNAT or loopback |
+
 5. Write a temporary file beside it with the same mode, owner and group and
    `fsync` it. Then compare the file on disk with the one that was read
    (`file_changed`) and at once rename the new file over it. An editor does not
@@ -338,9 +344,10 @@ object of each key and its value.
 - `admin.password_hash` is accepted only as `admin.password_hash=-` or as one
   `${VAR}` reference, never as a hash on the command line:
   `printf '%s' "$PW" | freesbc hash-password | freesbc config set admin.password_hash=-`.
-- `edge`, `edge.switch`, `edge.carriers` and everything under it,
-  `edge.carrier_sources` and `admin.allowed_hosts` are usage errors here and in
-  `config unset`: edit them by hand and run `freesbc check`.
+- `edge.switch` is a usage error here and in `config unset`: use
+  [`freesbc switch`](#freesbc-switch). So are `edge`, `edge.carriers` and
+  everything under it, `edge.carrier_sources` and `admin.allowed_hosts`: edit
+  them by hand and run `freesbc check`.
 
 ### `freesbc config unset`
 
@@ -352,6 +359,62 @@ freesbc config unset KEY... [--if-exists] [-c freesbc.yaml] [--dry-run] \
 Remove keys or whole sections in one edit. A
 key the file does not have is `not_found` (exit `3`) and nothing is written;
 `--if-exists` accepts it. `result` adds `unset`, the list of keys removed.
+
+### `freesbc switch`
+
+```sh
+freesbc switch list
+freesbc switch get IP:PORT
+freesbc switch add IP:PORT...
+freesbc switch set IP:PORT...
+freesbc switch delete IP:PORT... [--if-exists]
+freesbc switch update [--add-node IP:PORT]... [--remove-node IP:PORT]... \
+  [--carrier-port N | --no-carrier-port]
+```
+
+Read and change the switch pool of the config file:
+[`edge.switch`](config.md#edgeswitch) and
+[`edge.switch_carrier_port`](config.md#edgeswitch_carrier_port). Every verb
+takes `-c`, `--env-file` and `--json`; `add`, `set`, `delete` and `update` run
+the transaction of [Editing the config file](#editing-the-config-file) and take
+its flags.
+
+- `list` prints the nodes in file order and the carrier port. `get` prints one
+  node, or is `not_found`.
+- `add` appends nodes. A node that is in the pool is `already_exists`.
+- `set` makes the pool exactly these nodes. Nodes that stay keep their place and
+  spelling and new ones are appended, so the same nodes in another order are
+  `changed:false`.
+- `delete` removes nodes. A node that is not in the pool is `not_found`, unless
+  `--if-exists`. The last node cannot be removed (`invalid_config`).
+- `update` makes several changes in one edit, such as a node swap. It is not
+  idempotent: `--add-node` fails as `add` does and `--remove-node` as `delete`
+  does. `--no-carrier-port` removes `edge.switch_carrier_port`, so each node's
+  own port is used; without the key it changes nothing.
+
+A node is its address and port, however the file spells it:
+`[::ffff:10.0.0.1]:5060` is `10.0.0.1:5060`, and a `${VAR}` entry is the node
+it expands to. Such an entry stays a reference in the file and in the output.
+While the variable of an entry has no value, a node that is not found
+elsewhere in the pool is `env_undefined`, not `not_found`.
+
+An argument that is not a literal `IP:port`, a node named twice in one command,
+`--carrier-port` outside 1-65535 or together with `--no-carrier-port`, and
+`update` without a change are usage errors. `list` and `get` work on a file that
+does not validate, and the other verbs repair one when the result validates.
+`set` then also replaces an entry that is no address, or whose variable has no
+value.
+
+JSON `result` (`SwitchPool` and `SwitchNode`, `internal/app/switchpool.go`):
+
+- `list`: `nodes`, a list of strings as written, and `carrier_port`, left out
+  when the file does not set it. An edit adds the pool it leaves in the same
+  form as `switch`.
+- `get`: `node` as written, `key` (such as `edge.switch[0]`) and `line`.
+
+```sh
+freesbc switch update --add-node 10.77.0.12:5060 --remove-node 10.77.0.10:5060 --dry-run
+```
 
 ### Commands that ask the running process
 

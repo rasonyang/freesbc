@@ -206,7 +206,7 @@ func ConfigSet(opts EditOptions, pairs []KeyValue) (EditResult, error) {
 		plan.ops = append(plan.ops, yamledit.Set(yamledit.KeyPath(key.Path...), yamledit.ScalarValue(val)))
 	}
 	plan.entryName, plan.entry = "set", written
-	return editConfig(opts, func([]byte, *config.Config) (editPlan, error) { return plan, nil })
+	return editConfig(opts, func([]byte, *config.Config, envLookup) (editPlan, error) { return plan, nil })
 }
 
 func typedValue(key config.SchemaKey, text string) (val yamledit.Scalar, shown any, err error) {
@@ -246,7 +246,7 @@ func ConfigUnset(opts EditOptions, names []string, ifExists bool) (EditResult, e
 		}
 		keys = append(keys, key)
 	}
-	return editConfig(opts, func(src []byte, _ *config.Config) (editPlan, error) {
+	return editConfig(opts, func(src []byte, _ *config.Config, _ envLookup) (editPlan, error) {
 		plan := editPlan{entryName: "unset"}
 		removed := []string{}
 		var missing Errors
@@ -293,22 +293,22 @@ func findKey(name string) (config.SchemaKey, error) {
 }
 
 // editableKey is findKey for a command that changes the key. It refuses the
-// switch nodes and carriers of edge: their own commands are not in this build
-// yet.
+// switch nodes, which freesbc switch changes, and the carriers, whose commands
+// are not in this build yet.
 func editableKey(name string) (config.SchemaKey, error) {
 	const byHand = "edit the file by hand and run freesbc check; "
-	for _, owned := range []struct{ key, command string }{
-		{"edge.switch", "freesbc switch"},
-		{"edge.carriers", "freesbc carrier"},
-		{"edge.carrier_sources", "freesbc carrier source"},
+	for _, owned := range []struct{ key, hint string }{
+		{"edge.switch", "use freesbc switch add, set, delete or update"},
+		{"edge.carriers", byHand + "freesbc carrier is not in this build yet"},
+		{"edge.carrier_sources", byHand + "freesbc carrier source is not in this build yet"},
 	} {
 		if name == owned.key || strings.HasPrefix(name, owned.key+".") || strings.HasPrefix(name, owned.key+"[") {
-			return config.SchemaKey{}, usageError(owned.key, "has its own command", byHand+owned.command+" is not in this build yet")
+			return config.SchemaKey{}, usageError(owned.key, "has its own command", owned.hint)
 		}
 	}
 	if name == "edge" {
 		return config.SchemaKey{}, usageError(name, "holds the switch nodes and the carriers, which have their own commands",
-			byHand+"freesbc switch and freesbc carrier are not in this build yet; or name a key under edge")
+			"name a key under edge, use freesbc switch for the switch nodes, or "+byHand+"freesbc carrier is not in this build yet")
 	}
 	return findKey(name)
 }

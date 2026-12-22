@@ -32,8 +32,7 @@ func init() {
 
 func configGetCmd(ctx *cliCtx) int {
 	fs := ctx.newFlagSet()
-	path := fs.String("c", "freesbc.yaml", "path to config file")
-	envFile := fs.String("env-file", "", "load KEY=VALUE variables for ${VAR} expansion from FILE")
+	path, envFile := configFileFlags(fs)
 	pos, exit, ok := ctx.parseFlags(fs)
 	if !ok {
 		return exit

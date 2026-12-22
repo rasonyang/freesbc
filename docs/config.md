@@ -123,7 +123,7 @@ The DTLS identity for WebRTC media is a per-process self-signed certificate gene
 
 The switch nodes, as literal `IP:port` over UDP (no DNS: a host name is a validation error). Rules: each entry is a valid IP with port 1-65535, not unspecified, not repeated, and not FreeSBC's own private socket. In the single-IP layout every entry must also be a private or CGNAT address, because the switch is trusted by its source IP there.
 
-One entry is a single upstream. More than one is a pool, hashed per user, whose nodes must share a registration store: see [Multiple switches](edge.md#multiple-switches-edgeswitch). A node is named by its `IP:port` in logs and in `GET /api/switch-nodes`.
+One entry is a single upstream. More than one is a pool, hashed per user, whose nodes must share a registration store: see [Multiple switches](edge.md#multiple-switches-edgeswitch). A node is named by its `IP:port` in logs and in `GET /api/switch-nodes`. Change the pool with [`freesbc switch`](cli.md#freesbc-switch), which refuses a node whose address is not private, CGNAT or loopback unless the risk `switch_public_address` is confirmed; validation alone accepts one outside the single-IP layout.
 
 `edge.switch` and `edge.switch_carrier_port` are hot. A reload that changes either is checked, with the carrier keys, against the settings the process started with (`config.ValidateReload`, `internal/config/restart.go`): no node may be the private socket the process runs, and in the single-IP layout the rules above apply to the shared address the process has. The switch nodes cannot change while a move of the private socket waits for a restart (`private.ip`, and in the single-IP layout `public.bind` or `edge.listen.udp`, saved with them or earlier; `config.ValidateSwitchSocket`): change the switch nodes first, or restart to apply both. A failure fails the reload as a whole, as for [`edge.carriers`](#edgecarriers). A reload that passes applies at once to every new out-of-dialog request:
 
@@ -391,7 +391,7 @@ There is no password key: HOMER 11 ignores the HEP auth key. The sender dials on
 
 ## Reload classes
 
-`config.Watch` watches the file's parent directory (200 ms debounce, symlink-aware) and publishes each valid file as an immutable snapshot. An invalid file, or one whose switch nodes or carriers the running edge cannot take (see [`edge.switch`](#edgeswitch) and [`edge.carriers`](#edgecarriers)), is logged and the previous snapshot stays. The running process never writes the file. Edit it with `freesbc config` ([cli.md](cli.md#editing-the-config-file)) or by hand (run `freesbc check` first), and the watcher does the reload.
+`config.Watch` watches the file's parent directory (200 ms debounce, symlink-aware) and publishes each valid file as an immutable snapshot. An invalid file, or one whose switch nodes or carriers the running edge cannot take (see [`edge.switch`](#edgeswitch) and [`edge.carriers`](#edgecarriers)), is logged and the previous snapshot stays. The running process never writes the file. Edit it with `freesbc config` and `freesbc switch` ([cli.md](cli.md#editing-the-config-file)) or by hand (run `freesbc check` first), and the watcher does the reload.
 
 | Setting | Class |
 |---|---|

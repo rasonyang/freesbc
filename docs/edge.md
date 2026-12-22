@@ -300,6 +300,14 @@ What the pool requires of the switch: a **shared registration database**. Regist
 
 Failover is passive and transport-driven. A node that fails to accept the datagram (an unreachable route, a closed port that resets) is penalised for 30 s and retried only when no healthy alternative remains, never hard-blocked. On UDP a silent node is indistinguishable from a slow one, so a whole REGISTER attempt with zero responses is also penalised; the phone's own retry then skips that node. A node that leaves 3 REGISTER attempts in a row unanswered is not dialed for REGISTER at all for 30 s (then 1 m, then 5 m while it keeps failing); the phone gets `503` with `Retry-After: 30` from FreeSBC instead of waiting out the 32 s budget, and a pool still tries the other nodes first. After the window the next REGISTER is sent as a probe, and any response, a 401 included, closes the breaker. Watch `freesbc_edge_register_unanswered_total`, `freesbc_edge_register_breaker_rejects_total` and `/api/switch-nodes` (`cooling_down` while open). The breaker covers REGISTER only; INVITE keeps the 30 s reorder-only cooldown. Any final response, including a 401 challenge, is a real judgement and ends the attempt series; it is relayed, never retried on another node. The node set is hot; what a reload that adds or removes a node does is in [`edge.switch`](config.md#edgeswitch).
 
+Change the pool with [`freesbc switch`](cli.md#freesbc-switch). A change of the node set carries the warning `switch_pool_rehash`: only the users of a removed node, and those an added node takes over, move to another node.
+
+```sh
+freesbc switch list
+freesbc switch add 10.77.0.11:5060
+freesbc switch update --add-node 10.77.0.12:5060 --remove-node 10.77.0.10:5060   # swap a node in one reload
+```
+
 ## RTCP and call quality in HOMER
 
 FreeSBC mirrors SIP to HOMER ([`homer.md`](homer.md)) but does not report RTCP (HEP type 5): the switch sees the RTCP of every call in plain form, so a reporter there covers both legs.
