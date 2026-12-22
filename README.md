@@ -124,7 +124,7 @@ go vet ./...
 go test ./... -race
 ```
 
-The edge suite runs entirely on `127.0.0.1` and passes on macOS and Linux. See [`CLAUDE.md`](CLAUDE.md) for per-package test ports, [`docs/edge.md`](docs/edge.md#verification-against-a-real-freeswitch) for the opt-in FreeSWITCH interop test, and [`docs/design.md` §17](docs/design.md#17-package-ownership-map) for the package layout and what each package owns.
+The edge suite runs entirely on `127.0.0.1` and passes on macOS and Linux. See [`AGENTS.md`](AGENTS.md) for per-package test ports, [`docs/edge.md`](docs/edge.md#verification-against-a-real-freeswitch) for the opt-in FreeSWITCH interop test, and [`docs/design.md` §17](docs/design.md#17-package-ownership-map) for the package layout and what each package owns.
 
 ## License
 

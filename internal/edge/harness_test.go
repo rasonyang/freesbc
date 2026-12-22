@@ -34,7 +34,7 @@ import (
 // sipgo transports, transactions and media sockets a production run uses.
 
 // Ports for these tests come from this package's slice of the test port
-// map (CLAUDE.md, "Test ports"), not from the kernel's ephemeral range.
+// map (AGENTS.md, "Test ports"), not from the kernel's ephemeral range.
 //
 // Asking the kernel for a port (bind :0, read it, close) and then binding
 // it again is racy in two ways that both bite here: another test can win
