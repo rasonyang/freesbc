@@ -3,10 +3,12 @@ package config
 import (
 	"fmt"
 	"maps"
+	"net"
 	"net/netip"
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -94,7 +96,16 @@ func ValidateSwitchSocket(running, next *Config) error {
 		return k != "private" && k != "public" && k != "edge.listen"
 	})
 	return fmt.Errorf("the switch nodes (edge.switch, edge.switch_carrier_port) cannot change while %s differs from what the process started with: FreeSBC's private SIP socket moves from %s to %s only at a restart, and the new nodes would apply at once and be reached from the old socket; change the switch nodes first, or restart to apply both",
-		strings.Join(keys, ", "), running.PrivateAddr(), next.PrivateAddr())
+		strings.Join(keys, ", "), privateSocket(running), privateSocket(next))
+}
+
+// privateSocket is c.PrivateAddr for a message: private.ip as the file writes
+// it when it is a ${VAR}, whatever the value's spelling.
+func privateSocket(c *Config) string {
+	if from := c.envRedact.refs(c.Private.IP); from != "" {
+		return net.JoinHostPort(from, strconv.Itoa(int(c.PrivateAddr().Port())))
+	}
+	return c.PrivateAddr().String()
 }
 
 // SameSettings reports whether a and b give a process the same settings,
