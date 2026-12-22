@@ -102,6 +102,9 @@ func NewWebRTCSession(leg *WebRTCLeg, privPool *PlanePool, cfg WebRTCSessionConf
 // signaling plane writes it into the SDP it sends upstream.
 func (s *WebRTCSession) PrivateRTPPort() int { return s.priv.RTPPort() }
 
+// PrivateSendTarget returns the current RTP destination on the switch leg.
+func (s *WebRTCSession) PrivateSendTarget() netip.AddrPort { return s.privRTP.dest() }
+
 // PublicPort is the browser-facing port (the WebRTC leg's socket).
 func (s *WebRTCSession) PublicPort() int { return s.leg.Port() }
 

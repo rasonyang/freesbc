@@ -44,6 +44,35 @@ type mediaSession struct {
 	closeOnce sync.Once
 }
 
+// mediaAddress reports the last signalled seed, current RTP destination and
+// local port. ICE owns the browser destination, independently of the RTP latch.
+func (m *mediaSession) mediaAddress(p plane) (seed, target string, port int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	addr := m.applied[p]
+	if addr.IsValid() {
+		seed = addr.String()
+	}
+	var dest netip.AddrPort
+	if p == planePublic {
+		port = m.publicPort
+		if m.rtp != nil {
+			dest = m.rtp.SendTarget(media.SideA)
+		}
+	} else {
+		port = m.privatePort
+		if m.rtp != nil {
+			dest = m.rtp.SendTarget(media.SideB)
+		} else {
+			dest = m.webrtc.PrivateSendTarget()
+		}
+	}
+	if dest.IsValid() {
+		target = dest.String()
+	}
+	return
+}
+
 // negotiated is the codec list currently agreed for the call.
 func (m *mediaSession) negotiated() []sdp.Codec {
 	m.mu.Lock()

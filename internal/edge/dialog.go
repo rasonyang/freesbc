@@ -1273,9 +1273,13 @@ func (d *dialog) endBy(reason endReason, by terminator) bool {
 	t.metrics.DialogEnded()
 	t.metrics.MediaEnded(webrtc, sess, sess.Stats)
 	t.metrics.CallEnded(reason)
+	publicSeed, publicTarget, publicPort := sess.mediaAddress(planePublic)
+	privateSeed, privateTarget, privatePort := sess.mediaAddress(planePrivate)
 	t.log.Info("call ended", "sip_call_id", d.callID, "reason", reason.String(),
 		"terminated_by", string(by), "duration", time.Since(confirmedAt).Round(time.Millisecond),
-		"webrtc", webrtc, "carrier", carrier, "stats", st)
+		"webrtc", webrtc, "carrier", carrier, "stats", st,
+		"public_rtp_seed", publicSeed, "public_rtp_target", publicTarget, "public_rtp_port", publicPort,
+		"private_rtp_seed", privateSeed, "private_rtp_target", privateTarget, "private_rtp_port", privatePort)
 	return true
 }
 
