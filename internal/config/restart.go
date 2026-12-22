@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/netip"
 	"reflect"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,6 +79,29 @@ func ValidateReload(running, next *Config) error {
 	return nil
 }
 
+// PrivateSocketChanges reports which restart-only keys move the private SIP
+// socket (Config.PrivateAddr) between running and next, as sorted config keys
+// (a subset of "edge.listen", "private", "public"), or nil when the socket
+// stays where running put it.
+func PrivateSocketChanges(running, next *Config) []string {
+	if running.PrivateAddr() == next.PrivateAddr() {
+		return nil
+	}
+	var keys []string
+	portChanged := running.PrivateAddr().Port() != next.PrivateAddr().Port()
+	if portChanged && running.Edge.Listen.UDP != next.Edge.Listen.UDP {
+		keys = append(keys, "edge.listen")
+	}
+	if running.PrivateIP() != next.PrivateIP() {
+		keys = append(keys, "private")
+	}
+	if running.PublicBind() != next.PublicBind() && (running.SharedSocket() || next.SharedSocket()) &&
+		(portChanged || running.PrivateAddr().Port() != PrivateSIPPort) {
+		keys = append(keys, "public")
+	}
+	return keys
+}
+
 // ValidateSwitchSocket fails a reload that changes the switch nodes while
 // the restart-only keys that move the private SIP socket (Config.PrivateAddr)
 // differ from the ones the process started with, in the same save or an
@@ -89,12 +111,10 @@ func ValidateReload(running, next *Config) error {
 // nodes change (Server.PrepareReload against its pool, the admin's validate
 // against the published snapshot, SameSwitches).
 func ValidateSwitchSocket(running, next *Config) error {
-	if running.PrivateAddr() == next.PrivateAddr() {
+	keys := PrivateSocketChanges(running, next)
+	if len(keys) == 0 {
 		return nil
 	}
-	keys := slices.DeleteFunc(RestartOnlyChanges(running, next), func(k string) bool {
-		return k != "private" && k != "public" && k != "edge.listen"
-	})
 	return fmt.Errorf("the switch nodes (edge.switch, edge.switch_carrier_port) cannot change while %s differs from what the process started with: FreeSBC's private SIP socket moves from %s to %s only at a restart, and the new nodes would apply at once and be reached from the old socket; change the switch nodes first, or restart to apply both",
 		strings.Join(keys, ", "), privateSocket(running), privateSocket(next))
 }

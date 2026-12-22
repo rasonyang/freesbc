@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -244,20 +245,31 @@ func TestWatchRecordsReloadStatus(t *testing.T) {
 	startWatch(t, path, store)
 
 	st := store.ReloadStatus()
-	if !st.LastOK.IsZero() || st.LastError != "" || st.RestartRequired == nil || len(st.RestartRequired) != 0 {
-		t.Fatalf("initial status = %+v, want zero times and an empty non-nil list", st)
+	if !st.LastOK.IsZero() || st.LastError != "" || st.RestartRequired == nil || len(st.RestartRequired) != 0 ||
+		st.PrivateSocketRestart == nil || len(st.PrivateSocketRestart) != 0 {
+		t.Fatalf("initial status = %+v, want zero times and empty non-nil lists", st)
 	}
 
-	// A restart-only edit is published and named.
+	// A restart-only edit that keeps the private socket names it in
+	// RestartRequired only, not PrivateSocketRestart.
 	write(minimalYAML + "rtp: 30000-30099\n")
 	waitFor(t, 3*time.Second, func() bool { return !store.ReloadStatus().LastOK.IsZero() })
 	st = store.ReloadStatus()
-	if len(st.RestartRequired) != 1 || st.RestartRequired[0] != "rtp" {
-		t.Fatalf("restart_required = %v, want [rtp]", st.RestartRequired)
+	if !slices.Equal(st.RestartRequired, []string{"rtp"}) || len(st.PrivateSocketRestart) != 0 {
+		t.Fatalf("status = %+v, want RestartRequired [rtp] and empty PrivateSocketRestart", st)
+	}
+
+	// Moving private.ip populates PrivateSocketRestart too.
+	moved := strings.Replace(minimalYAML, "10.77.0.2", "10.77.0.3", 1)
+	write(moved)
+	waitFor(t, 3*time.Second, func() bool { return slices.Equal(store.ReloadStatus().PrivateSocketRestart, []string{"private"}) })
+	st = store.ReloadStatus()
+	if !slices.Equal(st.RestartRequired, []string{"private"}) {
+		t.Fatalf("restart_required = %v, want [private]", st.RestartRequired)
 	}
 	firstOK := st.LastOK
 
-	// A bad file records the error, keeps the snapshot and the list.
+	// A bad file records the error, keeps the snapshot and both lists.
 	published := store.Current()
 	write("public: [")
 	waitFor(t, 3*time.Second, func() bool { return store.ReloadStatus().LastError != "" })
@@ -265,24 +277,25 @@ func TestWatchRecordsReloadStatus(t *testing.T) {
 	if st.LastErrorAt.IsZero() || !st.LastOK.Equal(firstOK) {
 		t.Fatalf("failed status = %+v, want LastErrorAt set and LastOK unchanged", st)
 	}
-	if len(st.RestartRequired) != 1 || st.RestartRequired[0] != "rtp" {
-		t.Fatalf("restart_required after failure = %v, want [rtp]", st.RestartRequired)
+	if !slices.Equal(st.RestartRequired, []string{"private"}) || !slices.Equal(st.PrivateSocketRestart, []string{"private"}) {
+		t.Fatalf("status after failure = %+v, want both lists [private]", st)
 	}
 	if store.Current() != published {
 		t.Fatal("failed reload replaced the snapshot")
 	}
 
-	// Editing back to the boot values empties the list and clears the error.
+	// Editing back to the boot values empties both lists and clears the error.
 	write(minimalYAML)
 	waitFor(t, 3*time.Second, func() bool { return store.ReloadStatus().LastError == "" })
 	st = store.ReloadStatus()
-	if len(st.RestartRequired) != 0 || st.LastErrorAt != (time.Time{}) || !st.LastOK.After(firstOK) {
-		t.Fatalf("recovered status = %+v, want empty list, cleared error, newer LastOK", st)
+	if len(st.RestartRequired) != 0 || len(st.PrivateSocketRestart) != 0 || st.LastErrorAt != (time.Time{}) || !st.LastOK.After(firstOK) {
+		t.Fatalf("recovered status = %+v, want empty lists, cleared error, newer LastOK", st)
 	}
 
-	// The returned slice is a copy.
+	// The returned slices are copies.
 	st.RestartRequired = append(st.RestartRequired, "x")
-	if len(store.ReloadStatus().RestartRequired) != 0 {
-		t.Fatal("ReloadStatus leaked its slice")
+	st.PrivateSocketRestart = append(st.PrivateSocketRestart, "x")
+	if got := store.ReloadStatus(); len(got.RestartRequired) != 0 || len(got.PrivateSocketRestart) != 0 {
+		t.Fatal("ReloadStatus leaked its slices")
 	}
 }

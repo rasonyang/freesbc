@@ -119,6 +119,7 @@ func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, pre
 				continue
 			}
 			changed := RestartOnlyChanges(boot, cfg)
+			socketChanged := PrivateSocketChanges(boot, cfg)
 			if len(changed) > 0 {
 				log.Warn("config reload changes restart-only settings; the running process keeps its startup values until restart",
 					"settings", changed)
@@ -130,10 +131,10 @@ func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, pre
 			if err != nil {
 				text, problems := reloadFailure(err)
 				log.Error("config reload published but not fully applied; restart to apply it", sumAttr(sum, "err", text)...)
-				store.reloadPartial(time.Now(), sum, changed, text, problems)
+				store.reloadPartial(time.Now(), sum, changed, socketChanged, text, problems)
 				continue
 			}
-			store.reloadOK(time.Now(), sum, changed)
+			store.reloadOK(time.Now(), sum, changed, socketChanged)
 			log.Info("config reloaded", "path", abs, "sha256", sum)
 		}
 	}

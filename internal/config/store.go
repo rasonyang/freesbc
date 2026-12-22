@@ -25,6 +25,10 @@ type ReloadStatus struct {
 	// the last successful reload: restart-only keys whose file value the
 	// running process does not use yet. Never nil.
 	RestartRequired []string
+	// PrivateSocketRestart is the sorted PrivateSocketChanges(boot, current)
+	// after the last successful reload: the subset of RestartRequired that
+	// moves the private SIP socket (Config.PrivateAddr). Never nil.
+	PrivateSocketRestart []string
 	// SHA256 is the Sum of the file bytes behind the current snapshot, set at
 	// startup too; empty for a store built without one (NewStore).
 	SHA256 string
@@ -55,6 +59,10 @@ func (s *Store) ReloadStatus() ReloadStatus {
 	if st.RestartRequired == nil {
 		st.RestartRequired = []string{}
 	}
+	st.PrivateSocketRestart = slices.Clone(st.PrivateSocketRestart)
+	if st.PrivateSocketRestart == nil {
+		st.PrivateSocketRestart = []string{}
+	}
 	st.Problems = slices.Clone(st.Problems)
 	return st
 }
@@ -63,12 +71,13 @@ func (s *Store) ReloadStatus() ReloadStatus {
 // outcome under one lock, so a reader never sees one reload's hash with
 // another's result.
 
-func (s *Store) reloadOK(at time.Time, sum string, restartRequired []string) {
+func (s *Store) reloadOK(at time.Time, sum string, restartRequired, privateSocketRestart []string) {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
 	s.reload = ReloadStatus{
 		LastOK: at, RestartRequired: slices.Clone(restartRequired),
-		SHA256: sum, Watching: s.reload.Watching,
+		PrivateSocketRestart: slices.Clone(privateSocketRestart),
+		SHA256:               sum, Watching: s.reload.Watching,
 	}
 }
 
@@ -80,12 +89,13 @@ func (s *Store) reloadFailed(at time.Time, sum, text string, problems []Problem)
 
 // reloadPartial records a reload that was published and then failed, so sum
 // is both the current file and the failed one.
-func (s *Store) reloadPartial(at time.Time, sum string, restartRequired []string, text string, problems []Problem) {
+func (s *Store) reloadPartial(at time.Time, sum string, restartRequired, privateSocketRestart []string, text string, problems []Problem) {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
 	s.reload = ReloadStatus{
 		LastOK: at, RestartRequired: slices.Clone(restartRequired),
-		SHA256: sum, Watching: s.reload.Watching,
+		PrivateSocketRestart: slices.Clone(privateSocketRestart),
+		SHA256:               sum, Watching: s.reload.Watching,
 	}
 	s.setFailure(at, sum, text, problems)
 }

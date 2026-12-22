@@ -278,3 +278,39 @@ func TestValidateSwitchSocket(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateSocketChanges(t *testing.T) {
+	sharedAltPort := strings.Replace(sharedYAML, "udp: 5060", "udp: 16060", 1)
+	twoAltPort := strings.Replace(sharedAltPort, "bind: 10.77.0.2", "bind: 10.77.0.4", 1)
+	for _, tc := range []struct {
+		name string
+		base string
+		next string
+		want []string
+	}{
+		{"identical", minimalYAML, minimalYAML, nil},
+		{"public.ip only", minimalYAML, strings.Replace(minimalYAML, "203.0.113.7", "203.0.113.8", 1), nil},
+		{"two-address listen.udp", minimalYAML, strings.Replace(minimalYAML, "udp: 5060", "udp: 5070", 1), nil},
+		{"two-address listen.tcp", minimalYAML, strings.Replace(minimalYAML, "udp: 5060", "udp: 5060, tcp: 5061", 1), nil},
+		{"private.ip with unrelated public and tcp", minimalYAML,
+			strings.NewReplacer("203.0.113.7", "203.0.113.8", "10.77.0.2", "10.88.0.2", "udp: 5060", "udp: 5060, tcp: 5061").Replace(minimalYAML),
+			[]string{"private"}},
+		{"shared public.ip only", sharedYAML, strings.Replace(sharedYAML, "203.0.113.7", "203.0.113.8", 1), nil},
+		{"shared listen.udp", sharedYAML, strings.Replace(sharedYAML, "udp: 5060", "udp: 5070", 1), []string{"edge.listen"}},
+		{"leave shared at 5060", sharedYAML, strings.Replace(sharedYAML, "bind: 10.77.0.2", "bind: 10.77.0.4", 1), nil},
+		{"leave shared at 16060 via public.bind", sharedAltPort, twoAltPort, []string{"public"}},
+		{"enter shared at 16060 via public.bind", twoAltPort, sharedAltPort, []string{"public"}},
+		{"move shared ip at 16060", sharedAltPort,
+			strings.NewReplacer("bind: 10.77.0.2", "bind: 10.77.0.4", "ip: 10.77.0.2", "ip: 10.77.0.4").Replace(sharedAltPort),
+			[]string{"private", "public"}},
+		{"shared private.ip and listen.udp", sharedAltPort,
+			strings.NewReplacer("ip: 10.77.0.2", "ip: 10.77.0.4", "udp: 16060", "udp: 16070").Replace(sharedAltPort),
+			[]string{"edge.listen", "private"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := PrivateSocketChanges(mustParse(t, tc.base), mustParse(t, tc.next)); !slices.Equal(got, tc.want) {
+				t.Errorf("PrivateSocketChanges = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
