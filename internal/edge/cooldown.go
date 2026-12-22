@@ -180,6 +180,7 @@ type SwitchNodeInfo struct {
 	// Retiring marks a node a reload removed from edge.switch that is not
 	// dropped yet (switchreload.go).
 	Retiring bool
+	Draining bool
 }
 
 // snapshot reports the state of each of names, in the order given. A name the

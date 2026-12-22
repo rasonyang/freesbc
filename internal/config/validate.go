@@ -243,6 +243,26 @@ func (c *Config) validateEdge(fail failFunc) {
 		}
 		e.switches = append(e.switches, ap)
 	}
+	e.drained = nil
+	for i, s := range e.SwitchDrain {
+		label := fmt.Sprintf("edge.switch_drain[%d]", i)
+		ap, ok := parseIPPort(fail, label, s, c.envRedact.refs(s) != "")
+		if !ok {
+			continue
+		}
+		if !slices.Contains(e.switches, ap) {
+			fail("%s: node is not in edge.switch", label)
+			continue
+		}
+		if slices.Contains(e.drained, ap) {
+			fail("%s: node is listed twice", label)
+			continue
+		}
+		e.drained = append(e.drained, ap)
+	}
+	if len(e.switches) > 0 && len(e.drained) == len(e.switches) {
+		fail("edge.switch_drain: at least one switch node must remain undrained")
+	}
 	switch e.SRTP {
 	case SRTPOff, SRTPOptional, SRTPRequired:
 	default:

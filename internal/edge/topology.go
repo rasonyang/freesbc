@@ -157,6 +157,7 @@ type endpoint struct {
 	addr        netip.AddrPort
 	host        string
 	carrierPort uint16
+	draining    bool
 }
 
 // carrierAddr is where carrier traffic for this node goes.
@@ -398,12 +399,12 @@ func switchEndpoints(cfg *config.Config) map[string]endpoint {
 		if cp == 0 {
 			cp = ap.Port()
 		}
-		nodes[ap.String()] = endpoint{addr: ap, host: ap.String(), carrierPort: cp}
+		nodes[ap.String()] = endpoint{addr: ap, host: ap.String(), carrierPort: cp, draining: cfg.SwitchDrained(ap)}
 	}
 	return nodes
 }
 
-// switchPool is one immutable reading of edge.switch and
+// switchPool is one immutable reading of edge.switch, edge.switch_drain and
 // edge.switch_carrier_port, with the nodes a reload removed that live state
 // may still refer to. Server.pool holds the current one. A request takes it
 // once (Server.switches) and passes it down, so every name a dial order yields
@@ -544,7 +545,7 @@ func upstreamScore(userHash, nodeHash uint64) uint64 {
 
 // upstreamDialOrder is the failover order for a user: the pool's nodes by
 // rendezvous score, highest first, with equal scores ordered by node name, and
-// the nodes available rejects moved to the end (orderByAvailability).
+// the drained nodes and the nodes available rejects moved to the end (orderByAvailability).
 //
 // Rendezvous hashing keeps the order a pure function of the user and the
 // node set, and a node change or cooldown moves only that node's users.
@@ -574,7 +575,9 @@ func (p *switchPool) upstreamDialOrder(user string, available func(string) bool)
 	for i, n := range ranked {
 		names[i] = n.name
 	}
-	pool, cooled := orderByAvailability(names, available)
+	pool, cooled := orderByAvailability(names, func(name string) bool {
+		return !p.nodes[name].draining && available(name)
+	})
 	order := make([]string, 0, len(names))
 	order = append(order, pool...)
 	order = append(order, cooled...)

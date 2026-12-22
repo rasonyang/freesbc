@@ -37,7 +37,7 @@ type Server struct {
 
 	// boot is the snapshot the plane was built from. Restart-only settings
 	// are read from it and never from the store. The shield reads its hot
-	// settings from the store itself; edge.switch, edge.switch_carrier_port,
+	// settings from the store itself; edge.switch, edge.switch_drain, edge.switch_carrier_port,
 	// edge.carriers and edge.carrier_sources are applied by a reload through
 	// PrepareReload. Written once in New.
 	boot *config.Config
@@ -348,7 +348,7 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 
 // PrepareReload is config.Watch's pre-publish hook, which app wires: it
 // readies the edge for a candidate config whose edge.switch,
-// edge.switch_carrier_port, edge.carriers or edge.carrier_sources differ from
+// edge.switch_drain, edge.switch_carrier_port, edge.carriers or edge.carrier_sources differ from
 // the ones it runs. It checks them against the restart-only settings the
 // process started with. It changes nothing: an error fails the reload and the
 // edge keeps its switches and carriers. apply, called once the config is
@@ -460,6 +460,9 @@ func (s *Server) CarrierRegistrations() []CarrierRegistrationInfo {
 func (s *Server) SwitchNodes() []SwitchNodeInfo {
 	p, now := s.switches(), time.Now()
 	out := s.upstreamCooldown.snapshot(p.names, now)
+	for i := range out {
+		out[i].Draining = p.nodes[out[i].Address].draining
+	}
 	for _, n := range s.upstreamCooldown.snapshot(p.retiringNames(), now) {
 		n.Retiring = true
 		out = append(out, n)

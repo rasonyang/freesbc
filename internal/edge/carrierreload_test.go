@@ -66,11 +66,8 @@ func watchConfig(t *testing.T, h *harness, yaml string) *watchedConfig {
 // started) is passed over: the verdict wanted follows it.
 func (w *watchedConfig) write(t *testing.T, yaml string, d time.Duration) (published, done bool) {
 	t.Helper()
-	want, err := config.Parse([]byte(yaml))
-	if err != nil {
-		t.Errorf("config under test: %v", err)
-		return false, true
-	}
+	// Invalid YAML is also written so the watcher can reject it.
+	want, _ := config.Parse([]byte(yaml))
 	before := w.store.ReloadStatus()
 	if err := os.WriteFile(w.path, []byte(yaml), 0o600); err != nil {
 		t.Error(err)

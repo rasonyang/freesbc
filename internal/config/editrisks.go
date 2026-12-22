@@ -54,7 +54,7 @@ func switchPoolRehash(old, next *Config) []Risk {
 	nodes := func(c *Config) map[netip.AddrPort]bool {
 		m := map[netip.AddrPort]bool{}
 		for _, node := range c.Switches() {
-			m[node] = true
+			m[node] = c.SwitchDrained(node)
 		}
 		return m
 	}
@@ -64,7 +64,7 @@ func switchPoolRehash(old, next *Config) []Risk {
 	return []Risk{{
 		Code:    "switch_pool_rehash",
 		Key:     "edge.switch",
-		Message: "the set of switch nodes changes: the users of a removed node and those an added node takes over move to another node, every other user stays. The switches need a shared registration database, or a user that moves is unknown to its new node until it registers again",
+		Message: "the switch pool changes: the users of a removed or drained node and those an added or undrained node takes over move to another node, every other user stays. The switches need a shared registration database, or a user that moves is unknown to its new node until it registers again",
 	}}
 }
 

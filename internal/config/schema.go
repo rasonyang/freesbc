@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -104,6 +105,8 @@ type EdgeConfig struct {
 	// Switch lists the switch nodes as literal "IP:port" (UDP). One entry
 	// is a single upstream; more is a hash-user pool.
 	Switch []string `yaml:"switch"`
+	// SwitchDrain lists live nodes excluded from the preferred hash pool.
+	SwitchDrain []string `yaml:"switch_drain"`
 	// SwitchCarrierPort is the port on each switch node that receives
 	// carrier traffic; 0 (the default) means the node's own switch port.
 	SwitchCarrierPort int         `yaml:"switch_carrier_port"`
@@ -133,6 +136,7 @@ type EdgeConfig struct {
 
 	// Compiled by validate.
 	switches    []netip.AddrPort
+	drained     []netip.AddrPort
 	carrierNets []netip.Prefix // carrier_sources only
 	carriers    []Carrier      // sorted by name
 }
@@ -593,6 +597,11 @@ func SessionPairs(r PortRange, publicUDP, privatePort int, shared bool) int {
 
 // Switches returns the edge.switch nodes in file order.
 func (c *Config) Switches() []netip.AddrPort { return c.Edge.switches }
+
+// SwitchDrained reports whether a live switch node is draining.
+func (c *Config) SwitchDrained(node netip.AddrPort) bool {
+	return slices.Contains(c.Edge.drained, node)
+}
 
 // CarrierSourceNets returns edge.carrier_sources alone: the extra inbound
 // carrier addresses that match on any public transport.

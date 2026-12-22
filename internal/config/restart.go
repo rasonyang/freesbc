@@ -16,7 +16,7 @@ import (
 // and never again: addresses, listener sets, the edge topology, the
 // certificates loaded at bind and the admin listener. Every top-level
 // section is restart-only except shield, and so is every edge key except
-// switch, switch_carrier_port, carriers and carrier_sources, which a reload
+// switch, switch_drain, switch_carrier_port, carriers and carrier_sources, which a reload
 // applies (ValidateReload).
 // docs/design.md §4.4 "What is hot vs restart-only" is the same table in
 // prose; keep the two in step.
@@ -55,18 +55,19 @@ func RestartOnlyChanges(running, next *Config) []string {
 	return out
 }
 
-// ValidateReload checks the hot edge keys of next (edge.switch,
+// ValidateReload checks the hot edge keys of next (edge.switch, edge.switch_drain,
 // edge.switch_carrier_port, edge.carriers and edge.carrier_sources) against
 // the restart-only settings of running, the snapshot the process started
 // with. next being valid on its own is not enough: a udp carrier needs the udp
 // listener the process has, not one next adds, a switch node may not be the
 // private socket the process runs, and in the single-IP layout
 // (validateSharedSocket) the switch and the carriers must fit the shared
-// socket the process has. The four keys are checked together, as a carrier is
+// socket the process has. The five keys are checked together, as a carrier is
 // checked against the switch nodes. Neither snapshot is changed.
 func ValidateReload(running, next *Config) error {
 	m := *running
 	m.Edge.Switch, m.Edge.SwitchCarrierPort = next.Edge.Switch, next.Edge.SwitchCarrierPort
+	m.Edge.SwitchDrain = next.Edge.SwitchDrain
 	m.Edge.Carriers, m.Edge.CarrierSources = next.Edge.Carriers, next.Edge.CarrierSources
 	// A message may echo a value from either file; both were expanded.
 	m.envRedact = envRedaction{fields: map[string]string{}, values: map[string]string{}}
@@ -75,7 +76,7 @@ func ValidateReload(running, next *Config) error {
 		maps.Copy(m.envRedact.values, r.values)
 	}
 	if err := m.validate(); err != nil {
-		return fmt.Errorf("edge.switch, edge.switch_carrier_port, edge.carriers and edge.carrier_sources do not fit the settings this process started with, which a reload does not change:\n%w", err)
+		return fmt.Errorf("edge.switch, edge.switch_drain, edge.switch_carrier_port, edge.carriers and edge.carrier_sources do not fit the settings this process started with, which a reload does not change:\n%w", err)
 	}
 	return nil
 }
@@ -95,7 +96,7 @@ func ValidateSwitchSocket(running, next *Config) error {
 	keys := slices.DeleteFunc(RestartOnlyChanges(running, next), func(k string) bool {
 		return k != "private" && k != "public" && k != "edge.listen"
 	})
-	return fmt.Errorf("the switch nodes (edge.switch, edge.switch_carrier_port) cannot change while %s differs from what the process started with: FreeSBC's private SIP socket moves from %s to %s only at a restart, and the new nodes would apply at once and be reached from the old socket; change the switch nodes first, or restart to apply both",
+	return fmt.Errorf("the switch nodes (edge.switch, edge.switch_drain, edge.switch_carrier_port) cannot change while %s differs from what the process started with: FreeSBC's private SIP socket moves from %s to %s only at a restart, and the new nodes would apply at once and be reached from the old socket; change the switch nodes first, or restart to apply both",
 		strings.Join(keys, ", "), privateSocket(running), privateSocket(next))
 }
 
@@ -117,15 +118,21 @@ func SameSettings(a, b *Config) bool {
 }
 
 // SameSwitches reports whether a and b give the same switch nodes, in any
-// order, each with the same carrier port: whether a reload from a to b leaves
+// order, each with the same carrier port and drain state: whether a reload from a to b leaves
 // the edge's switch pool as it is.
 func SameSwitches(a, b *Config) bool {
-	nodes := func(c *Config) map[netip.AddrPort]int {
-		m := map[netip.AddrPort]int{}
+	type nodeSettings struct {
+		port     int
+		draining bool
+	}
+	nodes := func(c *Config) map[netip.AddrPort]nodeSettings {
+		m := map[netip.AddrPort]nodeSettings{}
 		for _, ap := range c.Switches() {
-			if m[ap] = c.Edge.SwitchCarrierPort; m[ap] == 0 {
-				m[ap] = int(ap.Port())
+			port := c.Edge.SwitchCarrierPort
+			if port == 0 {
+				port = int(ap.Port())
 			}
+			m[ap] = nodeSettings{port: port, draining: c.SwitchDrained(ap)}
 		}
 		return m
 	}

@@ -426,3 +426,32 @@ func TestCarrierInboundTokenRestore(t *testing.T) {
 		t.Errorf("switch INVITE naming a carrier token as a client: got %d, want 404", res.StatusCode)
 	}
 }
+
+func TestSwitchDrainCarrierRegistration(t *testing.T) {
+	r := startTwoNodeRig(t)
+	w := watchConfig(t, r.harness, r.yaml)
+	node := r.otherNode(r.hashedNode("gw"))
+	given, orig := r.register(t, node)
+	w.mustReload(t, strings.Replace(r.yaml, "edge:\n", "edge:\n  switch_drain: ["+node+"]\n", 1))
+	r.carrierCall(t, given)
+	if got := r.sw[node].waitFor(sip.INVITE, 1, 3*time.Second); len(got) != 1 || got[0].Recipient.String() != orig.String() {
+		t.Fatalf("carrier registration did not pin to drained node: %v", got)
+	}
+	waitForRelease(t, r.harness)
+	sw := r.sw[node]
+	ruri := sip.Uri{Host: "127.0.0.1", Port: portOf(r.carrier.local)}
+	if res := sendFromSwitch(t, sw, carrierRegister(sw, r.privateSIP, ruri, orig, 600, "reg-"+node, 2, "")); res.StatusCode != 200 {
+		t.Fatalf("carrier REGISTER refresh from drained node: %d", res.StatusCode)
+	}
+	auditPhoneAnswers(r.carrier, auditUDPPort(auditUDP(t)), nil)
+	ruri.User = "+442071234567"
+	res := sw.call(t, ruri, r.privateSIP, phoneOfferSDP(sw.rtpPort))
+	if res.StatusCode != 200 {
+		t.Fatalf("outbound carrier INVITE from drained node: %d", res.StatusCode)
+	}
+	sw.sendAckTo2xx(t, res)
+	if bye := sw.uacBye(t, res); bye.StatusCode != 200 {
+		t.Fatalf("outbound carrier BYE from drained node: %d", bye.StatusCode)
+	}
+	waitForRelease(t, r.harness)
+}

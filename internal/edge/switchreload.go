@@ -11,7 +11,7 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// This file applies a reload of edge.switch and edge.switch_carrier_port and
+// This file applies a reload of edge.switch, edge.switch_drain and edge.switch_carrier_port and
 // retires the nodes it removes.
 //
 // A removed node leaves the hash pool at once, but stays in the pool as
@@ -87,7 +87,7 @@ func (s *Server) checkRetiringCarriers(nodes map[string]endpoint, next *config.C
 }
 
 // swapSwitches makes nodes the hash pool, on a published reload that changed
-// edge.switch or edge.switch_carrier_port (PrepareReload's apply). A removed
+// edge.switch, edge.switch_drain or edge.switch_carrier_port (PrepareReload's apply). A removed
 // node retires; a node that stays keeps its cooldown and REGISTER breaker
 // state, which are keyed by name, and takes its new carrier port for new
 // calls only. Every cached DNS answer of a carrier is clamped again, so an

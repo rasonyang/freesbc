@@ -560,3 +560,33 @@ func TestShieldRegisterBanAOR(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchDrainValidation(t *testing.T) {
+	base := replace(t, minimalYAML, "switch: [10.77.0.10:5060]", "switch: [10.77.0.10:5060, 10.77.0.11:5060]")
+	for _, tc := range []struct{ list, want string }{
+		{"[10.77.0.12:5060]", "node is not in edge.switch"},
+		{"[10.77.0.10:5060, 10.77.0.11:5060]", "at least one switch node must remain undrained"},
+		{`[10.77.0.11:5060, "[::ffff:10.77.0.11]:5060"]`, "node is listed twice"},
+	} {
+		if err := parseErr(t, base+"  switch_drain: "+tc.list+"\n"); !strings.Contains(err, tc.want) {
+			t.Errorf("%s: %s", tc.list, err)
+		}
+	}
+	old := mustParse(t, base)
+	next := mustParse(t, base+`  switch_drain: ["[::ffff:10.77.0.11]:5060"]`+"\n")
+	if !next.SwitchDrained(netip.MustParseAddrPort("10.77.0.11:5060")) || len(next.Switches()) != 2 {
+		t.Fatal("drained node is missing from the live pool")
+	}
+	if SameSwitches(old, next) || len(RestartOnlyChanges(old, next)) != 0 {
+		t.Fatal("drain is not detected as a hot pool change")
+	}
+	if err := ValidateReload(old, next); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]*Config{{old, next}, {next, old}} {
+		_, warnings := EditRisks(pair[0], pair[1])
+		if len(warnings) != 1 || warnings[0].Code != "switch_pool_rehash" {
+			t.Errorf("warnings = %+v", warnings)
+		}
+	}
+}

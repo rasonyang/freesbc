@@ -1073,3 +1073,167 @@ func TestSwitchReloadRetiringCarrierRegister(t *testing.T) {
 		t.Errorf("CarrierRegistrations = %+v after the un-REGISTER, want none", regs)
 	}
 }
+
+// Drain changes the preferred pool without changing the lifetime or trust
+// of any of its nodes.
+func TestSwitchDrainReload(t *testing.T) {
+	a, b, c := fmt.Sprintf("127.0.0.1:%d", freePort(t)), fmt.Sprintf("127.0.0.1:%d", freePort(t)), fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	h, switches := startHarnessSwitches(t, []string{a, b, c})
+	w := watchConfig(t, h, h.yaml)
+	fs := switches[a]
+	before := h.srv.switches()
+	user := userForNode(t, before, nodeIndex(t, before, a))
+	phone := newUDPClient(t)
+	registerUser(t, phone, user, h.publicUDP)
+	contacts := fs.contacts()
+	var ruri sip.Uri
+	if err := sip.ParseUri(contacts[len(contacts)-1], &ruri); err != nil {
+		t.Fatal(err)
+	}
+	tags := make(chan string, 1)
+	fs.setInviteHook(auditTaggedAnswerHook(fs, tags, nil))
+	inv, res, got, tag := placeCall(t, h, phone, fs, tags, user)
+
+	withDrain := func(list string) string {
+		return strings.Replace(h.yaml, "edge:\n", "edge:\n  switch_drain: ["+list+"]\n", 1)
+	}
+	w.mustReload(t, withDrain(a))
+	pool := h.srv.switches()
+	for _, n := range h.srv.SwitchNodes() {
+		if n.Draining != (n.Address == a) || n.Retiring {
+			t.Fatalf("node state = %+v", n)
+		}
+	}
+	if !pool.liveIP(netip.MustParseAddr("127.0.0.1")) || !pool.nodes[a].draining || len(pool.retiring) != 0 {
+		t.Fatal("drained node did not stay live")
+	}
+	for _, invalid := range []string{"10.77.0.99:5060", strings.Join([]string{a, b, c}, ", ")} {
+		if w.reload(t, withDrain(invalid)) || h.srv.switches() != pool {
+			t.Fatalf("invalid drain %s changed the pool", invalid)
+		}
+	}
+	// The user's highest-ranked node in the full pool is a. Its new
+	// requests now go to the next-ranked node.
+	order := h.srv.upstreamOrder(pool, user)
+	if order[2] != a {
+		t.Fatalf("drained node is not last: %v", order)
+	}
+	chosen := switches[order[0]]
+	subscribeAccepted(chosen, "drain-sub")
+	registerUser(t, phone, user, h.publicUDP)
+	if n := len(chosen.waitFor(sip.REGISTER, 2, 3*time.Second)); n != 2 {
+		t.Fatalf("preferred node got %d REGISTERs", n)
+	}
+	sub := phone.buildSubscribe(user, "presence", 600)
+	if r := phone.do(t, sub, h.publicUDP); r.StatusCode != 200 {
+		t.Fatalf("SUBSCRIBE: %d", r.StatusCode)
+	}
+	msg := phone.buildMessage(user, "2002", "hello")
+	if r := phone.do(t, msg, h.publicUDP); r.StatusCode != 200 {
+		t.Fatalf("MESSAGE: %d", r.StatusCode)
+	}
+	next := phone.buildInvite(user, "2002", "example.com", phoneOfferSDP(4000))
+	nres := phone.do(t, next, h.publicUDP)
+	if nres.StatusCode != 200 {
+		t.Fatalf("new INVITE: %d", nres.StatusCode)
+	}
+	sendAck(t, phone, next, nres, h.publicUDP)
+	waitForDialog(t, h, next.CallID().Value())
+	if r := phone.do(t, buildBye(phone, next, nres), h.publicUDP); r.StatusCode != 200 {
+		t.Fatalf("new call BYE: %d", r.StatusCode)
+	}
+	for _, req := range []*sip.Request{sub, msg, next} {
+		if requestByCallID(chosen.received(req.Method), req.CallID().Value()) == nil ||
+			requestByCallID(fs.received(req.Method), req.CallID().Value()) != nil {
+			t.Errorf("%s did not go exclusively to the preferred node", req.Method)
+		}
+	}
+	if n := len(fs.received(sip.REGISTER)); n != 2 {
+		t.Errorf("drained node received %d REGISTERs, want 2 from before drain", n)
+	}
+
+	// Both directions of the existing call stay on a. A REFER and a new
+	// call from a still work, as when the switch transfers the existing call.
+	referAccepted(fs)
+	ref := inDialogRequest(phone, sip.REFER, 2, inv, res)
+	ref.AppendHeader(sip.NewHeader("Refer-To", "<sip:3003@example.com>"))
+	if r := phone.do(t, ref, h.publicUDP); r.StatusCode != 202 {
+		t.Fatalf("REFER: %d", r.StatusCode)
+	}
+	auditPhoneAnswers(phone, auditUDPPort(auditUDP(t)), nil)
+	if r := fs.call(t, ruri, h.privateSIP, phoneOfferSDP(fs.rtpPort)); r.StatusCode != 200 {
+		t.Fatalf("new call from drained node: %d", r.StatusCode)
+	} else {
+		fs.sendAckTo2xx(t, r)
+		if bye := fs.uacBye(t, r); bye.StatusCode != 200 {
+			t.Fatalf("new call from drained node BYE: %d", bye.StatusCode)
+		}
+	}
+	if r := sendFS(t, fs, fsReferNotify(t, fs, got, tag, "SIP/2.0 200 OK\r\n")); r.StatusCode != 200 {
+		t.Fatalf("refer NOTIFY: %d", r.StatusCode)
+	}
+	if r := fs.inDialog(t, sip.INFO, got, tag); r.StatusCode != 200 {
+		t.Fatalf("in-dialog INFO: %d", r.StatusCode)
+	}
+	bye := inDialogRequest(phone, sip.BYE, 3, inv, res)
+	if r := phone.do(t, bye, h.publicUDP); r.StatusCode != 200 {
+		t.Fatalf("original call BYE: %d", r.StatusCode)
+	}
+	waitForRelease(t, h)
+
+	// New out-of-dialog MESSAGE and SUBSCRIBE from the drained switch
+	// are also delivered to the registered client.
+	phone.setAnswer(func(req *sip.Request, tx sip.ServerTransaction) {
+		res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+		if req.Method == sip.SUBSCRIBE {
+			res.To().Params.Add("tag", "drain-phone")
+			res.AppendHeader(sip.NewHeader("Expires", "600"))
+			res.AppendHeader(&sip.ContactHeader{Address: phone.contactURI(user)})
+		}
+		_ = tx.Respond(res)
+	})
+	for _, method := range []sip.RequestMethod{sip.MESSAGE, sip.SUBSCRIBE} {
+		req := fs.callRequest(ruri, h.privateSIP, "")
+		req.Method, req.CSeq().MethodName = method, method
+		req.RemoveHeader("Content-Type")
+		if method == sip.MESSAGE {
+			req.SetBody([]byte("hello from drained node"))
+			req.AppendHeader(sip.NewHeader("Content-Type", "text/plain"))
+		} else {
+			req.AppendHeader(sip.NewHeader("Event", "presence"))
+			req.AppendHeader(sip.NewHeader("Expires", "600"))
+		}
+		if r := sendFS(t, fs, req); r.StatusCode != 200 {
+			t.Fatalf("%s from drained node: %d", method, r.StatusCode)
+		}
+	}
+
+	// A drained node is still a fallback, and the drain keeps existing
+	// cooldown state. With all other nodes cooling the whole pool is tried.
+	h.srv.upstreamCooldown.Penalize(b, time.Hour)
+	h.srv.upstreamCooldown.Penalize(c, time.Hour)
+	if order := h.srv.upstreamOrder(pool, user); order[0] != a {
+		t.Fatalf("all cooling: order %v", order)
+	}
+	fallback := phone.buildMessage(user, "2002", "fallback")
+	if r := phone.do(t, fallback, h.publicUDP); r.StatusCode != 200 ||
+		requestByCallID(fs.received(sip.MESSAGE), fallback.CallID().Value()) == nil {
+		t.Fatalf("fallback MESSAGE did not reach the drained node: %d", r.StatusCode)
+	}
+	h.srv.upstreamCooldown.Penalize(a, time.Hour)
+	w.mustReload(t, h.yaml)
+	if h.srv.upstreamCooldown.Available(a) || h.srv.switches().nodes[a].draining {
+		t.Fatal("undrain did not retain cooldown and clear drain")
+	}
+	if got := h.srv.switches().upstreamDialOrder(user, func(string) bool { return true }); !equalStrings(got, before.upstreamDialOrder(user, func(string) bool { return true })) {
+		t.Fatalf("undrain did not restore hash order: %v", got)
+	}
+	for _, node := range []string{a, b, c} {
+		h.srv.upstreamCooldown.Recover(node)
+	}
+	restored := phone.buildMessage(user, "2002", "undrained")
+	if r := phone.do(t, restored, h.publicUDP); r.StatusCode != 200 ||
+		requestByCallID(fs.received(sip.MESSAGE), restored.CallID().Value()) == nil {
+		t.Fatalf("undrained node did not receive its user's next request: %d", r.StatusCode)
+	}
+}
