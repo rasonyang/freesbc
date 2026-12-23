@@ -613,6 +613,40 @@ func TestCarrierUpdateKeepsMalformedFields(t *testing.T) {
 	}
 }
 
+// What a command names replaces a field that holds a list or a mapping, the
+// default included, and set says what it drops of one.
+func TestCarrierReplacesMalformedFields(t *testing.T) {
+	for _, tc := range []struct {
+		entry, args, want string
+		removed           bool
+	}{
+		{"{host: a.example, transport: tls, srtp: [required]}", "update a --srtp off", "{host: a.example, transport: tls, srtp: off}", false},
+		{"{host: a.example, transport: [tls]}", "update a --transport udp", "{host: a.example, transport: udp}", false},
+		{"{host: a.example, transport: tls, srtp: [required]}", "update a --srtp off --transport udp", "a.example", false},
+		{"\n      host: a.example\n      transport: tls\n      srtp:\n        - required", "update a --srtp off",
+			"\n      host: a.example\n      transport: tls\n      srtp: off", false},
+		{"{host: a.example, transport: tls, srtp: [required]}", "set a --host a.example --transport tls --srtp off",
+			"{host: a.example, transport: tls, srtp: off}", false},
+		{"{host: a.example, transport: tls, ca_file: {p: /x}}", "set a --host a.example --transport tls",
+			"{host: a.example, transport: tls}", true},
+		{"{host: a.example, transport: tls, srtp: [required]}", "set a --host a.example --transport tls",
+			"{host: a.example, transport: tls}", true},
+	} {
+		sep := " "
+		if strings.HasPrefix(tc.entry, "\n") {
+			sep = ""
+		}
+		path := writeFile(t, t.TempDir(), "freesbc.yaml", edgeConfig+"  carriers:\n    a:"+sep+tc.entry+"\n")
+		env, _ := runJSON(t, 0, "", carrierCmd(path, tc.args)...)
+		if got, want := fileText(t, path), edgeConfig+"  carriers:\n    a:"+sep+tc.want+"\n"; got != want {
+			t.Errorf("%s %s:\n%s\nwant:\n%s", tc.entry, tc.args, got, want)
+		}
+		if got := slices.Contains(warningCodes(env), app.WarnFieldsRemoved); got != tc.removed {
+			t.Errorf("%s %s: warnings %v", tc.entry, tc.args, warningCodes(env))
+		}
+	}
+}
+
 func TestCarrierAddApply(t *testing.T) {
 	p := startApplyStub(t, "")
 	onWrite(t, p.cfg, func(sum string) { p.set(func() { p.reload.SHA256 = sum }) })

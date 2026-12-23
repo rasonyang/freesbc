@@ -101,6 +101,7 @@ func checkNamed(named map[string]string) error {
 type rawCarrier struct {
 	fields     map[string]string // the text of the known fields it has
 	unknown    []string          // the other keys of a mapping
+	malformed  map[string]bool   // the known fields that hold a list or a mapping
 	mapping    bool
 	wellFormed bool // a string, or a mapping of known fields with one value each
 }
@@ -117,7 +118,7 @@ func scalarText(v any) (string, bool) {
 }
 
 func rawEntry(v any) rawCarrier {
-	e := rawCarrier{fields: map[string]string{}, wellFormed: true}
+	e := rawCarrier{fields: map[string]string{}, malformed: map[string]bool{}, wellFormed: true}
 	m, ok := v.(map[string]any)
 	if !ok {
 		text, scalar := scalarText(v)
@@ -133,7 +134,9 @@ func rawEntry(v any) rawCarrier {
 		if v, has := m[f.name]; has {
 			text, scalar := scalarText(v)
 			e.fields[f.name] = text
-			e.wellFormed = e.wellFormed && scalar
+			if !scalar {
+				e.malformed[f.name], e.wellFormed = true, false
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(m)) {
@@ -318,9 +321,12 @@ func editCarrier(opts EditOptions, verb carrierVerb, name string, ch CarrierChan
 		if exists && cur.wellFormed && sameCarrier(cur.fields, want, lookup) {
 			return editPlan{entryName: "carrier", entry: cur.view(name)}, nil
 		}
-		// A value that stays keeps its spelling in the file.
+		// A value that stays keeps its spelling in the file. A list or a
+		// mapping is no value, so what is named over one is written.
 		for field, v := range want {
-			if had, ok := cur.fields[field]; ok && sameField(field, had, v, lookup) {
+			_, replaces := named[field]
+			replaces = replaces && cur.malformed[field]
+			if had, ok := cur.fields[field]; ok && !replaces && sameField(field, had, v, lookup) {
 				want[field] = had
 			}
 		}
@@ -330,7 +336,7 @@ func editCarrier(opts EditOptions, verb carrierVerb, name string, ch CarrierChan
 		if verb == carrierSet && exists {
 			var removed []string
 			for _, f := range carrierFields[1:] {
-				if _, ok := named[f.name]; !ok && !sameField(f.name, cur.fields[f.name], "", lookup) {
+				if _, ok := named[f.name]; !ok && (cur.malformed[f.name] || !sameField(f.name, cur.fields[f.name], "", lookup)) {
 					removed = append(removed, f.name)
 				}
 			}
@@ -421,7 +427,12 @@ func carrierOps(verb carrierVerb, name string, cur rawCarrier, exists bool, want
 	short := !extraFields(want, lookup)
 	// A key nobody knows, or a field that holds a list or a mapping, is for a
 	// person: an update never drops one it does not name.
-	if verb == carrierUpdate && cur.mapping && (!extraFields(cur.fields, lookup) || !cur.wellFormed) {
+	forPerson := len(cur.unknown) > 0
+	for field := range cur.malformed {
+		v, stays := want[field]
+		forPerson = forPerson || stays && v == ""
+	}
+	if verb == carrierUpdate && cur.mapping && (!extraFields(cur.fields, lookup) || forPerson) {
 		short = false
 	}
 	if short {

@@ -184,7 +184,8 @@ running process takes no part, and its watcher reloads the new file. With
    address risk, a carrier and its address are one instance, so a carrier that
    already has one raises it again only with another address. For
    `carrier_source_wide`, a prefix is one. For `carrier_source_own_address`, a
-   prefix and one address it covers are one (loopback counts as one), so a
+   prefix and one address it covers are one, and a prefix and loopback are one
+   more, so a
    `switch add` inside a prefix the file already has is raised, and an edit that
    only takes a covered address away raises nothing.
 
