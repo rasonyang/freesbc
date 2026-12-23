@@ -67,12 +67,12 @@ Rules:
 | 0 | `ok` | Done, or nothing to do (`changed:false`) | Continue |
 | 1 | `failed` | Config invalid, check failed, or I/O failed; nothing was written | Read `errors` and fix the input |
 | 2 | `usage` | Bad flag, verb, argument or key | Fix the command line |
-| 3 | `conflict` | A key or node is missing or already there, or the file changed or is locked | Use `set` or `--if-exists`, or retry |
+| 3 | `conflict` | A key, node, carrier or carrier source is missing or already there, or the file changed or is locked | Use `set` or `--if-exists`, or retry |
 | 4 | `blocked` | A guardrail refused; nothing was written | `risk`: ask a person, then `--confirm-risk`. `apply_needs_restart`: run without `--apply`, then restart with a person's agreement |
 | 5 | `unreachable` | No process answers on the control socket, or it runs another file; nothing was written | Start FreeSBC or fix `-c` |
 | 6 | `not_applied` | The process has not loaded the file, or a wait timed out. After an edit, `result.written` says whether the file was replaced | Inspect reload state and errors |
 
-Only commands that edit the config file exit `3` or `4`; only `status`, `reload`,
+Only `config`, `carrier` and `switch` commands exit `3` or `4`; only `status`, `reload`,
 `drain` and an edit with `--apply` exit `5` or `6`.
 
 ### Error codes
@@ -99,6 +99,8 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 | `base_invalid` | The file does not validate. An edit: it did not before the edit, so the reload class is `unknown`. `config get`: the default of a key the file does not have is unknown |
 | `version_mismatch` | `status`: the process runs another version than the binary asking |
 | `switch_pool_rehash` | The edit changes the set of switch nodes, so the users of a removed node and those an added node takes over move to another node ([Multiple switches](edge.md#multiple-switches-edgeswitch)). Not raised when the file did not validate before the edit |
+| `carrier_source_dropped` | The edit stops something from being a carrier source, so its new requests are dropped and struck. A literal `edge.carriers` address is a source on its carrier's transport, an `edge.carrier_sources` prefix on all of them: a removed or moved carrier, a carrier moved from `udp` to `tls`, and a removed or narrowed prefix raise it, unless what remains still covers the addresses. The addresses of a DNS-named carrier are not in the config and raise nothing. Not raised when the file did not validate before the edit |
+| `fields_removed` | `carrier set` removes fields it does not name, so their values change to the defaults; the message lists them. A written default such as `transport: udp` is not listed |
 | a risk code | A risk let through with `--confirm-risk` |
 
 ### Common flags
@@ -107,15 +109,15 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 |---|---|---|
 | `-h`, `--help` | all commands | Print usage and exit `0` |
 | `--json` | all commands except `run`, `skill`, `hash-password` | Emit one compact JSON line on `stdout`; unknown flag (text exit `2`) on `run`, `skill`, `hash-password` |
-| `-c FILE` | `run`, `check`, `init`, `config`, `switch`, `status`, `reload`, `drain` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
+| `-c FILE` | `run`, `check`, `init`, `config`, `carrier`, `switch`, `status`, `reload`, `drain` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
 | `--socket PATH` | `status`, `reload`, `drain`; an edit with `--apply` | The control socket of the process ([below](#commands-that-ask-the-running-process)) |
 | `--timeout DURATION` | `status`, `reload`, `drain`; an edit with `--apply` | Time one request may take (default `5s`) |
 | `--wait DURATION` | `status`, `reload`, `drain on` | Poll, and bound the whole command (default: ask once) |
 | `--control-socket PATH\|off` | `run` | Local control socket path, or `off` to disable (also `FREESBC_CONTROL_SOCKET`) |
-| `--env-file FILE` | `check`, `config`, `switch` | Load `KEY=VALUE` variables for `${VAR}` expansion without exporting them into the process environment |
-| `--dry-run` | `init`, and every `config` and `switch` command that edits the file | Do everything but the write; an edit shows its diff |
-| `--confirm-risk CODE[,CODE]` | every `config` and `switch` command that edits the file | Let the named risks through as warnings |
-| `--apply` | every `config` and `switch` command that edits the file | Exit `0` only when the change is live ([below](#--apply-is-the-change-live)); not with `--dry-run` |
+| `--env-file FILE` | `check`, `config`, `carrier`, `switch` | Load `KEY=VALUE` variables for `${VAR}` expansion without exporting them into the process environment |
+| `--dry-run` | `init`, and every `config`, `carrier` and `switch` command that edits the file | Do everything but the write; an edit shows its diff |
+| `--confirm-risk CODE[,CODE]` | every `config`, `carrier` and `switch` command that edits the file | Let the named risks through as warnings |
+| `--apply` | every `config`, `carrier` and `switch` command that edits the file | Exit `0` only when the change is live ([below](#--apply-is-the-change-live)); not with `--dry-run` |
 | `--apply-timeout DURATION` | an edit with `--apply` | Time the process has to load the file after the write (default `5s`) |
 
 Flags come after the command (and its verb, when any), and may appear before or
@@ -170,6 +172,22 @@ running process takes no part, and its watcher reloads the new file. With
    | Code | Raised for |
    |---|---|
    | `switch_public_address` | a switch node whose address is not private (RFC 1918, IPv6 ULA), CGNAT or loopback |
+   | `carrier_non_public_address` | a carrier's literal IP that a DNS answer could not contribute (`carrierAddrPolicy`, `internal/edge/carrierclamp.go`): unspecified or `0.0.0.0/8`, multicast or broadcast, link-local; loopback, unless `public.ip` or `public.bind` is loopback; private, ULA or CGNAT, unless `public.ip` is private or CGNAT |
+   | `carrier_own_address` | a carrier's literal IP is `public.ip`, `public.bind`, `private.ip` or a switch node's IP, on a port validation lets through. Not raised for a loopback address while the public plane is on loopback. A carrier raises one of the two address risks, never both |
+   | `carrier_source_wide` | an `edge.carrier_sources` entry wider than /24 (IPv4) or /48 (IPv6) |
+   | `carrier_source_own_address` | an `edge.carrier_sources` entry covers `public.ip`, `public.bind`, `private.ip` or a switch node's IP, or loopback unless the public plane is on loopback |
+
+   They are properties of the config, not of a command: `config set
+   public.ip=...` from a private to a public address raises
+   `carrier_non_public_address` for a private carrier that was fine before. A
+   risk the file already has blocks no edit; a new instance of it does. For an
+   address risk, a carrier and its address are one instance, so a carrier that
+   already has one raises it again only with another address. For
+   `carrier_source_wide`, a prefix is one. For `carrier_source_own_address`, a
+   prefix and one address it covers are one, and a prefix and loopback are one
+   more, so a
+   `switch add` inside a prefix the file already has is raised, and an edit that
+   only takes a covered address away raises nothing.
 
 5. Write a temporary file beside it with the same mode, owner and group and
    `fsync` it. Then compare the file on disk with the one that was read
@@ -390,9 +408,10 @@ object of each key and its value.
   `${VAR}` reference, never as a hash on the command line:
   `printf '%s' "$PW" | freesbc hash-password | freesbc config set admin.password_hash=-`.
 - `edge.switch` is a usage error here and in `config unset`: use
-  [`freesbc switch`](#freesbc-switch). So are `edge`, `edge.carriers` and
-  everything under it, `edge.carrier_sources` and `admin.allowed_hosts`: edit
-  them by hand and run `freesbc check`.
+  [`freesbc switch`](#freesbc-switch), and `edge.carriers` with everything under
+  it and `edge.carrier_sources`: use [`freesbc carrier`](#freesbc-carrier). So
+  is `edge`. `admin.allowed_hosts` is one too: edit it by hand and run
+  `freesbc check`.
 
 ### `freesbc config unset`
 
@@ -460,6 +479,93 @@ JSON `result` (`SwitchPool` and `SwitchNode`, `internal/app/switchpool.go`):
 
 ```sh
 freesbc switch update --add-node 10.77.0.12:5060 --remove-node 10.77.0.10:5060 --dry-run
+```
+
+### `freesbc carrier`
+
+```sh
+freesbc carrier list
+freesbc carrier get NAME
+freesbc carrier add NAME --host HOST[:PORT] [--transport udp|tcp|tls] \
+  [--srtp off|optional|required] [--ca-file F] [--client-cert F --client-key F]
+freesbc carrier set NAME --host HOST[:PORT] [the same flags]
+freesbc carrier update NAME [the same flags] [--no-ca-file] [--no-client-cert]
+freesbc carrier delete NAME [--if-exists]
+freesbc carrier source list
+freesbc carrier source add PREFIX...
+freesbc carrier source set PREFIX...
+freesbc carrier source delete PREFIX... [--if-exists]
+```
+
+Read and change the carriers of the config file:
+[`edge.carriers`](config.md#edgecarriers) and
+[`edge.carrier_sources`](config.md#edgecarrier_sources). Every verb takes `-c`,
+`--env-file` and `--json`; `add`, `set`, `update` and `delete` run the
+transaction of [Editing the config file](#editing-the-config-file) and take its
+flags.
+
+- `list` prints every carrier, sorted by name. `get` prints one, or is
+  `not_found`.
+- `add` creates a carrier. A name that is there is `already_exists`.
+- `set` makes the entry exactly what the flags say, and creates it when it is
+  not there. Fields that are not named are removed; when that changes what one
+  stands for, the warning `fields_removed` lists them, so a `set` that turns a
+  `tls` carrier into a `udp` one says so.
+- `update` changes only the named fields of an existing entry.
+  `--no-ca-file` removes `ca_file`, `--no-client-cert` removes `client_cert`
+  and `client_key`.
+- `delete` removes a carrier; a missing one is `not_found`, unless
+  `--if-exists`. Deleting the last leaves `carriers: {}`. There is no rename:
+  delete and add, and change the switch's dialplan, which sees the name in
+  `X-FreeSBC-Carrier`.
+- `source add` appends prefixes; one that is listed is `already_exists`.
+  `source set` makes the list exactly these, `source delete` removes them
+  (`not_found` unless `--if-exists`). When the last entry goes, the key is
+  removed. An entry is an IP or a CIDR and is compared as the prefix it stands
+  for: `10.0.1.5/16` is `10.0.0.0/16`, and `192.0.2.1` is `192.0.2.1/32`.
+  Order means nothing, and entries that stay keep their place, spelling and
+  comment.
+
+The entry is written in the short form `name: host[:port]` when it has only a
+host and every other field is at its default, and as a mapping otherwise.
+`update` changes the form when the first other field appears or the last one
+goes; a hand-written mapping with nothing but defaults stays a mapping. While an
+entry stays a mapping, a change touches only the lines of the changed fields. A
+change of form keeps the comment on the key's line and may drop comments inside
+the entry.
+
+Whether an entry changes is decided field by field on what it stands for: a host
+is compared without case or a trailing dot, an absent `transport` is `udp` and
+an absent `srtp` is `off`, so `set` over `{host: 203.0.113.5, transport: udp}`
+with `--host 203.0.113.5` is `changed:false`. A written port is part of the
+value, also the default one: `host` and `host:5060` differ.
+
+A `${VAR}` is the value it expands to: it is compared by that value, stays a
+reference in the file and is shown as written. `--host`, `--ca-file`,
+`--client-cert`, `--client-key` and a `PREFIX` accept one and write it as a
+reference. While the variable of a source has no value, a prefix that is not
+found elsewhere in the list is `env_undefined`, not `not_found`.
+
+`add` and `set` without `--host`, `update` without a change flag or with a flag
+and its `--no-` form, an empty flag value, a prefix named twice in one command,
+and a `PREFIX` that is neither an IP, a CIDR nor a `${VAR}` are usage errors. A
+bad name, host, transport or combination of fields is the validator's
+`invalid_config`. `list` and `get` work on a file that does not validate, and
+the other verbs repair one when the result validates.
+
+JSON `result` (`CarrierEntry`, `CarrierEntries` and `CarrierSources`,
+`internal/app/carrieredit.go`):
+
+- An entry: `name`, `host` as written, the effective `transport` and `srtp`,
+  `ca_file`, `client_cert` and `client_key` when set, and `form` (`string` or
+  `mapping`). `get` is one entry, `list` is `carriers`. An edit adds the entry
+  it leaves as `carrier`; `delete` adds the one it removed.
+- `source list`: `sources`, a list of strings as written. A source edit adds
+  the list it leaves as `sources`.
+
+```sh
+freesbc carrier add mobile --host 198.51.100.10:16060 --apply
+freesbc carrier update secure --srtp optional --dry-run
 ```
 
 ### Commands that ask the running process

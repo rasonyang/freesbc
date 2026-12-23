@@ -253,15 +253,15 @@ func TestConfigUsageErrors(t *testing.T) {
 	path, body := exampleConfig(t)
 	for _, tc := range []struct{ args, key, hint string }{
 		{"set edge.switch=10.0.0.1:5060", "edge.switch", "use freesbc switch"},
-		{"set edge.carriers.fixed=10.0.0.1", "edge.carriers", "by hand and run freesbc check; freesbc carrier is not in this build yet"},
+		{"set edge.carriers.fixed=10.0.0.1", "edge.carriers", "use freesbc carrier add, set, update or delete"},
 		{"unset edge.carriers.fixed", "edge.carriers", "freesbc carrier"},
-		{"unset edge.carrier_sources", "edge.carrier_sources", "by hand and run freesbc check; freesbc carrier source is not in this build yet"},
+		{"unset edge.carrier_sources", "edge.carrier_sources", "use freesbc carrier source add, set or delete"},
 		{"unset edge", "edge", "use freesbc switch"},
 		{"unset admin.allowed_hosts", "admin.allowed_hosts", "by hand"},
 		{"set edge.listen=5060", "edge.listen", "under it"},
 		{"set nope=1", "", "docs/config.md"},
 		{"unset rtp.min", "", "docs/config.md"},
-		{"get edge.carriers.fixed", "", "config get edge.carriers"},
+		{"get edge.carriers.fixed", "", "freesbc carrier get NAME"},
 		{"set edge.listen.udp=abc", "edge.listen.udp", ""},
 		{"set edge.allow_insecure_sdes=yes", "edge.allow_insecure_sdes", ""},
 		{"set rtp=1-2 rtp=3-4", "rtp", ""},

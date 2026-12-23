@@ -754,6 +754,17 @@ Usage:
         [--switch IP[:port]] [--private-ip IP] [--public-ip IP] [--public-bind IP]
         [--udp-port N] [--rtp FIRST-LAST] [--no-public-lookup]   (env: FREESBC_SWITCH,
         FREESBC_PRIVATE_IP, FREESBC_PUBLIC_IP, FREESBC_PUBLIC_BIND, FREESBC_UDP_PORT, FREESBC_RTP)
+  freesbc carrier list [-c freesbc.yaml]   print the carriers of the config file
+  freesbc carrier get NAME [-c freesbc.yaml]
+  freesbc carrier add|set NAME --host HOST[:PORT] [--transport udp|tcp|tls] [--srtp off|optional|required]
+        [--ca-file F] [--client-cert F --client-key F] [-c freesbc.yaml] [--dry-run]
+        [--confirm-risk CODE[,CODE]]   create a carrier, or make it exactly this
+  freesbc carrier update NAME [the same flags] [--no-ca-file] [--no-client-cert]
+        change only the fields named
+  freesbc carrier delete NAME [-c freesbc.yaml] [--if-exists] [--dry-run]
+  freesbc carrier source list [-c freesbc.yaml]
+  freesbc carrier source add|set|delete PREFIX... [-c freesbc.yaml] [--dry-run]
+        [--confirm-risk CODE[,CODE]]   extra inbound carrier IPs/CIDRs (delete: [--if-exists])
   freesbc config get KEY [-c freesbc.yaml]   print one key of the config file, or its default
   freesbc config set KEY=VALUE... [-c freesbc.yaml] [--dry-run] [--confirm-risk CODE[,CODE]]
         change keys: the result is validated, then replaces the file atomically

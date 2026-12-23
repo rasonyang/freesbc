@@ -25,6 +25,10 @@ type RiskRule struct {
 // RiskRules are the guardrails on an edit of the file.
 var RiskRules = []RiskRule{
 	{"switch_public_address", switchPublicAddress},
+	{"carrier_non_public_address", carrierNonPublicAddress},
+	{"carrier_own_address", carrierOwnAddress},
+	{"carrier_source_wide", carrierSourceWide},
+	{"carrier_source_own_address", carrierSourceOwnAddress},
 }
 
 func switchPublicAddress(c *Config) []Risk {
@@ -48,6 +52,7 @@ func switchPublicAddress(c *Config) []Risk {
 // valid configs.
 var editWarnings = []func(old, next *Config) []Risk{
 	switchPoolRehash,
+	carrierSourceDropped,
 }
 
 func switchPoolRehash(old, next *Config) []Risk {

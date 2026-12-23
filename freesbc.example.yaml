@@ -92,7 +92,7 @@ edge:
       ca_file: /etc/freesbc/secure-carrier-ca.pem   # replaces the system roots; optional
       # client_cert: /etc/freesbc/client.pem        # mutual TLS: both or neither
       # client_key:  /etc/freesbc/client.key
-  # carrier_sources: [198.51.100.20, 203.0.113.0/28]   # extra inbound carrier IPs
+  # carrier_sources: [198.51.100.20, 192.0.2.0/28]     # extra inbound carrier IPs
 
 # --- Operator API, /metrics, WebUI ------------------------------------------
 

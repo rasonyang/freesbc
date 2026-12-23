@@ -277,7 +277,8 @@ func (res *EditResult) evaluateRisks(old, next *config.Config, confirmed []strin
 		})
 	}
 	for _, w := range warnings {
-		res.Warnings = append(res.Warnings, Warning{Code: w.Code, Message: next.RedactEnv(w.Message), Key: w.Key})
+		// A warning about what is gone names a value of the old config.
+		res.Warnings = append(res.Warnings, Warning{Code: w.Code, Message: next.RedactEnv(old.RedactEnv(w.Message)), Key: w.Key})
 	}
 	return blocked
 }
