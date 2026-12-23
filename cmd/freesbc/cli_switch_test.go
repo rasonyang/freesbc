@@ -150,6 +150,36 @@ func TestSwitchListAndGet(t *testing.T) {
 	}
 }
 
+// A ${VAR} entry is named as written and an argument by its place, so no
+// message shows the address the variable expands to. A literal entry written
+// in another spelling is still shown as written.
+func TestSwitchEnvNodeMessageNamesNoValue(t *testing.T) {
+	env := writeFile(t, t.TempDir(), "env", "SW=10.77.0.10\n")
+	path := writeFile(t, t.TempDir(), "freesbc.yaml", blockConfig("  switch:\n    - \"${SW}:5060\"\n"))
+	for _, tc := range []struct{ args, message string }{
+		{"add 10.77.0.10:5060", `argument 1 is already in the pool, written as "${SW}:5060"`},
+		{"add 10.77.0.11:5060 [::ffff:10.77.0.10]:5060", `argument 2 is already in the pool, written as "${SW}:5060"`},
+		{"update --add-node 10.77.0.10:5060", `--add-node 1 is already in the pool, written as "${SW}:5060"`},
+		{"update --add-node [::ffff:10.77.0.10]:5060", `--add-node 1 is already in the pool, written as "${SW}:5060"`},
+	} {
+		e, _ := runJSON(t, 3, "", append(switchCmd(path, tc.args), "--env-file", env)...)
+		if len(e.Errors) != 1 || e.Errors[0].Code != app.CodeAlreadyExists || e.Errors[0].Key != "edge.switch[0]" {
+			t.Fatalf("%s: errors %+v", tc.args, e.Errors)
+		}
+		if got := e.Errors[0].Message; got != tc.message {
+			t.Errorf("%s: message %q, want %q", tc.args, got, tc.message)
+		}
+	}
+	literal := writeFile(t, t.TempDir(), "freesbc.yaml", blockConfig("  switch:\n    - \"[::ffff:10.77.0.11]:5060\"\n"))
+	e, _ := runJSON(t, 3, "", switchCmd(literal, "add 10.77.0.11:5060")...)
+	if len(e.Errors) != 1 {
+		t.Fatalf("literal: errors %+v", e.Errors)
+	}
+	if want := `10.77.0.11:5060 is already in the pool, written as "[::ffff:10.77.0.11]:5060"`; e.Errors[0].Message != want {
+		t.Errorf("literal: message %q, want %q", e.Errors[0].Message, want)
+	}
+}
+
 func TestSwitchSetIsDeclarative(t *testing.T) {
 	path := writeFile(t, t.TempDir(), "freesbc.yaml", blockConfig("  switch: ['10.77.0.10:5060', \"[fd00:0::10]:5060\"]  # pool\n"))
 	before, err := os.Stat(path)
