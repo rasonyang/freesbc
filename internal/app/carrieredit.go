@@ -419,8 +419,9 @@ func extraFields(fields map[string]string, lookup envLookup) bool {
 func carrierOps(verb carrierVerb, name string, cur rawCarrier, exists bool, want map[string]string, lookup envLookup) ([]yamledit.Op, rawCarrier) {
 	path := carrierPath(name)
 	short := !extraFields(want, lookup)
-	// A key nobody knows is for a person: an update never drops one.
-	if verb == carrierUpdate && cur.mapping && (!extraFields(cur.fields, lookup) || len(cur.unknown) > 0) {
+	// A key nobody knows, or a field that holds a list or a mapping, is for a
+	// person: an update never drops one it does not name.
+	if verb == carrierUpdate && cur.mapping && (!extraFields(cur.fields, lookup) || !cur.wellFormed) {
 		short = false
 	}
 	if short {

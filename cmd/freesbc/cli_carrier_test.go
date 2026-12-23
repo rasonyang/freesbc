@@ -593,6 +593,26 @@ func TestCarrierRepairsAFile(t *testing.T) {
 	}
 }
 
+// An update that would leave the short form does not drop what it cannot read:
+// the field stays for the validator to name.
+func TestCarrierUpdateKeepsMalformedFields(t *testing.T) {
+	for _, tc := range []struct{ entry, args, key string }{
+		{"{host: a.example, transport: tcp, srtp: [required]}", "--transport udp", "edge.carriers.a.srtp"},
+		{"{host: a.example, transport: tls, ca_file: {path: /x.pem}}", "--transport udp", "edge.carriers.a.ca_file"},
+		{"{host: a.example, transport: [tls], srtp: required}", "--srtp off", "edge.carriers.a.transport"},
+	} {
+		body := edgeConfig + "  carriers:\n    a: " + tc.entry + "\n"
+		path := writeFile(t, t.TempDir(), "freesbc.yaml", body)
+		env, _ := runJSON(t, 1, "", carrierCmd(path, "update a "+tc.args)...)
+		if len(env.Errors) != 1 || env.Errors[0].Code != "invalid_config" || env.Errors[0].Key != tc.key {
+			t.Errorf("%s: errors %+v", tc.entry, env.Errors)
+		}
+		if got := fileText(t, path); got != body {
+			t.Errorf("%s: file changed:\n%s", tc.entry, got)
+		}
+	}
+}
+
 func TestCarrierAddApply(t *testing.T) {
 	p := startApplyStub(t, "")
 	onWrite(t, p.cfg, func(sum string) { p.set(func() { p.reload.SHA256 = sum }) })
