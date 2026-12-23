@@ -147,9 +147,10 @@ func carrierNonPublicAddress(c *Config) []Risk { return carrierAddrRisks(c, fals
 
 func carrierOwnAddress(c *Config) []Risk { return carrierAddrRisks(c, true) }
 
-// sourceRisks calls message for each edge.carrier_sources entry, once per
-// prefix, and raises what it does not return "" for.
-func sourceRisks(c *Config, message func(written string, pfx netip.Prefix) string) []Risk {
+// sourceRisks calls check for each edge.carrier_sources entry, once per
+// prefix. Each risk check returns is one instance: its Subject is what sets it
+// apart from the other instances of the prefix.
+func sourceRisks(c *Config, check func(written string, pfx netip.Prefix) []Risk) []Risk {
 	var out []Risk
 	seen := map[netip.Prefix]bool{}
 	for i, pfx := range c.CarrierSourceNets() {
@@ -157,45 +158,64 @@ func sourceRisks(c *Config, message func(written string, pfx netip.Prefix) strin
 			continue
 		}
 		seen[pfx] = true
-		if msg := message(c.Edge.CarrierSources[i], pfx); msg != "" {
-			out = append(out, Risk{Subject: pfx.String(), Key: fmt.Sprintf("edge.carrier_sources[%d]", i), Message: msg})
+		for _, r := range check(c.Edge.CarrierSources[i], pfx) {
+			r.Subject = pfx.String() + " " + r.Subject
+			r.Key = fmt.Sprintf("edge.carrier_sources[%d]", i)
+			out = append(out, r)
 		}
 	}
 	return out
 }
 
 func carrierSourceWide(c *Config) []Risk {
-	return sourceRisks(c, func(written string, pfx netip.Prefix) string {
+	return sourceRisks(c, func(written string, pfx netip.Prefix) []Risk {
 		limit := wideSourceBits4
 		if pfx.Addr().Is6() {
 			limit = wideSourceBits6
 		}
 		if pfx.Bits() >= limit {
-			return ""
+			return nil
 		}
-		return fmt.Sprintf("%s is wider than /%d: every address in it is a carrier source, which is never banned and gets shield.carrier_rate_limit", written, limit)
+		return []Risk{{Message: fmt.Sprintf("%s is wider than /%d: every address in it is a carrier source, which is never banned and gets shield.carrier_rate_limit", written, limit)}}
 	})
 }
 
+// carrierSourceOwnAddress raises a prefix once for each address it covers, so
+// an address that comes to lie in a prefix the file already has is raised, and
+// one that leaves it raises nothing.
 func carrierSourceOwnAddress(c *Config) []Risk {
-	return sourceRisks(c, func(written string, pfx netip.Prefix) string {
-		var keys, values []string
+	return sourceRisks(c, func(written string, pfx netip.Prefix) []Risk {
+		var addrs []netip.Addr
+		var values []string
+		keys := map[netip.Addr][]string{}
 		for _, a := range c.ownAddresses() {
-			if pfx.Contains(a.addr) {
-				keys, values = append(keys, a.key), append(values, a.value)
+			if !pfx.Contains(a.addr) {
+				continue
 			}
-		}
-		if !c.loopbackPlane() && (pfx.Overlaps(loopbackPrefix) || pfx.Contains(netip.IPv6Loopback())) {
-			keys = append(keys, "loopback")
-		}
-		if keys == nil {
-			return ""
+			if keys[a.addr] == nil {
+				addrs = append(addrs, a.addr)
+			}
+			keys[a.addr] = append(keys[a.addr], a.key)
+			values = append(values, a.value)
 		}
 		subject := written
 		if c.envRedact.refs(values...) != "" && c.envRedact.refs(written) == "" {
 			subject = "the entry"
 		}
-		return fmt.Sprintf("%s covers %s: a carrier source is never banned and gets shield.carrier_rate_limit", subject, strings.Join(keys, ", "))
+		var out []Risk
+		covers := func(instance, what string) {
+			out = append(out, Risk{
+				Subject: instance,
+				Message: fmt.Sprintf("%s covers %s: a carrier source is never banned and gets shield.carrier_rate_limit", subject, what),
+			})
+		}
+		for _, addr := range addrs {
+			covers(addr.String(), strings.Join(keys[addr], ", "))
+		}
+		if !c.loopbackPlane() && (pfx.Overlaps(loopbackPrefix) || pfx.Contains(netip.IPv6Loopback())) {
+			covers("loopback", "loopback")
+		}
+		return out
 	})
 }
 

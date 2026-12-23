@@ -591,13 +591,11 @@ func parseSources(args []string, lookup envLookup) ([]source, error) {
 }
 
 func editSources(opts EditOptions, verb sourceVerb, args []string, ifExists bool) (EditResult, error) {
-	// The usage errors come before anything is read; a ${VAR} is resolved
-	// again with the edit's own lookup.
-	lookup, err := LoadEnvLookup(opts.EnvFile)
-	if err != nil {
-		return EditResult{}, err
-	}
-	if _, err := parseSources(args, lookup); err != nil {
+	// What is wrong with the command line alone is told before anything is
+	// read. Whether a ${VAR} is a prefix named twice takes the variables,
+	// which only the edit reads: an env file can be a pipe.
+	unset := func(string) (string, bool) { return "", false }
+	if _, err := parseSources(args, unset); err != nil {
 		return EditResult{}, err
 	}
 	return editConfig(opts, func(src []byte, _ *config.Config, lookup envLookup) (editPlan, error) {

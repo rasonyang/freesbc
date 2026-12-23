@@ -180,8 +180,13 @@ running process takes no part, and its watcher reloads the new file. With
    They are properties of the config, not of a command: `config set
    public.ip=...` from a private to a public address raises
    `carrier_non_public_address` for a private carrier that was fine before. A
-   carrier and its address are one instance, so a carrier that already has a
-   risk raises it again only with another address.
+   risk the file already has blocks no edit; a new instance of it does. For an
+   address risk, a carrier and its address are one instance, so a carrier that
+   already has one raises it again only with another address. For
+   `carrier_source_wide`, a prefix is one. For `carrier_source_own_address`, a
+   prefix and one address it covers are one (loopback counts as one), so a
+   `switch add` inside a prefix the file already has is raised, and an edit that
+   only takes a covered address away raises nothing.
 
 5. Write a temporary file beside it with the same mode, owner and group and
    `fsync` it. Then compare the file on disk with the one that was read

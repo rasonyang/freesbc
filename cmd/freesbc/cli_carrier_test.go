@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -294,9 +296,34 @@ func TestCarrierRisks(t *testing.T) {
 	// Every risk of one command is reported at once.
 	path, _ := exampleConfig(t)
 	env, _ := runJSON(t, 4, "", carrierCmd(path, "source add 10.77.0.0/16 192.0.2.0/24")...)
-	if len(env.Errors) != 2 || env.Errors[0].Confirm != "carrier_source_wide" || env.Errors[1].Confirm != "carrier_source_own_address" {
+	var got []string
+	for _, e := range env.Errors {
+		got = append(got, e.Confirm)
+	}
+	// One for each own address the prefix covers: private.ip and the switch.
+	want := []string{"carrier_source_wide", "carrier_source_own_address", "carrier_source_own_address"}
+	if !slices.Equal(got, want) {
 		t.Errorf("errors %+v", env.Errors)
 	}
+}
+
+// A prefix the file already has is raised again only for an address that
+// comes to lie in it.
+func TestCarrierSourceOwnAddressInstances(t *testing.T) {
+	path := writeFile(t, t.TempDir(), "freesbc.yaml", edgeConfig+"  carrier_sources: [10.77.0.0/16]\n")
+	env, _ := runJSON(t, 4, "", "switch", "add", "10.77.0.11:5060", "-c", path)
+	if len(env.Errors) != 1 || env.Errors[0].Confirm != "carrier_source_own_address" ||
+		env.Errors[0].Key != "edge.carrier_sources[0]" || !strings.Contains(env.Errors[0].Message, "covers edge.switch[1]:") {
+		t.Fatalf("errors %+v", env.Errors)
+	}
+	runJSON(t, 0, "", "switch", "add", "10.77.0.11:5060", "--confirm-risk", "carrier_source_own_address", "-c", path)
+
+	// Another port of a covered address, a node outside the prefix, and taking
+	// covered nodes away, which moves the ones left in the list, raise nothing.
+	runJSON(t, 0, "", "switch", "add", "10.77.0.11:5070", "-c", path)
+	runJSON(t, 0, "", "switch", "add", "10.78.0.12:5060", "-c", path)
+	runJSON(t, 0, "", "switch", "delete", "10.77.0.10:5060", "-c", path)
+	runJSON(t, 0, "", "switch", "delete", "10.77.0.11:5060", "10.77.0.11:5070", "-c", path)
 }
 
 func TestCarrierRisksNotRaised(t *testing.T) {
@@ -403,6 +430,33 @@ func TestCarrierUsageErrors(t *testing.T) {
 	}
 	if fileText(t, path) != example {
 		t.Error("the file changed")
+	}
+}
+
+// An env file can be a pipe, as with <(...), which has its content only once.
+func TestCarrierSourceEnvFileReadOnce(t *testing.T) {
+	body := edgeConfig + "  carrier_sources: [\"${PIPED_NET}\"]\n"
+	for _, tc := range []struct {
+		exit int
+		args string
+	}{
+		{0, "source add 192.0.2.9"},
+		{0, "source set 192.0.2.9"},
+		{0, "source delete ${PIPED_NET}"},
+		{2, "source add ${PIPED_NET} 198.51.100.0/28"},
+		{2, "source set 198.51.100.0/28 ${PIPED_NET}"},
+	} {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if _, err := w.WriteString("PIPED_NET=198.51.100.0/28\n"); err != nil {
+			t.Fatal(err)
+		}
+		w.Close()
+		path := writeFile(t, t.TempDir(), "freesbc.yaml", body)
+		runJSON(t, tc.exit, "", append(carrierCmd(path, tc.args), "--env-file", fmt.Sprintf("/dev/fd/%d", r.Fd()))...)
 	}
 }
 
