@@ -1,6 +1,6 @@
 # Installing FreeSBC with a coding agent
 
-This page is written for a coding agent (Claude Code, OpenCode, pi) that a person has asked to install FreeSBC on the machine it runs on. Follow it in order. Everything here uses `install.sh`, `freesbc init` and `freesbc check` as they are; the human-oriented reference is [install.md](https://github.com/rasonyang/freesbc/blob/main/docs/install.md), and every config key is in [config.md](https://github.com/rasonyang/freesbc/blob/main/docs/config.md).
+This page is written for a coding agent (Claude Code, OpenCode, Pi) that a person has asked to install FreeSBC on the machine it runs on. Follow it in order. Everything here uses `install.sh`, `freesbc init` and `freesbc check` as they are; the human-oriented reference is [install.md](https://github.com/rasonyang/freesbc/blob/main/docs/install.md), and every config key is in [config.md](https://github.com/rasonyang/freesbc/blob/main/docs/config.md).
 
 This page is attached to each release beside `install.sh` and documents the `install.sh` of that release; read from `main` it can describe a newer one. Its links to other pages point at `main`, which can be ahead of a release.
 
@@ -138,10 +138,10 @@ When `check` passes, `freesbc skill` prints a `SKILL.md` (the Agent Skills forma
 |---|---|
 | Claude Code | `~/.claude/skills/freesbc/SKILL.md` |
 | OpenCode | `~/.config/opencode/skills/freesbc/SKILL.md` (it also reads `~/.agents/skills/` and `~/.claude/skills/`) |
-| pi | `~/.agents/skills/freesbc/SKILL.md` |
+| Pi | `~/.agents/skills/freesbc/SKILL.md` |
 
 ```sh
-# pi; use your own tool's directory from the table.
+# Pi; use your own tool's directory from the table.
 mkdir -p ~/.agents/skills/freesbc
 freesbc skill > ~/.agents/skills/freesbc/SKILL.md
 ```

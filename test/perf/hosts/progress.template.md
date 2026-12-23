@@ -14,7 +14,7 @@ R03 | todo | - | provision.sh loadgen, self-check PASS
 R04 | todo | - | provision.sh sbc, self-check PASS
 R05 | todo | - | provision.sh switch, self-check PASS
 R06 | todo | - | ecs-user ssh keys distributed, all self-checks PASS, ssh aliases work
-R07 | done | - | pi agent already installed on all three hosts (nothing to do)
+R07 | done | - | Pi agent already installed on all three hosts (nothing to do)
 R08 | todo | - | smoke SWITCH=sipp: call, 5 users
 R09 | todo | - | smoke FreeSWITCH: call, 5 users
 M03 | todo | - | competitor scenario (50 CPS to 1000 concurrent, 600 s): all cores, 4, 2; SIPp, then FreeSWITCH

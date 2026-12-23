@@ -6,14 +6,14 @@
 #   provision.sh loadgen         load generator: SIPp 3.6.1, webrtcload, secondary IPs
 #   provision.sh sbc             FreeSBC host: Go, freesbc, second ENI (eth1, private vSwitch), service
 #   provision.sh switch          switch host: SIPp, FreeSWITCH (docker.io from apt), Asterisk
-#   provision.sh pi              optional: Node 22 + the pi agent (pi is already installed on the rig, not needed)
+#   provision.sh pi              optional: Node 22 + the Pi agent (Pi is already installed on the rig, not needed)
 #   provision.sh authkey         fallback only: read ssh public keys from stdin into the ops user's authorized_keys (normal ssh uses ~/.ssh/aicc-dev-ecs.pem)
 #   provision.sh fetch-sipp      download the SIPp tarball to /var/tmp (sha256 checked), for hosts without github access
 #   provision.sh check           the self-check alone (PASS/FAIL per item)
 #   provision.sh egress-gw [undo]      on A: NAT gateway for C's internet egress (OS route path)
 #   provision.sh egress-client [undo]  on C: default route via A, tested, rolled back on failure
 #   provision.sh proxy-gw [undo]       on A: HTTP(S) proxy (tinyproxy) for C
-#   provision.sh proxy-client [undo]   on C: apt, docker, curl/git/go, npm and pi use that proxy
+#   provision.sh proxy-client [undo]   on C: apt, docker, curl/git/go, npm and Pi use that proxy
 #
 # Every address comes from plan.env (next to this script, or $PLAN_ENV). Roles
 # refuse to run while plan.env still holds a __ASSIGN_IN_CONSOLE__ placeholder.
@@ -32,7 +32,7 @@
 #   DOCKER_REGISTRY_MIRROR (plan.env) registry-mirrors URL for
 #                   /etc/docker/daemon.json, the account accelerator from the Alibaba console
 #                   (容器镜像服务 -> 镜像加速器). Empty: daemon.json is not touched.
-#   NPM_REGISTRY    npm registry for the pi install (default: npm's own)
+#   NPM_REGISTRY    npm registry for the Pi install (default: npm's own)
 #   ASTERISK_USERS  users per prefix (u, w) in Asterisk's pjsip, default 200, max 500
 #   FREESBC_VERSION value for -X main.version, default perf-<COMMIT> (the COMMIT file the rsync writes), else perf-unknown
 #   OPS_USER        the user that runs run.sh and owns ssh between hosts, default ecs-user
@@ -488,7 +488,7 @@ go_build() { # OUTPUT PACKAGE [ldflags]
 	)
 }
 
-pi_hint() { log "next: the matching step in STEPS.md (pi is already installed)"; }
+pi_hint() { log "next: the matching step in STEPS.md (Pi is already installed)"; }
 
 # Any host may carry an extra NIC in the same subnet that the kit does not use
 # (STEPS.md R00; currently A's eth1, left DOWN). Loose reverse-path filtering keeps
@@ -785,17 +785,17 @@ role_pi() {
 	nodev=$(node --version 2>/dev/null | sed 's/^v//' || true)
 	if [ -z "$nodev" ] || [ "$(printf '22.19.0\n%s\n' "$nodev" | sort -V | head -1)" != 22.19.0 ]; then
 		need_reach "deb.nodesource.com" https://deb.nodesource.com
-		log "Node.js 22.x from NodeSource (Ubuntu's apt Node is too old for pi)"
+		log "Node.js 22.x from NodeSource (Ubuntu's apt Node is too old for Pi)"
 		apt_update_once
 		curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null
 		apt_install nodejs
 	fi
-	log "pi coding agent (npm, --ignore-scripts)"
+	log "Pi coding agent (npm, --ignore-scripts)"
 	npm install -g --ignore-scripts ${NPM_REGISTRY:+--registry "$NPM_REGISTRY"} @earendil-works/pi-coding-agent >/dev/null
 	home=$(getent passwd "$OPS_USER" | cut -d: -f6)
 	install -d -m 700 -o "$OPS_USER" -g "$OPS_USER" "$home/.pi" "$home/.pi/agent"
 	if [ ! -f "$home/.pi/agent/models.json" ]; then
-		# Fallback in case pi's built-in catalog lacks deepseek-flash (unverified).
+		# Fallback in case Pi's built-in catalog lacks deepseek-flash (unverified).
 		# If it clashes with the built-in provider, rename the provider here to
 		# deepseek-custom and pass --provider deepseek-custom.
 		cat >"$home/.pi/agent/models.json" <<-'EOF'
@@ -811,7 +811,7 @@ role_pi() {
 		chown "$OPS_USER:$OPS_USER" "$home/.pi-env"
 		chmod 600 "$home/.pi-env"
 	fi
-	grep -q 'pi-env' "$home/.profile" || printf '\n# pi agent: API key from a mode-600 file\n[ -r "$HOME/.pi-env" ] && { set -a; . "$HOME/.pi-env"; set +a; }\n' >>"$home/.profile"
+	grep -q 'pi-env' "$home/.profile" || printf '\n# Pi agent: API key from a mode-600 file\n[ -r "$HOME/.pi-env" ] && { set -a; . "$HOME/.pi-env"; set +a; }\n' >>"$home/.profile"
 	chown "$OPS_USER:$OPS_USER" "$home/.profile"
 	cat >/usr/local/bin/pi-set-key <<-'EOF'
 		#!/bin/sh
@@ -831,7 +831,7 @@ role_pi() {
 	EOF
 	cat >/usr/local/bin/pi-start <<-'EOF'
 		#!/bin/sh
-		# Start pi in this host's agent directory so its AGENTS.md is loaded.
+		# Start Pi in this host's agent directory so its AGENTS.md is loaded.
 		set -eu
 		role=$(cat /etc/perf-role)
 		[ -r "$HOME/.pi-env" ] && { set -a; . "$HOME/.pi-env"; set +a; }
@@ -839,7 +839,7 @@ role_pi() {
 		exec pi --provider deepseek --model deepseek-flash "$@"
 	EOF
 	chmod 755 /usr/local/bin/pi-set-key /usr/local/bin/pi-start
-	log "pi installed for $prole; run: sudo pi-set-key, then as $OPS_USER: pi-start"
+	log "Pi installed for $prole; run: sudo pi-set-key, then as $OPS_USER: pi-start"
 }
 
 role_fetch_sipp() {
@@ -967,7 +967,7 @@ role_egress_client() {
 }
 
 # Path 3 (proxy): tinyproxy on A, allowed only from C; C's apt, docker, curl,
-# git, go, npm and pi use it.
+# git, go, npm and Pi use it.
 role_proxy_gw() {
 	if [ "$ARG2" = undo ]; then
 		log "proxy-gw undo"
@@ -1049,7 +1049,7 @@ role_proxy_client() {
 	done
 	if command -v node >/dev/null 2>&1; then
 		n=$(HTTPS_PROXY=$url NODE_USE_ENV_PROXY=1 node -e "fetch('https://api.deepseek.com').then(r=>console.log(r.status),e=>console.log('ERR '+e.cause?.code))" 2>&1 || true)
-		log "  node (pi) via proxy: api.deepseek.com -> $n  (401 = reachable; ERR = this Node does not honour NODE_USE_ENV_PROXY)"
+		log "  node (Pi) via proxy: api.deepseek.com -> $n  (401 = reachable; ERR = this Node does not honour NODE_USE_ENV_PROXY)"
 	fi
 	log "proxy-client done; new ssh sessions pick up /etc/environment"
 }
@@ -1164,13 +1164,13 @@ selfcheck() {
 		;;
 	esac
 	if command -v pi >/dev/null 2>&1; then
-		check "pi: node >= 22.19" sh -c 'v=$(node --version | sed s/^v//); [ "$(printf "22.19.0\n%s\n" "$v" | sort -V | head -1)" = 22.19.0 ]'
-		check "pi: --list-models deepseek shows deepseek-flash" su "$OPS_USER" -c 'pi --list-models deepseek 2>&1 | grep -q deepseek-flash'
-		check "pi: api.deepseek.com reachable" sh -c "[ \"\$(curl -sS -m 8 -o /dev/null -w '%{http_code}' https://api.deepseek.com)\" != 000 ]"
+		check "Pi: node >= 22.19" sh -c 'v=$(node --version | sed s/^v//); [ "$(printf "22.19.0\n%s\n" "$v" | sort -V | head -1)" = 22.19.0 ]'
+		check "Pi: --list-models deepseek shows deepseek-flash" su "$OPS_USER" -c 'pi --list-models deepseek 2>&1 | grep -q deepseek-flash'
+		check "Pi: api.deepseek.com reachable" sh -c "[ \"\$(curl -sS -m 8 -o /dev/null -w '%{http_code}' https://api.deepseek.com)\" != 000 ]"
 		if su "$OPS_USER" -c 'grep -q "^DEEPSEEK_API_KEY=." "$HOME/.pi-env"' 2>/dev/null; then
-			check "pi: one-shot hostname via deepseek-flash" su "$OPS_USER" -c 'set -a; . "$HOME/.pi-env"; set +a; pi -p --provider deepseek --model deepseek-flash "run hostname -s and print only its output" 2>&1 | grep -q "$(hostname -s)"'
+			check "Pi: one-shot hostname via deepseek-flash" su "$OPS_USER" -c 'set -a; . "$HOME/.pi-env"; set +a; pi -p --provider deepseek --model deepseek-flash "run hostname -s and print only its output" 2>&1 | grep -q "$(hostname -s)"'
 		else
-			skip "pi: one-shot test (no key yet: run pi-set-key, then provision.sh check)"
+			skip "Pi: one-shot test (no key yet: run pi-set-key, then provision.sh check)"
 		fi
 	fi
 	if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then

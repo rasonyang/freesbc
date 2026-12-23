@@ -1,9 +1,9 @@
 # 正式压测步骤参考（阿里云抢占式 ECS，issue #109）
 
-> 这是各主机上 pi agent 的参考手册（`agents/*/AGENTS.md` 指向这里），不是操作员要读的文档。
-> 操作员只看 [`RUNBOOK.md`](RUNBOOK.md)：把里面的提示词贴给三台主机上的 pi 即可。
+> 这是各主机上 Pi agent 的参考手册（`agents/*/AGENTS.md` 指向这里），不是操作员要读的文档。
+> 操作员只看 [`RUNBOOK.md`](RUNBOOK.md)：把里面的提示词贴给三台主机上的 Pi 即可。
 > 测量项（M01 到 M08）及其命令、通过标准在 [`MEASURE.md`](MEASURE.md)；本文只负责装机（R00 到 R09）和收工（R18）。
-> `ecs-user` 是登录用户（pi 也以它运行，自带免密 sudo）；pi 已装好，R07 无事可做。
+> `ecs-user` 是登录用户（Pi 也以它运行，自带免密 sudo）；Pi 已装好，R07 无事可做。
 > 本文是参考，不是必须逐字执行的脚本：某一步行不通时，agent 可以偏离、自行排障后重试，但必须把偏离（改了什么、为什么）记进 `/opt/freesbc/results/<role>/notes.md`；改过的文件先备份为 `<file>.orig-<日期>`。
 > 笔记本侧的命令（R00 探测、R02 同步、`pull-results.sh`）由操作员或笔记本上的 Claude 执行；agent 不做。
 
@@ -58,7 +58,7 @@ FreeSWITCH `5090`（RTP `20000-59999`）、SIPp RTP echo `6000+`。同一时间�
 60000-65535（避开 RTP 范围）；B（4 vCPU）：`rtp: 10000-59999`、`max_sessions: 25000`（按预期并发留足余量，上限不是瓶颈；核数相关的只有 `sbc-cores`）、`LimitNOFILE=1048576`、`GOMEMLIMIT=$B_GOMEMLIMIT`（B_MEMORY_MAX 为空则无 `MemoryMax`）、
 `sbc-cores`（限核）和 `hostmon`（整机采样）装到 `/usr/local/bin`；C：FreeSWITCH `sessions-per-second` 5000、`max-sessions` 30000、RTP 20000-59999、日志 warning。
 
-用户：登录用 `ecs-user`（有免密 sudo，没有 root 登录），run.sh、主机间 ssh、pi agent 都用它。这是一次性实例上的有意取舍，不要照搬到真实主机。
+用户：登录用 `ecs-user`（有免密 sudo，没有 root 登录），run.sh、主机间 ssh、Pi agent 都用它。这是一次性实例上的有意取舍，不要照搬到真实主机。
 
 预计 provision 耗时（估算）：loadgen 8 到 12 分钟，sbc 5 到 8 分钟，switch 10 到 20 分钟。三台可并行。
 
@@ -211,7 +211,7 @@ ssh ecs-A "cd /opt/freesbc && for s in R00 R01 R02 R03 R04 R05; do test/perf/hos
 ssh sbc hostname && ssh switch hostname && ssh loadgen hostname
 ```
 
-## R07 pi agent
+## R07 Pi agent
 
 已在三台主机上装好并配好（DeepSeek），无事可做；直接 `progress.sh set R07 done`。`provision.sh pi` 子命令仍在，但不需要。
 
@@ -370,8 +370,8 @@ R18。在 A 上以 `ecs-user` 身份，笔记和进度都已更新：
    `gh issue comment 109 --repo rasonyang/freesbc --body-file /opt/freesbc/results/<date>/summary.md`。这是 `gh` 在 A 上唯一允许的写操作（soak 结束后再发一条 soak 报告）。
    可选备份：在笔记本上 `test/perf/hosts/pull-results.sh`（默认 `-H ecs-A`，目录 `~/freesbc-perf-results/`，可用 `-d` 改；拒绝仓库内的目录）。
 3. 可选，省第二天的 provision 时间：给每台实例做自定义镜像（ECS 控制台 → 实例 → 更多 → 创建自定义镜像，无需停机）。镜像里的主机上 `provision.sh` 仍然可以安全重跑
-   （每一步先检查再动手；会重建 `freesbc` 和 `webrtcload`、重建 FreeSWITCH 容器、重新生成 Asterisk 用户和渲染配置）。做镜像前删掉 pi 密钥
-   （`rm ~/.pi-env`，pi 的密钥文件，做完镜像要重新配），否则镜像会带着它；镜像会占一点存储费用。
+   （每一步先检查再动手；会重建 `freesbc` 和 `webrtcload`、重建 FreeSWITCH 容器、重新生成 Asterisk 用户和渲染配置）。做镜像前删掉 Pi 密钥
+   （`rm ~/.pi-env`，Pi 的密钥文件，做完镜像要重新配），否则镜像会带着它；镜像会占一点存储费用。
 4. 标记 R18：`test/perf/hosts/progress.sh set R18 done "report posted"`，**然后再运行一次 `test/perf/hosts/daily-report.sh --retar`**（只重新打包 `<date>.tar.gz`，带上最终的 progress.md 和 summary.md；上次演练的压缩包早于 R18 的标记）。再在笔记本上 `pull-results.sh --all` 拉回（B、C 只拉各自的角色子目录，不会覆盖 A 的文件）。
 5. 释放：释放三台抢占式实例前，辅助私网 IP 随主网卡一起释放；第二天重新创建后把私网 vSwitch 的 CIDR、B 的 eth1 地址和 C 的地址回填 `plan.env`（可能不同）。
 
@@ -403,21 +403,21 @@ R18。在 A 上以 `ecs-user` 身份，笔记和进度都已更新：
 * `sample.sh` 经 `ssh sbc sudo` 运行：要 sudo 才能数别的用户进程的 fd（`/proc/<pid>/fd`）；`ADMIN_URL/USER/PASS` 的默认值和配置一致。采样器每 2 秒一次 ssh，必须有连接复用（`ssh_config` 已配）。
 * README 里“hosts 模式没有在本仓库的测试中跑过”的说法依然成立，这次演练是第一次实际运行。
 
-## pi 使用说明
+## Pi 使用说明
 
-[pi](https://pi.dev) 是终端里的编码 agent（npm 包 `@earendil-works/pi-coding-agent`，命令 `pi`，需要 Node 22.19 或更新）。演练可以每台主机开一个 pi 会话，
-模型用 DeepSeek 的 `deepseek-flash`。下面的事实来自 2026-10-17 读到的 pi 文档，未验证的已标注。
+[Pi](https://pi.dev) 是终端里的编码 agent（npm 包 `@earendil-works/pi-coding-agent`，命令 `pi`，需要 Node 22.19 或更新）。演练可以每台主机开一个 Pi 会话，
+模型用 DeepSeek 的 `deepseek-flash`。下面的事实来自 2026-10-17 读到的 Pi 文档，未验证的已标注。
 
 * 安装：三台主机上已装好并配好，不需要（可选的 `provision.sh pi` 仍在）。它从 NodeSource 装 Node 22.x（Ubuntu 24.04 自带的 Node 太旧），
   再 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`（`NPM_REGISTRY` 可换源），并写 `~/.pi/agent/models.json` 作为兜底，
-  以防 pi 内置模型目录里没有 `deepseek-flash`（未验证）。如果它和内置 `deepseek` provider 冲突，把文件里的 provider 名改成 `deepseek-custom`，并用 `--provider deepseek-custom`。
-* 网络：pi 要访问 `api.deepseek.com`。A、B 直连可达（401）；C 现在有公网 IP，应该同样可达，R00 的探测和 `provision.sh check` 里的 `pi: api.deepseek.com reachable` 会确认，所以 pi 可以装在三台主机上。若某台主机没有公网 IP，见附录（经代理时 pi 是否可用未验证）。
+  以防 Pi 内置模型目录里没有 `deepseek-flash`（未验证）。如果它和内置 `deepseek` provider 冲突，把文件里的 provider 名改成 `deepseek-custom`，并用 `--provider deepseek-custom`。
+* 网络：Pi 要访问 `api.deepseek.com`。A、B 直连可达（401）；C 现在有公网 IP，应该同样可达，R00 的探测和 `provision.sh check` 里的 `Pi: api.deepseek.com reachable` 会确认，所以 Pi 可以装在三台主机上。若某台主机没有公网 IP，见附录（经代理时 Pi 是否可用未验证）。
 * 密钥：DeepSeek 从环境变量 `DEEPSEEK_API_KEY` 读取。绝不能写进仓库或脚本。`sudo pi-set-key`（提示输入，不回显）把它写到 `~/.pi-env`，权限 600。做镜像前删除这个文件。
 * 启动：以 `ecs-user` 身份在要工作的主机上执行 `pi-start`，或直接 `cd /opt/freesbc/test/perf/hosts/agents/<role> && pi`
   （等价于 `cd /opt/freesbc/test/perf/hosts/agents/<role> && pi --provider deepseek --model deepseek-flash`）。
-  pi 会从 `~/.pi/agent`、当前目录及其父目录读取 `AGENTS.md`/`CLAUDE.md`，每个目录只取一个（`AGENTS.md` 优先），所以该主机的 `agents/<role>/AGENTS.md` 和仓库的 `AGENTS.md` 都会被加载；仓库的 `CLAUDE.md` 只是导入 `AGENTS.md` 的一行，pi 不读它。
+  Pi 会从 `~/.pi/agent`、当前目录及其父目录读取 `AGENTS.md`/`CLAUDE.md`，每个目录只取一个（`AGENTS.md` 优先），所以该主机的 `agents/<role>/AGENTS.md` 和仓库的 `AGENTS.md` 都会被加载；仓库的 `CLAUDE.md` 只是导入 `AGENTS.md` 的一行，Pi 不读它。
   一次性调用：`pi -p --provider deepseek --model deepseek-flash "<prompt>"`；`pi --list-models deepseek` 列出已知模型。
-* 没有权限确认：pi 没有权限系统，它的 bash 工具以启动用户的权限运行，而 `ecs-user` 有免密 sudo。AGENTS.md 里的规则（不泄露密钥、只改列出的文件、
+* 没有权限确认：Pi 没有权限系统，它的 bash 工具以启动用户的权限运行，而 `ecs-user` 有免密 sudo。AGENTS.md 里的规则（不泄露密钥、只改列出的文件、
   不在 `provision.sh` 之外改 sysctl/防火墙、只 ssh 到计划里的主机、检查失败就停下并写证据）是**指令而不是强制**。真正的限制是安全组、一次性实例，
   以及 `gh` 只被允许在 A 上发 issue #109 的评论（见 AGENTS.md）。
 * 分工：**loadgen** 的 agent 是驱动者：跑 `run.sh`、`daily-report.sh`，并通过 ssh 到 B 和 C。**sbc** 与 **switch** 的 agent 可选：
@@ -428,13 +428,13 @@ R18。在 A 上以 `ecs-user` 身份，笔记和进度都已更新：
 ## 附录：主机没有公网 IP 时的出网
 
 只在某台主机（以下称 C，即没有公网 IP 的那台）出不了网时才用。apt 走阿里云内网镜像（`mirrors.cloud.aliyuncs.com`），本来就不需要出网；
-需要出网的只有 SIPp 源码包（github）、FreeSWITCH 镜像（Docker Hub）、Node/npm 与 pi（api.deepseek.com）。**先于 provision C（R05）完成**；按顺序试，一个通了就停。
+需要出网的只有 SIPp 源码包（github）、FreeSWITCH 镜像（Docker Hub）、Node/npm 与 Pi（api.deepseek.com）。**先于 provision C（R05）完成**；按顺序试，一个通了就停。
 
 已知事实（2026-10-17，旧的 C 实例）：把 C 的默认路由指向 A、A 做 MASQUERADE，**在这个 VPC 里不通**——A 的 NAT 计数器为 0，
 VPC 路由器不会把下一跳是同子网另一台 ECS 的包转给它。所以方案 1 大概率不通，保留只是因为它自动回滚、试一次很便宜。
 
-**方案 0（最低限度，不需要出网）**：不给 C 任何出网，R05 按文档从笔记本拷两个文件过去（SIPp 源码包、FreeSWITCH 镜像 tar），pi 不装在该主机上。
-apt 走内网镜像，provision 其余部分都能做。需要 pi 在 C 上时再用下面的方案。（此时 R05 的两个文件都要准备。）
+**方案 0（最低限度，不需要出网）**：不给 C 任何出网，R05 按文档从笔记本拷两个文件过去（SIPp 源码包、FreeSWITCH 镜像 tar），Pi 不装在该主机上。
+apt 走内网镜像，provision 其余部分都能做。需要 Pi 在 C 上时再用下面的方案。（此时 R05 的两个文件都要准备。）
 
 **方案 1：OS 路由经 A 做 NAT**（`provision.sh egress-gw` / `egress-client`）。已知在这个环境里很可能不通（见上面的已知事实），但流程是自动回滚的，值得一试：
 
@@ -483,11 +483,11 @@ ssh ecs-C 'sudo /opt/freesbc/test/perf/hosts/provision.sh proxy-client'
 ```
 
 前提：A 的安全组放行 tcp 3128 来自 `C_IP`（上表）。`proxy-client` 配置 C 上的 apt（`/etc/apt/apt.conf.d/95perf-proxy`，内网镜像直连）、
-Docker daemon（systemd drop-in）、`/etc/environment`（curl/git/go 的 `http(s)_proxy`，以及 pi 用的 `HTTPS_PROXY` 和 `NODE_USE_ENV_PROXY=1`）、npm（`/etc/npmrc`）、git（`/etc/gitconfig`），
+Docker daemon（systemd drop-in）、`/etc/environment`（curl/git/go 的 `http(s)_proxy`，以及 Pi 用的 `HTTPS_PROXY` 和 `NODE_USE_ENV_PROXY=1`）、npm（`/etc/npmrc`）、git（`/etc/gitconfig`），
 并当场用代理 curl 三个地址、用 Node 访问 api.deepseek.com。
 
 完成检查：`proxy-client` 的输出里 `via proxy: https://api.deepseek.com -> 401`；
 `ssh ecs-C "curl -sS -m 8 -x http://<A_IP>:3128 -o /dev/null -w '%{http_code}\n' https://golang.google.cn"` 返回 200。
-pi 经代理是否可用：看 `node (pi) via proxy` 那行，`401` 表示 Node 遵守了 `NODE_USE_ENV_PROXY`；`ERR …` 表示这个 Node 版本不遵守，
-pi 在 C 上就用不了（要么给 C 上方案 a，要么不在 C 上跑 pi，由 A 的 agent 代为操作），**这一点未验证**。
+Pi 经代理是否可用：看 `node (Pi) via proxy` 那行，`401` 表示 Node 遵守了 `NODE_USE_ENV_PROXY`；`ERR …` 表示这个 Node 版本不遵守，
+Pi 在 C 上就用不了（要么给 C 上方案 a，要么不在 C 上跑 Pi，由 A 的 agent 代为操作），**这一点未验证**。
 撤销：`proxy-client undo`、`proxy-gw undo`。注意代理只解决 C 的出网；Docker Hub 对 A 也不通，所以 FreeSWITCH 镜像仍需 R05 的 tar 或镜像加速器。
