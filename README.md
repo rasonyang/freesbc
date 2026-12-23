@@ -21,7 +21,7 @@ An open-source SIP/WebRTC edge proxy with the Caddy experience: **one binary, on
 
 ### Install with a coding agent
 
-Paste this into Claude Code, OpenCode or pi on the host that will run FreeSBC:
+Paste this into Claude Code, OpenCode or Pi on the host that will run FreeSBC:
 
 ```text
 Install the latest release of FreeSBC on this machine with its install script, following https://github.com/rasonyang/freesbc/releases/latest/download/agent-install.md. Unless a FreeSBC config already exists, ask me where the switch is, which address faces the switch, which faces the internet and whether this host is behind a 1:1 NAT, and show me the public address you find before you use it. Do not start the service, open a firewall port or change the switch until I confirm. When `freesbc check --deploy --local-addresses` passes, register the skill printed by `freesbc skill`, then tell me which ports must be open and what is left to do on the switch.
