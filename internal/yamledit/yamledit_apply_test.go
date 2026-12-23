@@ -337,7 +337,7 @@ func TestGoldenExampleYAML(t *testing.T) {
 		// (`  # carrier_sources: ...`), which stays untouched.
 		assertExactSplice(t, example, out, 95, 94,
 			"  carrier_sources: [198.51.100.20, 203.0.113.0/28]\n")
-		if !bytes.Contains(out, []byte("  # carrier_sources: [198.51.100.20, 203.0.113.0/28]   # extra inbound carrier IPs\n")) {
+		if !bytes.Contains(out, []byte("  # carrier_sources: [198.51.100.20, 192.0.2.0/28]     # extra inbound carrier IPs\n")) {
 			t.Fatal("commented-out # carrier_sources line was altered or removed")
 		}
 	})

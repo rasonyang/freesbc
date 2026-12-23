@@ -288,20 +288,18 @@ func findKey(name string) (config.SchemaKey, error) {
 	name, _, _ = strings.Cut(name, "=")
 	hint := "docs/config.md lists every key"
 	if strings.HasPrefix(name, "edge.carriers.") {
-		hint = "freesbc config get edge.carriers shows every carrier"
+		hint = "freesbc carrier get NAME shows one carrier"
 	}
 	return key, &Error{Code: CodeUsage, Message: fmt.Sprintf("%q is not a key of the config", name), Hint: hint}
 }
 
 // editableKey is findKey for a command that changes the key. It refuses the
-// switch nodes, which freesbc switch changes, and the carriers, whose commands
-// are not in this build yet.
+// switch nodes and the carriers, which have their own commands.
 func editableKey(name string) (config.SchemaKey, error) {
-	const byHand = "edit the file by hand and run freesbc check; "
 	for _, owned := range []struct{ key, hint string }{
 		{"edge.switch", "use freesbc switch add, set, delete or update"},
-		{"edge.carriers", byHand + "freesbc carrier is not in this build yet"},
-		{"edge.carrier_sources", byHand + "freesbc carrier source is not in this build yet"},
+		{"edge.carriers", "use freesbc carrier add, set, update or delete"},
+		{"edge.carrier_sources", "use freesbc carrier source add, set or delete"},
 	} {
 		if name == owned.key || strings.HasPrefix(name, owned.key+".") || strings.HasPrefix(name, owned.key+"[") {
 			return config.SchemaKey{}, usageError(owned.key, "has its own command", owned.hint)
@@ -309,7 +307,7 @@ func editableKey(name string) (config.SchemaKey, error) {
 	}
 	if name == "edge" {
 		return config.SchemaKey{}, usageError(name, "holds the switch nodes and the carriers, which have their own commands",
-			"name a key under edge, use freesbc switch for the switch nodes, or "+byHand+"freesbc carrier is not in this build yet")
+			"name a key under edge, or use freesbc switch and freesbc carrier")
 	}
 	return findKey(name)
 }

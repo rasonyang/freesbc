@@ -191,6 +191,8 @@ carriers:
     srtp: required                       # off (default) | optional | required; needs tls
 ```
 
+Change the carriers with [`freesbc carrier`](cli.md#freesbc-carrier). Like every edit of the file through the CLI it refuses, unless the risk is confirmed, a literal address that is one of FreeSBC's or a switch node's (`carrier_own_address`), or of a class a DNS answer may not name, below (`carrier_non_public_address`). Validation alone accepts those, except as the rules below say.
+
 An unknown key in the mapping is an error. `host` is required. Rules for the mapping and the keys it adds:
 
 - The name matches `[A-Za-z0-9._-]+`. It appears in logs and metrics and is stamped on inbound requests as `X-FreeSBC-Carrier`. `unknown` is reserved for a carrier source that matches no entry (see [`edge.carrier_sources`](#edgecarrier_sources)).
@@ -236,6 +238,8 @@ Extra inbound carrier IPs or CIDRs, on top of the resolved addresses of `carrier
 - No wider than /8 (IPv4) or /32 (IPv6).
 - An IPv4-mapped IPv6 entry (`::ffff:a.b.c.d/n`, n at least 96) is normalised to the IPv4 prefix; one that mixes mapped and native IPv6 space is rejected.
 - Entries are stored in masked form.
+
+Change the list with [`freesbc carrier source`](cli.md#freesbc-carrier). A carrier source is never banned and gets `shield.carrier_rate_limit`, so a CLI edit refuses, unless the risk is confirmed, an entry wider than /24 (IPv4) or /48 (IPv6) (`carrier_source_wide`), and one that covers `public.ip`, `public.bind`, `private.ip`, a switch node, or loopback while the public plane is not on it (`carrier_source_own_address`). An edit that stops an address from being a carrier source warns `carrier_source_dropped`.
 
 A request from a `carrier_sources` address that matches no `carriers` entry gets `X-FreeSBC-Carrier: unknown`. Hot, with the reload rules of [`edge.carriers`](#edgecarriers).
 
@@ -391,7 +395,7 @@ There is no password key: HOMER 11 ignores the HEP auth key. The sender dials on
 
 ## Reload classes
 
-`config.Watch` watches the file's parent directory (200 ms debounce, symlink-aware) and publishes each valid file as an immutable snapshot. An invalid file, or one whose switch nodes or carriers the running edge cannot take (see [`edge.switch`](#edgeswitch) and [`edge.carriers`](#edgecarriers)), is logged and the previous snapshot stays. The running process never writes the file. Edit it with `freesbc config` and `freesbc switch` ([cli.md](cli.md#editing-the-config-file)) or by hand (run `freesbc check` first), and the watcher does the reload.
+`config.Watch` watches the file's parent directory (200 ms debounce, symlink-aware) and publishes each valid file as an immutable snapshot. An invalid file, or one whose switch nodes or carriers the running edge cannot take (see [`edge.switch`](#edgeswitch) and [`edge.carriers`](#edgecarriers)), is logged and the previous snapshot stays. The running process never writes the file. Edit it with `freesbc config`, `freesbc carrier` and `freesbc switch` ([cli.md](cli.md#editing-the-config-file)) or by hand (run `freesbc check` first), and the watcher does the reload.
 
 | Setting | Class |
 |---|---|

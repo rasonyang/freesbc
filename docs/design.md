@@ -222,11 +222,15 @@ to the design:
   through the same helpers (`edge.LoadTLSPair`, `edge.LoadCAPool`,
   `hep.TLSConfig`); it still binds no configured port, resolves no name and
   dials nothing.
-- `config set`, `config unset` and the `switch` commands that change the pool
-  (`editPool`, `switchpool.go`) edit the file in one locked, validated,
-  atomic transaction (`editConfig`, `internal/app/configedit.go`). The running
-  process takes no part: its watcher sees one rename. `--apply` only asks it,
-  over the control socket, before the write and then, with the file unlocked,
+- `config set`, `config unset`, the `switch` commands that change the pool
+  (`editPool`, `switchpool.go`) and the `carrier` commands that change a
+  carrier or a carrier source (`editCarrier` and `editSources`,
+  `carrieredit.go`) edit the file in one locked, validated, atomic transaction
+  (`editConfig`, `internal/app/configedit.go`). The guardrails on an edit are
+  functions of the file before and after it (`config.EditRisks`), so they hold
+  whichever command made the change. The running process takes no part: its
+  watcher sees one rename. `--apply` only asks it, over the control socket,
+  before the write and then, with the file unlocked,
   until it reports the hash of the written bytes (`applier`,
   `internal/app/runtimectl.go`).
 - A positional argument on `run`, `check` or `init` is a usage error: an
