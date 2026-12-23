@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/freesbc/freesbc/internal/config"
 	"github.com/freesbc/freesbc/internal/yamledit"
@@ -46,9 +47,10 @@ type SwitchChanges struct {
 
 // poolNode is one entry of edge.switch with the address it stands for.
 type poolNode struct {
-	text string
-	addr netip.AddrPort // zero when the entry is not a switch node
-	err  error          // a ${VAR} without a value, so the address is unknown
+	text     string
+	addr     netip.AddrPort // zero when the entry is not a switch node
+	err      error          // a ${VAR} without a value, so the address is unknown
+	variable bool           // written with a ${VAR}: text is the reference, not an address
 }
 
 type poolFile struct {
@@ -80,6 +82,7 @@ func readPool(src []byte, lookup envLookup) (poolFile, error) {
 	}
 	for i, item := range items {
 		n := poolNode{text: text(item)}
+		n.variable = strings.Contains(n.text, "${")
 		var expanded string
 		if expanded, n.err = config.ExpandValue(nodeKey(i), n.text, lookup); n.err == nil {
 			n.addr, _ = config.ParseSwitchNode(expanded)
@@ -163,7 +166,7 @@ func SwitchAdd(opts EditOptions, nodes []string) (EditResult, error) {
 	if err != nil {
 		return EditResult{}, err
 	}
-	return editPool(opts, poolEdit{add: add})
+	return editPool(opts, poolEdit{add: add, addArg: "argument"})
 }
 
 // SwitchSet makes the pool exactly nodes. Their order means nothing: a node
@@ -201,7 +204,7 @@ func SwitchUpdate(opts EditOptions, up SwitchChanges) (EditResult, error) {
 		return EditResult{}, usageError("", "names no change", "want --add-node, --remove-node, --carrier-port or --no-carrier-port")
 	}
 	return editPool(opts, poolEdit{
-		add: nodes[:len(up.AddNodes)], remove: nodes[len(up.AddNodes):], missingHint: "freesbc switch list shows the pool",
+		add: nodes[:len(up.AddNodes)], addArg: "--add-node", remove: nodes[len(up.AddNodes):], missingHint: "freesbc switch list shows the pool",
 		carrierPort: up.CarrierPort, noCarrierPort: up.NoCarrierPort,
 	})
 }
@@ -232,7 +235,8 @@ func missingNode(node netip.AddrPort, hint string) *Error {
 type poolEdit struct {
 	set           []netip.AddrPort
 	add, remove   []netip.AddrPort
-	ifExists      bool // a node to remove may be missing
+	addArg        string // how a message names add[i] by its place: "argument", "--add-node"
+	ifExists      bool   // a node to remove may be missing
 	missingHint   string
 	carrierPort   *int
 	noCarrierPort bool
@@ -308,11 +312,18 @@ func (ed poolEdit) nodes(pool poolFile, src []byte, envFile string) (add []netip
 		return add, drop, nil
 	}
 	var failed Errors
-	for _, node := range ed.add {
+	for k, node := range ed.add {
 		if i := pool.index(node); i >= 0 {
-			msg := node.String() + " is already in the pool"
-			if text := pool.nodes[i].text; text != node.String() {
-				msg += ", written as " + strconv.Quote(text)
+			// A ${VAR} entry is named as written and the argument by its place:
+			// the argument's value is not echoed, since it is the variable's value.
+			var msg string
+			if n := pool.nodes[i]; n.variable {
+				msg = fmt.Sprintf("%s %d is already in the pool, written as %s", ed.addArg, k+1, strconv.Quote(n.text))
+			} else {
+				msg = node.String() + " is already in the pool"
+				if text := n.text; text != node.String() {
+					msg += ", written as " + strconv.Quote(text)
+				}
 			}
 			failed.List = append(failed.List, Error{
 				Code: CodeAlreadyExists, Key: nodeKey(i), Line: labelLine(src, nodeKey(i)), Message: msg,
