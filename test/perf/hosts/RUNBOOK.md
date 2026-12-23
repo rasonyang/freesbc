@@ -33,7 +33,7 @@ for h in ecs-A ecs-B ecs-C; do ssh $h 'sudo install -d -o ecs-user -g ecs-user /
 `ssh -i ~/.ssh/aicc-dev-ecs.pem ecs-user@<plan.env 里的私网 IP>`；provision 之后别名才可用。
 旧机器上遗留的 `~/.ssh/aicc-dev-ecs.pem.pub` 若和 pem 不匹配，OpenSSH 会提供错误的 key：自检会 FAIL 并给出办法（把它改名）。
 
-5. 只在 A 上装好并登录 `gh`（pi 用它往 #109 发评论；provision.sh 不装它，A 重建后要重做）。用一个只授权 `rasonyang/freesbc`、只有 Issues 读写权限的 fine-grained token，粘贴进去后按 Ctrl-D（token 不进 shell 历史，也不写进任何套件文件）：
+5. 只在 A 上装好并登录 `gh`（Pi 用它往 #109 发评论；provision.sh 不装它，A 重建后要重做）。用一个只授权 `rasonyang/freesbc`、只有 Issues 读写权限的 fine-grained token，粘贴进去后按 Ctrl-D（token 不进 shell 历史，也不写进任何套件文件）：
 
 ```sh
 ssh ecs-A 'command -v gh >/dev/null || sudo apt-get install -y gh'
@@ -44,7 +44,7 @@ A 上 github.com 时通时不通，所以不用浏览器设备码登录；`--wit
 
 ## 当天：三台各贴一条
 
-三台各开一个终端：`ssh ecs-A` / `ecs-B` / `ecs-C`，启动 pi，贴对应的提示词。三台可以同时贴。
+三台各开一个终端：`ssh ecs-A` / `ecs-B` / `ecs-C`，启动 Pi，贴对应的提示词。三台可以同时贴。
 
 ```sh
 cd /opt/freesbc/test/perf/hosts/agents/loadgen && pi   # A
@@ -59,7 +59,7 @@ cd /opt/freesbc/test/perf/hosts/agents/switch && pi    # C
 ```
 你是 FreeSBC 正式压测（issue #109）的总控 A（loadgen）。今天的目标：尽可能把 /opt/freesbc/test/perf/hosts/MEASURE.md 从头到尾跑完，收工前把当天结果发到 #109，并启动 8 小时 soak。
 
-先读 /opt/freesbc/results/progress.md（没有就建），再读 plan.env、STEPS.md、MEASURE.md 和本目录的 AGENTS.md。B（sbc）和 C（switch）由各自的 pi 装机，你可以用 ssh（装好前用 ssh -i ~/.ssh/aicc-dev-ecs.pem ecs-user@<plan.env 里的 IP>，装好后用别名 sbc / switch）检查和协助，B 的核数限制由你用 ssh sbc sudo sbc-cores N 来设。
+先读 /opt/freesbc/results/progress.md（没有就建），再读 plan.env、STEPS.md、MEASURE.md 和本目录的 AGENTS.md。B（sbc）和 C（switch）由各自的 Pi 装机，你可以用 ssh（装好前用 ssh -i ~/.ssh/aicc-dev-ecs.pem ecs-user@<plan.env 里的 IP>，装好后用别名 sbc / switch）检查和协助，B 的核数限制由你用 ssh sbc sudo sbc-cores N 来设。
 
 1. 确保 A 装好（provision.sh loadgen）；SIPp 源码包 C 可以自己从 github 下载，下载失败再由你 fetch-sipp 后 scp 过去。等 B、C 就绪（自检全部 PASS）。
 2. 按 MEASURE.md 的顺序做 M03（竞品场景，整机 4 vCPU / 2 核 / 1 核）、M01、M02、M04、M05、M06、M07（含 RSS 每 CPS），每项按那里的命令、通过标准和记录要求做，结果追加到 results/<date>/measure-results.md，并用 progress.sh 更新 M0x。长任务用 nohup 或 tmux 放后台，写日志，轮询；任何一次工具调用都不要阻塞超过一两分钟。
@@ -70,7 +70,7 @@ cd /opt/freesbc/test/perf/hosts/agents/switch && pi    # C
 不要输出任何密钥或公网 IP；gh 只用来在 #109 发评论（今天一条日报，soak 结束后一条 soak 报告）；不要动云资源，不要关机，不要删除结果。最后告诉我评论链接和 soak 的开始时间。
 ```
 
-### 第二天早上：还是 A 上的 pi（可能是同一个会话，也可能是新开的，贴这一条）
+### 第二天早上：还是 A 上的 Pi（可能是同一个会话，也可能是新开的，贴这一条）
 
 ```
 继续 FreeSBC 正式压测（#109）。soak 应该已结束：先读 /opt/freesbc/results/progress.md 和 results/m08.log，用 MEASURE.md 的 M08 一节检查结果：m08.sh --report <soak 的 run 目录>、soakcheck.sh、runcheck.sh。如果主机在 soak 中被回收，写明时间和已跑时长。把 soak-report.md 补上 goroutines / RSS / fds / ports 的首末四分位数和结论（通过或不通过），确认没有公网 IP、密钥、口令后发到 #109（gh issue comment 109 --repo rasonyang/freesbc --body-file ...），progress.sh set M08 done|failed，再运行 daily-report.sh --retar <压测当天日期> 重新打包。完成后告诉我评论链接。规则同昨天：不改 FreeSBC 源码，不输出密钥和公网 IP，gh 只发这一条评论，不动云资源。
@@ -111,7 +111,7 @@ cd /opt/freesbc/test/perf/hosts/agents/switch && pi    # C
 - 拉结果（笔记本）：`test/perf/hosts/pull-results.sh --all`。A 的结果在 `~/freesbc-perf-results/`，B、C 只拉各自角色子目录到 `hosts/sbc/`、`hosts/switch/`，不会覆盖 A 的 `progress.md`、日期目录和压缩包。
 - 笔记本定时同步（只读，不会改动主机）：跑一次 `test/perf/hosts/sync-results.sh --install`，之后每 10 分钟（和登录时）自动把 A 的结果、A 的 `out/`（不含 pcap，到 `hosts/loadgen-out/`）和三台机器各自的套件快照（`kit/<角色>/`，含 agent 的现场改动和 `*.orig-<日期>` 备份）拉到 `~/freesbc-perf-results/`。主机宕机或被回收，最多丢 10 分钟。`--status` 看状态和 `sync.log`，`--uninstall` 移除。
 - 清理 A、B 上 agent 加的临时 key：`ssh ecs-A cat .ssh/authorized_keys`，只保留 pem 的公钥和云厂商密钥对的条目。
-- pi 改过的文件都有 `*.orig-<日期>` 备份，daily-report.sh 会列出并生成 diff；把 #109 的评论和这些 diff 交给笔记本上的 Claude 合并进套件。
+- Pi 改过的文件都有 `*.orig-<日期>` 备份，daily-report.sh 会列出并生成 diff；把 #109 的评论和这些 diff 交给笔记本上的 Claude 合并进套件。
 
 ## 实例被抢占回收
 
