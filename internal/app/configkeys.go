@@ -297,50 +297,64 @@ func findKey(name string) (config.SchemaKey, error) {
 	return key, &Error{Code: CodeUsage, Message: fmt.Sprintf("%q is not a key of the config", name), Hint: hint}
 }
 
-// closeKeys returns the schema keys name most likely stands for: those it
-// spells in full but for separators, case and plurals, else those whose last
-// parts it spells that way, else those it misses by one typo. Keys that fit
-// equally well are all returned, and none when nothing is close.
+// closeKeys returns the schema keys name most likely stands for. The first of
+// these that finds any decides: the spelling is right but for separators and
+// case, a plural is wrong too, or there is one typo. In the first two a whole
+// key wins over the last parts of one. Keys that fit equally well are all
+// returned, and none when nothing is close.
 func closeKeys(name string) []string {
 	typed := keyWords(name)
-	var whole, tail, typo []string
+	joined, singular := strings.Join(typed, ""), singulars(typed)
+	var found [5][]string
 	var walk func([]config.SchemaKey)
 	walk = func(keys []config.SchemaKey) {
 		for _, k := range keys {
 			for i := range k.Path {
 				words := keyWords(strings.Join(k.Path[i:], "."))
-				same := strings.Join(words, "") == strings.Join(typed, "")
+				rank := -1
 				switch {
-				case same && i == 0:
-					whole = append(whole, k.String())
-				case same:
-					tail = append(tail, k.String())
-				case oneTypo(typed, words):
-					typo = append(typo, k.String())
+				case strings.Join(words, "") == joined:
+					rank = 0
+				case slices.Equal(singulars(words), singular):
+					rank = 2
+				case oneTypo(singular, singulars(words)):
+					rank = 4
+				}
+				if rank >= 0 {
+					if i > 0 && rank < 4 {
+						rank++
+					}
+					found[rank] = append(found[rank], k.String())
 				}
 			}
 			walk(k.Children)
 		}
 	}
 	walk(config.Schema())
-	for _, found := range [][]string{whole, tail, typo} {
-		if len(found) > 0 {
-			return found
+	for _, keys := range found {
+		if len(keys) > 0 {
+			return keys
 		}
 	}
 	return nil
 }
 
-// keyWords splits a key into lowercase words without their plural "s". Short
-// words keep it: tls and tcps are not plurals.
+// keyWords splits a key into lowercase words.
 func keyWords(key string) []string {
-	words := strings.FieldsFunc(strings.ToLower(key), func(r rune) bool { return strings.ContainsRune("._-", r) })
-	for i, w := range words {
+	return strings.FieldsFunc(strings.ToLower(key), func(r rune) bool { return strings.ContainsRune("._-", r) })
+}
+
+// singulars returns words without their plural "s". Short words keep it: tls
+// and tcps are not plurals. The result is compared word by word, because in
+// a joined word (listenwss, listentcps) the "s" may belong to a short one.
+func singulars(words []string) []string {
+	out := slices.Clone(words)
+	for i, w := range out {
 		if len(w) > 4 {
-			words[i] = strings.TrimSuffix(w, "s")
+			out[i] = strings.TrimSuffix(w, "s")
 		}
 	}
-	return words
+	return out
 }
 
 // oneTypo is true when a and b differ in one word, by one letter added, left

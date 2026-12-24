@@ -311,6 +311,7 @@ func TestConfigUnknownKeyHint(t *testing.T) {
 		"rtp.min":          none,
 		"edge.listen.dtls": none,
 		"edge.listen.tcps": none,
+		"edge.listentcps":  none,
 		"limit":            none,
 		"":                 none,
 		".":                none,
@@ -356,6 +357,30 @@ func TestConfigUnknownKeyHint(t *testing.T) {
 	if fileText(t, path) != body {
 		t.Error("an unknown key changed the file")
 	}
+}
+
+// Every schema key typed without one of its separators leads to that key and
+// no other: edge.listenwss must not lead to the plaintext edge.listen.ws.
+func TestConfigMissingSeparatorHint(t *testing.T) {
+	path, _ := exampleConfig(t)
+	var walk func([]config.SchemaKey)
+	walk = func(keys []config.SchemaKey) {
+		for _, k := range keys {
+			key := k.String()
+			for i, r := range key {
+				name := key[:i] + key[i+1:]
+				if _, isKey := config.FindSchemaKey(name); isKey || r != '.' && r != '_' {
+					continue
+				}
+				env, _ := runJSON(t, 2, "", "config", "get", name, "-c", path)
+				if got, want := env.Errors[0].Hint, "did you mean "+key+"?"; got != want {
+					t.Errorf("%s: hint %q, want %q", name, got, want)
+				}
+			}
+			walk(k.Children)
+		}
+	}
+	walk(config.Schema())
 }
 
 func TestConfigUnset(t *testing.T) {
