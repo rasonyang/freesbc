@@ -5,7 +5,7 @@ description: Operate an installed FreeSBC edge SIP/WebRTC session border control
 
 # Operating FreeSBC
 
-FreeSBC is a SIP proxy between the public internet and one SIP switch (FreeSWITCH or Asterisk) on a private LAN. `freesbc skill` prints the version for the installed build. Docs named below are in https://github.com/rasonyang/freesbc/blob/main/docs/ (`cli.md`: commands and flags; `config.md`: every key).
+FreeSBC is a SIP proxy between the public internet and one SIP switch (FreeSWITCH or Asterisk) on a private LAN. `freesbc skill` prints the version for the installed build. Docs are in https://github.com/rasonyang/freesbc/blob/main/docs/ (`cli.md`: commands and flags; `config.md`: every key).
 
 Scope: what the switch already does well (carrier accounts, per-carrier limits, duration caps, toll-fraud rules, CDR, line failover) stays on the switch ("Scope rule" in `edge.md`): for those, say so.
 
@@ -14,7 +14,7 @@ Scope: what the switch already does well (carrier accounts, per-carrier limits, 
 - Change the config only with `freesbc config`, `carrier` and `switch`. Never write, copy, move or restore the YAML file yourself. The running process loads the file as soon as a command writes it. `freesbc run` is the service itself: never run it by hand. If the service is stopped, ask the person, then `systemctl start freesbc`.
 - Always pass `-c` (packaged: `/etc/freesbc/freesbc.yaml`) and `--json`. Run as root; `diag`, `status`, `reload`, `drain`, `calls`, `registrations` and `bans` also work as the `freesbc` user. After `sudo`, give the full path (`/usr/local/bin/freesbc`): `sudo` may not search that directory.
 - If the config uses `${VAR}` (error `env_undefined`), add `--env-file /etc/freesbc/freesbc.env` to `diag`, `check`, `config`, `carrier` and `switch`. Never open that file.
-- The switch must admit FreeSBC's IP (`private.ip`), but not trust it on a port that phones or browsers use: their calls come from it too, so trust lets them bypass digest authentication. A carrier-only port (`edge.switch_carrier_port`, or `edge.switch` if no clients connect) skips authentication and must accept `private.ip` only ("Switch-side requirements" in `edge.md`).
+- The switch's firewall must admit FreeSBC's IP (`private.ip`), but no ACL may trust it on a port phones or browsers use: their calls come from it too, so trust lets them bypass digest authentication. A carrier-only port (`edge.switch_carrier_port`, or `edge.switch` if no clients connect) skips authentication and must accept `private.ip` only ("Switch-side requirements" in `edge.md`).
 - Read the config with `config get KEY`, `carrier list`, `carrier get NAME`, `carrier source list` and `switch list`. Ask the running process:
 
 ```sh
