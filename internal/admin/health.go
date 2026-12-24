@@ -235,6 +235,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, HealthResponse{Status: healthStatus(conds), Conditions: conds})
 }
 
+// HealthHistoryResponse is the /api/health/history response, newest first.
+type HealthHistoryResponse struct {
+	Events []HealthEvent `json:"events"`
+}
+
 // handleHealthHistory evaluates first, so a transition that just happened is
 // in the history.
 func (s *Server) handleHealthHistory(w http.ResponseWriter, r *http.Request) {
@@ -244,5 +249,5 @@ func (s *Server) handleHealthHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.health.evaluate()
-	writeJSON(w, map[string]any{"events": s.health.history()})
+	writeJSON(w, HealthHistoryResponse{Events: s.health.history()})
 }
