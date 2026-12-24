@@ -233,6 +233,10 @@ to the design:
   before the write and then, with the file unlocked,
   until it reports the hash of the written bytes (`applier`,
   `internal/app/runtimectl.go`).
+- `calls`, `registrations` and `bans` (`app.Calls`, `app.Registrations`,
+  `app.Bans`, `internal/app/runtimelist.go`) read the tables over the control
+  socket; the order, the `--limit` cut and the conversion of `started` to UTC
+  are on the CLI side.
 - A positional argument on `run`, `check` or `init` is a usage error: an
   operator means a config path by it, and running the default `freesbc.yaml`
   instead could serve the wrong config.
@@ -2828,11 +2832,11 @@ array, never `null`.
 | `/api/logout` (**no auth**; POST) | idempotent: deletes the session the cookie names, if any, and clears the cookie; always **204** |
 | `/metrics` (any method) | Prometheus text |
 | `/api/status` (any method) | `{"pid","config_path","version","started","ready","uptime_seconds","active_calls","ports":{"in_use","total"},"listeners":[…],"listener_info":[{"transport","bind","advertised","private","shared"}],"reload":{…}}`. `config_path` is absolute, symlinks not resolved; `ready` is true once the edge serves every socket (§4.3); the listeners are the sockets the edge bound, not the reloaded config's. In the single-IP layout the udp listener has `shared: true` and there is no private entry. `reload` is `{"last_ok","restart_required","last_error","last_error_at","sha256","failed_sha256","problems":[{"code","key","message","line"}],"watching"}` (§4.4): the times and `last_error` are null until they apply, and `sha256`, `failed_sha256` and a problem's `key` and `line` are left out without a value |
-| `/api/calls` (any method) | array of `{"id","call_id","from","to","started","duration_seconds"}`, the confirmed dialogs `active_calls` counts. `from`/`to`, caller first, are `edge:public` / `edge:private` for a client call and `carrier:<name>` / `switch:<ip:port>` for a carrier call |
+| `/api/calls` (any method) | array of `{"id","call_id","from","to","started","duration_seconds"}` (`CallItem`, `api.go`), unpaged and unsorted, `started` in the process's zone: the confirmed dialogs `active_calls` counts. `from`/`to`, caller first, are `edge:public` / `edge:private` for a client call and `carrier:<name>` / `switch:<ip:port>` for a carrier call |
 | `/api/tls` | `{"loaded": false}` when no listener loaded the `tls` pair; else `{"loaded": true,"subject","sans","issuer","not_before","not_after","key_type","key_size","key_curve","fingerprint_sha256","cert_file","key_file","loaded_at","listeners" (`tls`, `wss`, `admin`),"days_to_expiry" (truncated toward zero, negative once expired),"expired","expiring_soon" (under 30 days, not expired),"disk_differs","disk_error"}`. The two disk fields are the cached outcome of the edge's 10-minute check. Never the key or PEM |
-| `/api/registrations` | `?user=&limit=&offset=`: `{"items":[{"aor","user","transport","source","client"?,"expires_in" (seconds)}],"total","limit","offset"}`, sorted by AoR, source, transport. `client` is present only for a client address a same-host proxy reported. `user` is a case-insensitive substring of the user part (at most 256 bytes); `limit` defaults to 100 and is clamped to 1000; a bad value is 400; `total` counts the matches. No Contact, token or Call-ID |
+| `/api/registrations` | `?user=&limit=&offset=`: `{"items":[{"aor","user","transport","source","client"?,"expires_in" (seconds)}],"total","limit","offset"}`, sorted by AoR, source, transport, then the registration's Call-ID. `client` is present only for a client address a same-host proxy reported. `user` is a case-insensitive substring of the user part (at most 256 bytes); `limit` defaults to 100 and is clamped to 1000; a bad value is 400; `total` counts the matches. No Contact, token or Call-ID |
 | `/api/carrier-registrations` | array of `{"carrier","user","token","node","expires_in"}`: the switch's live registrations at carriers. `token` is the opaque `fsbc` value in the carrier Contact |
-| `/api/shield/bans` | `?limit=&offset=`: `{"items":[{"source","kind","reason","since","remaining" (seconds)}],"total","limit","offset","ban_adds_rejected"}`, all three ban tables merged, newest first. `kind` is `ip`, `udp_ip` (that source on UDP only) or `udp_socket`; `source` is an IPv4 address, an IPv6 /64, or IP:port for `udp_socket`; `reason` is `scanner`, `register`, `admission`, `malformed` or `connection` |
+| `/api/shield/bans` | `?limit=&offset=`: `{"items":[{"source","kind","reason","since","remaining" (seconds)}],"total","limit","offset","ban_adds_rejected"}` (`BansResponse`, `state.go`), all three ban tables merged, newest first. `kind` is `ip`, `udp_ip` (that source on UDP only) or `udp_socket`; `source` is an IPv4 address, an IPv6 /64, or IP:port for `udp_socket`; `reason` is `scanner`, `register`, `admission`, `malformed` or `connection` |
 | `/api/shield/offenders` | `?limit=`: `{"items":[{"source","reason","strikes","remaining","long_strikes","long_remaining","since"?,"long_since"?}],"total","limit"}`, most short strikes first. `reason` is a strike class of §14.1 (`_udp` suffix for a UDP strike) or `register_aor`, whose `source` is the AoR and whose `remaining` is the lock's when it is locked. `since` and `long_since` are omitted while that window is closed |
 | `/api/switch-nodes` | array of `{"address","state" ("healthy" or "cooling_down"),"cooldown_remaining" (seconds),"last_failure" (or null),"retiring"}`: the `edge.switch` nodes by address, then the retiring ones (§7.6) |
 | `/api/carriers` | array of `{"name","host","transport","mode" ("literal", "srv", "a", or "" until resolved),"addresses":[{"address","in_use"}],"resolved_at","expires_at" (or null),"cache_age_seconds" (or null),"failing","last_error"}`, sorted by name. While `failing`, `expires_at` is the next retry and the addresses are the last good set |
@@ -3033,8 +3037,10 @@ the running instance to `ControlClient`. In the packaged layout
 `/run/freesbc` is owned by the service under root-only `/run`.
 
 **Client.** `ControlClient` (`controlclient.go`) serves `freesbc status`,
-`reload` and `drain`. Every call re-evaluates the candidates and uses a
-process only when its `config_path` is the same file as `-c`
+`reload`, `drain`, `calls`, `registrations` and `bans`; it reads at most 64 MiB
+of one answer (`maxControlResponseBytes`), and the lists page the two paged
+routes themselves (`readPages`, `app/runtimelist.go`). Every call re-evaluates
+the candidates and uses a process only when its `config_path` is the same file as `-c`
 (`os.SameFile`; a missing `-c` matches nothing). Across several failing
 candidates the error precedence is `instance_mismatch` > `permission_denied`
 > `no_response` > `not_running`.

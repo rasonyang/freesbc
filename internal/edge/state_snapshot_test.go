@@ -68,6 +68,27 @@ func TestLocationRegistrationsSearchAndPaging(t *testing.T) {
 	}
 }
 
+// One phone's bindings under two Call-IDs tie on every listed member, and
+// still page in one order.
+func TestLocationRegistrationsPagesEqualBindings(t *testing.T) {
+	l := NewLocation()
+	for i := range 5 {
+		if _, err := l.Put(binding("u@example.com", fmt.Sprintf("c%d", i), "198.51.100.1:5060",
+			time.Duration(5-i)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, _ := l.Registrations("", 10, 0)
+	for range 20 {
+		for i := range 5 {
+			page, _ := l.Registrations("", 1, i)
+			if !page[0].ExpiresAt.Equal(all[i].ExpiresAt) {
+				t.Fatalf("offset %d moved", i)
+			}
+		}
+	}
+}
+
 func TestLocationRegistrationsBoundedPageOf10kBindings(t *testing.T) {
 	l := NewLocation()
 	l.maxTotal, l.maxPerAOR = 10000, 10

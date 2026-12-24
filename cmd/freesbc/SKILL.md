@@ -12,13 +12,14 @@ Scope: FreeSBC does only what the edge alone can do, or the switch cannot do wel
 ## Rules
 
 - Change the config only with `freesbc config`, `carrier` and `switch`. Never write, copy, move or restore the YAML file yourself. The running process loads the file as soon as a command writes it. `freesbc run` is the service itself: never run it by hand. If the service is stopped, ask the person, then `systemctl start freesbc`.
-- Always pass `-c` (packaged: `/etc/freesbc/freesbc.yaml`) and `--json`. Run as root; `status`, `reload` and `drain` also work as the `freesbc` user. After `sudo`, give the full path (`/usr/local/bin/freesbc`): not every `sudo` searches that directory.
+- Always pass `-c` (packaged: `/etc/freesbc/freesbc.yaml`) and `--json`. Run as root; `status`, `reload`, `drain`, `calls`, `registrations` and `bans` also work as the `freesbc` user. After `sudo`, give the full path (`/usr/local/bin/freesbc`): not every `sudo` searches that directory.
 - If the config uses `${VAR}` (error `env_undefined`), add `--env-file /etc/freesbc/freesbc.env` to `check`, `config`, `carrier` and `switch`. Never open that file.
 - Read the config with `config get KEY`, `carrier list`, `carrier get NAME`, `carrier source list` and `switch list`. Ask the running process:
 
 ```sh
 freesbc status -c /etc/freesbc/freesbc.yaml --json   # version, ready, draining, calls, health
 freesbc reload -c /etc/freesbc/freesbc.yaml --json   # only asks, triggers no reload: has it loaded the file? Loaded is not live: read restart_required
+freesbc calls -c /etc/freesbc/freesbc.yaml --json --limit 100000 | jq -c 'if .ok then [.result.items[] | select(.from == "carrier:NAME" or .to == "carrier:NAME")] | {total: length, longest: .[:20]} else . end'   # one carrier. registrations, bans: 20 entries without --limit, read truncated
 ```
 
 For a failed or dropped call read `journalctl -u freesbc`: a confirmed call ends with one `call ended` line (`reason`, `terminated_by`), a call that never connected has `invite failed`. Then use the symptom table in `troubleshooting.md`.
@@ -54,8 +55,7 @@ freesbc carrier add acme --host 198.51.100.20:5060 -c /etc/freesbc/freesbc.yaml 
 freesbc carrier add acme --host 198.51.100.20:5060 -c /etc/freesbc/freesbc.yaml --apply --json
 # tighten shield.rate_limit; keep per_ip, without it all sources share one limit
 freesbc config get shield.rate_limit -c /etc/freesbc/freesbc.yaml --json
-freesbc config set 'shield.rate_limit=10/s per_ip' -c /etc/freesbc/freesbc.yaml --dry-run --json
-# show the person the diff, class and warnings; go on after a yes
+freesbc config set 'shield.rate_limit=10/s per_ip' -c /etc/freesbc/freesbc.yaml --dry-run --json   # show the person as above; go on after a yes
 freesbc config set 'shield.rate_limit=10/s per_ip' -c /etc/freesbc/freesbc.yaml --apply --json
 ```
 
@@ -87,4 +87,4 @@ Do not do these on your own. Say what you intend, why, and wait.
 - Real calls: placing a test call, or anything that touches live traffic.
 - Probing and looking elsewhere: sending any traffic (a SIP probe with a script, `sipsak`, `sipp` or `nc`, a test registration), capturing packets (`tcpdump`, `sngrep`), or reading anything outside FreeSBC's own files and logs (shell history, home directories, other services' configs or data). Diagnose from the log, `check`, the config and the symptom table first. Say what you would run and why; naming the next thing to capture as a recommendation is fine.
 
-Reading config and logs, and running `status`, `reload`, `check` and `--dry-run`, need no approval.
+Reading config and logs, and running `status`, `reload`, `calls`, `registrations`, `bans`, `check` and `--dry-run`, need no approval.
