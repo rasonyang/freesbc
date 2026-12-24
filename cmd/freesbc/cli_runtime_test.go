@@ -517,6 +517,10 @@ func TestReloadOldAndSilentProcess(t *testing.T) {
 			if !strings.Contains(env.Errors[0].Message, "may still load") {
 				t.Errorf("message = %q", env.Errors[0].Message)
 			}
+			// in_sync is true before a load that only renews a certificate.
+			if !strings.Contains(env.Errors[0].Hint, "longer --wait") {
+				t.Errorf("hint = %q", env.Errors[0].Hint)
+			}
 		} else {
 			wantError(t, code, env, ExitFailed, "failed")
 			m := env.Errors[0].Message

@@ -167,7 +167,7 @@ func Reload(ctx context.Context, o RuntimeOptions) (ReloadSummary, []Warning, er
 	case errors.As(err, &ce) && ce.Sent:
 		return ReloadSummary{}, nil, &Error{Code: CodeNotInSync,
 			Message: "the process was asked to load the file and did not answer; it may still load it: " + ce.Message,
-			Hint:    "freesbc status with the same -c says whether it has: reload.in_sync"}
+			Hint:    "freesbc reload with the same -c and a longer --wait loads it again and says how that went; reload.in_sync of freesbc status covers the YAML, not a renewed certificate"}
 	case err != nil:
 		return ReloadSummary{}, nil, runtimeError(err)
 	case !rl.Watching:

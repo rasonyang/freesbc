@@ -642,7 +642,8 @@ carrier certificate that was missing or has been renewed goes live. The next
 connection FreeSBC dials uses the new files; open connections, calls and the
 DNS answers of unchanged carriers are kept. A saved edit is still loaded by the
 watcher without this command. To ask without loading, use
-[`status`](#freesbc-status): `reload.in_sync`.
+[`status`](#freesbc-status): `reload.in_sync`, which compares the YAML alone and
+says nothing about a renewed certificate file.
 
 The request carries no path, config or option, and only the control socket
 serves it. Validation and the rules for switch nodes and carriers are those of
@@ -655,7 +656,7 @@ has its own check, and the `hep` files are read at startup only.
 | `failed`: the process still runs a version that cannot reload on request (after an upgrade, before its restart). Nothing was loaded | 1 |
 | No process answered: the errors of [exit 5](#commands-that-ask-the-running-process) | 5 |
 | The load was refused, or published and not fully applied: `reload_failed` first, then the process's problems with their own codes, keys and lines. A refused load leaves the running configuration as it is, also when the YAML is the one it runs, and the health condition `config_reload_failed` stays until a reload succeeds | 6 |
-| `not_in_sync`: the process does not watch its file, so only a restart loads it; or it took the request and gave no answer in time, and may still load the file; or the file changed while it was being loaded | 6 |
+| `not_in_sync`: the process does not watch its file, so only a restart loads it; or it took the request and gave no answer in time, and may still load the file (run the command again with a longer `--wait`); or the file changed while it was being loaded | 6 |
 
 `--wait` bounds the whole command, 5 s by default, or `--timeout` when that is
 longer and `--wait` is not given; zero or less is a usage error. A process that
