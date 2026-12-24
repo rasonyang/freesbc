@@ -76,7 +76,7 @@ func valueText(v any) ([]byte, error) {
 	case string:
 		return []byte(v + "\n"), nil
 	}
-	line, err := jsonLine(v)
+	line, err := app.JSONLine(v)
 	if err != nil {
 		e := encodeError(err)
 		return nil, &e

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 
@@ -81,21 +79,13 @@ type cliWriter struct {
 // writeJSON returns the exit code of env. A result that cannot be encoded is a
 // failure, not an empty stdout.
 func (w *cliWriter) writeJSON(env envelope) int {
-	line, err := jsonLine(env)
+	line, err := app.JSONLine(env)
 	if err != nil {
 		env = envelope{Command: w.command, Exit: ExitFailed, Errors: []app.Error{encodeError(err)}}
-		line, _ = jsonLine(env)
+		line, _ = app.JSONLine(env)
 	}
 	_, _ = w.stdout.Write(line)
 	return env.Exit
-}
-
-func jsonLine(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	err := enc.Encode(v)
-	return buf.Bytes(), err
 }
 
 func encodeError(err error) app.Error {

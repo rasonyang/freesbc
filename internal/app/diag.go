@@ -10,8 +10,10 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/prometheus/common/expfmt"
@@ -770,11 +772,39 @@ func (r *DiagResult) fit(limit int) {
 
 // jsonSize is the length of v as the CLI prints it.
 func jsonSize(v any) int {
+	line, _ := JSONLine(v)
+	return len(line)
+}
+
+// JSONLine is v as the CLI prints it: one line of JSON in which every
+// character that is not printable (strconv.IsPrint) is escaped, because a
+// remote party chose some of the text and a terminal could act on it.
+func JSONLine(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
-	return buf.Len()
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	in := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	out := make([]byte, 0, len(in)+1)
+	for len(in) > 0 {
+		r, n := utf8.DecodeRune(in)
+		switch {
+		case r == utf8.RuneError && n == 1:
+			out = append(out, `\ufffd`...) // what a parser reads for the byte
+		case strconv.IsPrint(r):
+			out = append(out, in[:n]...)
+		// Only a string holds such a character, so the escape is valid here.
+		case r > 0xffff:
+			hi, lo := utf16.EncodeRune(r)
+			out = fmt.Appendf(out, `\u%04x\u%04x`, hi, lo)
+		default:
+			out = fmt.Appendf(out, `\u%04x`, r)
+		}
+		in = in[n:]
+	}
+	return append(out, '\n'), nil
 }
 
 func severityOrder(severity string) int {

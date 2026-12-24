@@ -20,7 +20,7 @@ Scope: what the switch already does well (carrier accounts, per-carrier limits, 
 ```sh
 freesbc status -c /etc/freesbc/freesbc.yaml --json   # version, ready, draining, calls, health
 freesbc reload -c /etc/freesbc/freesbc.yaml --json   # loads the file again, carrier certificates too. Loaded is not live: read restart_required
-freesbc calls -c /etc/freesbc/freesbc.yaml --json --limit 100000 | jq -c 'if .ok then [.result.items[] | select(.from == "carrier:NAME" or .to == "carrier:NAME")] | {total: length, longest: .[:20]} else . end'   # one carrier. registrations, bans: 20 entries without --limit, read truncated
+freesbc calls -c /etc/freesbc/freesbc.yaml --json --limit 100000 | jq -ac 'if .ok then [.result.items[] | select(.from == "carrier:NAME" or .to == "carrier:NAME")] | {total: length, longest: .[:20]} else . end'   # one carrier. registrations, bans: 20 entries without --limit, read truncated
 ```
 
 **When something is wrong, run `freesbc diag -c /etc/freesbc/freesbc.yaml --json` first**: read `result.findings`, then `config` and `runtime`. For a failed or dropped call read `journalctl -u freesbc`: a confirmed call ends with `call ended` (`reason`, `terminated_by`), a call that never connected has `invite failed`. Then use the symptom table in `troubleshooting.md`.
