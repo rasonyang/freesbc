@@ -218,8 +218,15 @@ func TestDiagListsWhatIsWrong(t *testing.T) {
 	}
 }
 
-// Every list is at its maximum and the texts are long and grow in JSON.
+// Every list is at its maximum and the texts are long and grow in JSON. Text
+// of the process is shown when it runs the file, and a pending restart, the
+// one list that needs it, leaves it out.
 func TestDiagStaysBounded(t *testing.T) {
+	t.Run("text shown", func(t *testing.T) { diagStaysBounded(t, false) })
+	t.Run("restart pending", func(t *testing.T) { diagStaysBounded(t, true) })
+}
+
+func diagStaysBounded(t *testing.T, restart bool) {
 	var bad strings.Builder
 	bad.WriteString("public: { ip: 203.0.113.7 }\nprivate: { ip: 10.77.0.2 }\nedge:\n  listen: { udp: 5060 }\n  switch:\n")
 	for i := range 30 {
@@ -229,7 +236,7 @@ func TestDiagStaysBounded(t *testing.T) {
 	long := strings.Repeat("é\x01\"", 1024) // 4 KiB
 
 	d := diagStub{
-		reload: config.ReloadStatus{SHA256: "a", FailedSHA256: "b", Watching: true, LastError: "x", LastErrorAt: time.Now()},
+		reload: config.ReloadStatus{SHA256: sumOf(t, cfg), FailedSHA256: "b", Watching: true, LastError: "x", LastErrorAt: time.Now()},
 		shield: admin.ShieldStats{DropsByReason: map[string]int64{}},
 		proxy: admin.ProxyStats{
 			AdmissionDrops: map[string]uint64{}, InviteRejects: map[string]uint64{}, InviteFailures: map[string]uint64{},
@@ -238,7 +245,9 @@ func TestDiagStaysBounded(t *testing.T) {
 		},
 	}
 	for i := range 30 {
-		d.reload.RestartRequired = append(d.reload.RestartRequired, fmt.Sprintf("edge.key%d.%s", i, long))
+		if restart {
+			d.reload.RestartRequired = append(d.reload.RestartRequired, fmt.Sprintf("edge.key%d.%s", i, long))
+		}
 		d.reload.Problems = append(d.reload.Problems, config.Problem{Code: config.CodeInvalidConfig, Key: "tls", Message: long})
 		d.health = append(d.health, admin.HealthCondition{ID: fmt.Sprintf("c%02d%s", i, long), Severity: admin.HealthDegraded, Message: long, Detail: long})
 		d.nodes = append(d.nodes, admin.SwitchNode{Address: long, State: "cooling_down", LastFailure: time.Now()})
@@ -259,14 +268,17 @@ func TestDiagStaysBounded(t *testing.T) {
 	}
 	for name, total := range map[string][2]int{
 		"findings": {res.Findings.Total, 30}, "problems": {res.Config.Problems.Total, 30},
-		"restart_required": {rt.Reload.RestartRequired.Total, 30}, "reload problems": {rt.Reload.Problems.Total, 30},
-		"conditions": {rt.Conditions.Total, 30}, "events": {rt.Events.Total, 30},
+		"reload problems": {rt.Reload.Problems.Total, 30},
+		"conditions":      {rt.Conditions.Total, 30}, "events": {rt.Events.Total, 30},
 		"switch nodes": {rt.SwitchNodes.Total, 30}, "carriers": {rt.Carriers.Total, 30},
 		"counters": {rt.Counters.Total, 10},
 	} {
 		if total[0] < total[1] {
 			t.Errorf("%s: total %d, want at least %d", name, total[0], total[1])
 		}
+	}
+	if restart && (rt.Reload.RestartRequired.Total != 30 || rt.Reload.RestartRequired.Returned == 0) {
+		t.Errorf("restart_required: %+v", rt.Reload.RestartRequired)
 	}
 	// Each list keeps evidence while it is cut.
 	if res.Findings.Returned == 0 || res.Config.Problems.Returned == 0 || rt.Carriers.Returned == 0 || rt.Counters.Returned != 10 {
@@ -277,7 +289,11 @@ func TestDiagStaysBounded(t *testing.T) {
 			t.Errorf("%s has no series", c.Name)
 		}
 	}
-	for _, s := range []string{rt.Carriers.Items[0].LastError, res.Findings.Items[0].Message} {
+	texts := []string{rt.Carriers.Items[0].LastError, res.Findings.Items[0].Message}
+	if restart {
+		texts = nil
+	}
+	for _, s := range texts {
 		if len(s) > 200 || !strings.HasSuffix(s, "...") || strings.ContainsRune(s, '�') {
 			t.Errorf("message is %d bytes: %q", len(s), s)
 		}
@@ -407,35 +423,125 @@ func TestDiagUndefinedVariable(t *testing.T) {
 }
 
 // Text of the process carries neither a password hash nor the value of a
-// ${VAR}, also when the file does not validate.
+// ${VAR}, in any spelling the process writes it in.
 func TestDiagHidesSecrets(t *testing.T) {
-	const host = "carrier.secret.example"
-	t.Setenv("DIAG_CARRIER", host)
-	t.Setenv("DIAG_HASH", diagHash)
-	valid := edgeConfig + "  carriers:\n    acme: \"${DIAG_CARRIER}\"\nadmin:\n  listen: 127.0.0.1:8080\n  password_hash: \"${DIAG_HASH}\"\n"
-	for name, body := range map[string]string{"valid": valid, "invalid": strings.Replace(valid, "10.77.0.10:5060", "fs.example.com:5060", 1)} {
+	const withCarrier = edgeConfig + "  carriers:\n    acme: \"${DIAG_CARRIER}\"\nadmin:\n  listen: 127.0.0.1:8080\n  password_hash: \"${DIAG_HASH}\"\n"
+	for name, tc := range map[string]struct {
+		value, processSpells string
+		body                 string
+	}{
+		"as written":   {"carrier.zzqx.example", "carrier.zzqx.example", withCarrier},
+		"with a port":  {"carrier.zzqx.example:5061", "carrier.zzqx.example", withCarrier},
+		"upper case":   {"Carrier.ZZQX.Example", "carrier.zzqx.example", withCarrier},
+		"trailing dot": {"carrier.zzqx.example.:5061", "carrier.zzqx.example", withCarrier},
+		"file not validating": {"Carrier.Zzqx.Example:5061", "carrier.zzqx.example",
+			strings.Replace(withCarrier, "10.77.0.10:5060", "fs.example.com:5060", 1)},
+	} {
 		t.Run(name, func(t *testing.T) {
-			cfg := diagFile(t, body)
-			text := "lookup " + host + " failed " + diagHash
+			t.Setenv("DIAG_CARRIER", tc.value)
+			t.Setenv("DIAG_HASH", diagHash)
+			cfg := diagFile(t, tc.body)
+			text := "lookup " + tc.processSpells + " failed " + diagHash
 			sock := serveDiag(t, cfg, diagStub{
-				reload: config.ReloadStatus{SHA256: "old", FailedSHA256: "new", Watching: true, LastError: text, LastErrorAt: time.Now(),
-					Problems: []config.Problem{{Code: config.CodeInvalidConfig, Key: "tls", Message: text}}},
 				health:   []admin.HealthCondition{{ID: "carrier_dns:acme", Severity: admin.HealthDegraded, Message: text, Detail: text}},
-				carriers: []admin.Carrier{{Name: "acme", Host: host, Failing: true, LastError: text}},
+				carriers: []admin.Carrier{{Name: "acme", Host: tc.processSpells, Failing: true, LastError: text}},
 			})
 			for _, args := range [][]string{{"--json"}, nil} {
 				code, out, errOut := runCLI(append([]string{"diag", "-c", cfg, "--socket", sock}, args...)...)
 				if code != ExitOK {
 					t.Fatalf("exit %d, %s", code, errOut)
 				}
-				for _, secret := range []string{host, "$2a$", diagHash} {
-					if strings.Contains(out+errOut, secret) {
+				for _, secret := range []string{"zzqx", "$2a$"} {
+					if strings.Contains(strings.ToLower(out+errOut), secret) {
 						t.Errorf("%v shows %q: %s", args, secret, out)
 					}
 				}
-				if !strings.Contains(out, "${DIAG_CARRIER}") {
+				if !strings.Contains(out, "lookup ${DIAG_CARRIER}") {
 					t.Errorf("%v: no template in %s", args, out)
 				}
+			}
+		})
+	}
+}
+
+// Text of a process that may run other values than the file on disk holds is
+// left out; codes and ids stay.
+func TestDiagLeavesTextOut(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body    string
+		loaded  bool
+		restart []string
+	}{
+		"the reference was edited away":  {body: edgeConfig},
+		"edited, and no longer decodes":  {body: edgeConfig + "nosuchkey: 1\n"},
+		"loaded, a restart is pending":   {body: edgeConfig, loaded: true, restart: []string{"public.ip"}},
+		"loaded, but not wholly applied": {body: edgeConfig, loaded: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := diagFile(t, tc.body)
+			const text = "old.zzqx.example 198.51.100.77"
+			reload := config.ReloadStatus{SHA256: "previous", Watching: true, RestartRequired: tc.restart, LastError: text, LastErrorAt: time.Now(),
+				Problems: []config.Problem{{Code: config.CodeInvalidConfig, Key: "tls", Line: 4, Message: text}}}
+			if tc.loaded {
+				reload.SHA256 = sumOf(t, cfg)
+				if tc.restart == nil {
+					reload.FailedSHA256 = reload.SHA256
+				}
+			}
+			sock := serveDiag(t, cfg, diagStub{
+				reload:   reload,
+				health:   []admin.HealthCondition{{ID: "ack_missed:public", Severity: admin.HealthDegraded, Message: text, Detail: text}},
+				carriers: []admin.Carrier{{Name: "acme", Host: "old.zzqx.example", Failing: true, LastError: text}},
+			})
+			res, _, out := runDiag(t, "-c", cfg, "--socket", sock)
+			if strings.Contains(out, "zzqx") || strings.Contains(out, "198.51.100.77") {
+				t.Errorf("text of the process is shown: %s", out)
+			}
+			if !slices.Contains(findingCodes(res), "degraded ack_missed:public") {
+				t.Errorf("findings = %v", findingCodes(res))
+			}
+			rt := res.Runtime
+			if p := rt.Reload.Problems.Items; len(p) != 1 || p[0].Key != "tls" || p[0].Line != 4 || p[0].Message == "" {
+				t.Errorf("reload problems = %+v", p)
+			}
+			if rt.Conditions.Items[0].ID != "ack_missed:public" || rt.Carriers.Items[0].Name != "acme" {
+				t.Errorf("ids: %+v %+v", rt.Conditions, rt.Carriers)
+			}
+		})
+	}
+}
+
+// A reload that failed on other bytes than those on disk does not stand for
+// the file: what is wrong with it now is reported too.
+func TestDiagEarlierReloadFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body     string
+		failed   string
+		watching bool
+		inSync   bool
+		also     []string
+		hint     string
+	}{
+		"other bytes, watched":     {edgeConfig, "other", true, false, []string{"degraded not_in_sync"}, "--wait"},
+		"other bytes, not watched": {edgeConfig, "other", false, false, []string{"degraded not_in_sync"}, "restart"},
+		"no hash, watched":         {edgeConfig, "", true, false, []string{"degraded not_in_sync"}, "--wait"},
+		"no hash, not watched":     {edgeConfig, "", false, false, []string{"degraded not_in_sync"}, "restart"},
+		"no hash, in sync":         {edgeConfig, "", true, true, nil, ""},
+		"the file is bad too":      {edgeConfig + "nosuchkey: 1\n", "other", true, false, []string{"degraded unknown_key"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := diagFile(t, tc.body)
+			reload := config.ReloadStatus{SHA256: "previous", FailedSHA256: tc.failed, Watching: tc.watching,
+				LastError: "x", LastErrorAt: time.Now()}
+			if tc.inSync {
+				reload.SHA256 = sumOf(t, cfg)
+			}
+			sock := serveDiag(t, cfg, diagStub{reload: reload,
+				health: []admin.HealthCondition{{ID: "config_reload_failed", Severity: admin.HealthDegraded, Message: "x"}}})
+			res, _, _ := runDiag(t, "-c", cfg, "--socket", sock)
+			wantFindings(t, res, append([]string{"degraded config_reload_failed"}, tc.also...)...)
+			if f := res.Findings.Items; !strings.Contains(f[0].Message, "earlier") || !strings.Contains(f[len(f)-1].Hint, tc.hint) {
+				t.Errorf("findings = %+v", f)
 			}
 		})
 	}

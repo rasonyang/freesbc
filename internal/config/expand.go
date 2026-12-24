@@ -2,7 +2,11 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
+	"maps"
+	"net"
+	"net/netip"
 	"os"
 	"reflect"
 	"regexp"
@@ -161,10 +165,13 @@ func (r envRedaction) apply(msg string) string {
 // values, such as an error naming a file c points at.
 func (c *Config) RedactEnv(msg string) string { return c.envRedact.apply(msg) }
 
-// EnvRedactor returns RedactEnv for the file data, also when it does not
-// validate. ok is false when what its ${VAR} references stand for is not all
-// known: the file does not decode, or a reference does not expand. Text that
-// may hold such a value cannot be redacted then.
+// EnvRedactor returns a function that hides the ${VAR} values of the file
+// data in text of a process that runs it, also when the file does not
+// validate. It knows each value in the spellings the process may write it in
+// (spellings), so it hides more than RedactEnv. ok is false when what the
+// references stand for is not all known: the file does not decode, or a
+// reference does not expand. Text that may hold such a value cannot be
+// redacted then.
 func EnvRedactor(data []byte, lookup func(string) (string, bool)) (redact func(string) string, ok bool) {
 	var c Config
 	err := noPanic("config parser", func() error {
@@ -180,7 +187,72 @@ func EnvRedactor(data []byte, lookup func(string) (string, bool)) (redact func(s
 		}
 		return nil, false
 	}
-	return c.RedactEnv, true
+	return c.envRedact.anySpelling(), true
+}
+
+// anySpelling is apply for text in which a value may be spelled another way,
+// in any case. It replaces in one pass, so a replacement is not replaced
+// again.
+func (r envRedaction) anySpelling() func(string) string {
+	forms := map[string]string{} // lower-case spelling -> what the file says
+	for value, name := range r.values {
+		for _, f := range spellings(value) {
+			forms[strings.ToLower(f)] = "${" + name + "}"
+		}
+	}
+	for value, template := range r.fields {
+		for _, f := range spellings(value) {
+			forms[strings.ToLower(f)] = template
+		}
+	}
+	if len(forms) == 0 {
+		return func(s string) string { return s }
+	}
+	// The longest first: the first alternative that matches wins.
+	alternatives := slices.Collect(maps.Keys(forms))
+	slices.SortFunc(alternatives, func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(a, b))
+	})
+	for i, a := range alternatives {
+		alternatives[i] = regexp.QuoteMeta(a)
+	}
+	re := regexp.MustCompile("(?i)" + strings.Join(alternatives, "|"))
+	return func(s string) string {
+		return re.ReplaceAllStringFunc(s, func(found string) string {
+			if what, ok := forms[strings.ToLower(found)]; ok {
+				return what
+			}
+			return "***" // a case fold ToLower does not undo
+		})
+	}
+}
+
+// spellings are the ways a process may write the config value v: a host
+// without its port and its trailing dot (finishCarrierHost lower-cases it
+// too), an address or a prefix in its canonical form, and each of them quoted.
+func spellings(v string) []string {
+	host := v
+	if h, _, err := net.SplitHostPort(v); err == nil {
+		host = h
+	}
+	forms := []string{v, host, strings.TrimSuffix(host, ".")}
+	if a, err := netip.ParseAddr(host); err == nil {
+		forms = append(forms, a.String(), a.Unmap().String())
+	}
+	if p, err := netip.ParsePrefix(v); err == nil {
+		forms = append(forms, p.String(), p.Masked().String(), p.Addr().String())
+	}
+	var out []string
+	for _, f := range forms {
+		if f == "" {
+			continue
+		}
+		out = append(out, f)
+		if q := strconv.Quote(f); q[1:len(q)-1] != f {
+			out = append(out, q[1:len(q)-1])
+		}
+	}
+	return out
 }
 
 func replaceLongestFirst(msg string, m map[string]string, repl func(string) string) string {

@@ -128,3 +128,35 @@ func TestEnvFileOverlayDoesNotMutateProcessEnv(t *testing.T) {
 		t.Error("TEST_ENVFILE_PUB leaked into process environment")
 	}
 }
+
+// EnvRedactor hides a value in the spellings a process writes it in.
+func TestEnvRedactorSpellings(t *testing.T) {
+	const file = "public: { ip: \"${V}\" }\n"
+	for _, tc := range []struct{ value, text, want string }{
+		{"Sip.Example.COM.:5061", "lookup _sip._udp.sip.example.com: no such host", "lookup _sip._udp.${V}: no such host"},
+		{"Sip.Example.COM.:5061", "dial SIP.EXAMPLE.COM.:5061", "dial ${V}"},
+		{"2001:DB8::0001", "[2001:db8::1]:5060 refused", "[${V}]:5060 refused"},
+		{"[2001:DB8::0001]:5060", "from 2001:db8::1", "from ${V}"},
+		{"::ffff:192.0.2.9", "from 192.0.2.9", "from ${V}"},
+		{"2001:DB8::5/64", "covers 2001:db8::/64", "covers ${V}"},
+		{`C:\certs`, `open "C:\\certs": denied`, `open "${V}": denied`},
+		{"", "nothing to hide", "nothing to hide"},
+	} {
+		redact, ok := EnvRedactor([]byte(file), func(string) (string, bool) { return tc.value, true })
+		if !ok {
+			t.Fatalf("%q: not ok", tc.value)
+		}
+		if got := redact(tc.text); got != tc.want {
+			t.Errorf("%q: redact(%q) = %q, want %q", tc.value, tc.text, got, tc.want)
+		}
+	}
+	for file, ok := range map[string]bool{
+		"nosuchkey: 1\n":                              true,
+		"nosuchkey: \"${V}\"\n":                       false,
+		"public: { ip: \"${UNSET_IN_THIS_TEST}\" }\n": false,
+	} {
+		if _, got := EnvRedactor([]byte(file), func(string) (string, bool) { return "", false }); got != ok {
+			t.Errorf("%q: ok = %v, want %v", file, got, ok)
+		}
+	}
+}

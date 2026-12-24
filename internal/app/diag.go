@@ -45,9 +45,10 @@ const (
 
 	// diagWithheld stands for text of the process that may hold a ${VAR}
 	// value this command cannot find, and so cannot hide.
-	diagWithheld = "(left out: it may hold a ${VAR} value of the file, and this command cannot tell which; see config.problems)"
+	diagWithheld = "(left out: cannot tell its ${VAR} values: the process does not run the file as read here, or a ${VAR} has no value)"
 
-	condReloadFailed = "config_reload_failed"
+	condReloadFailed    = "config_reload_failed"
+	condRestartRequired = "config_restart_required"
 )
 
 // What DiagResult.RuntimePart says about the runtime member.
@@ -246,7 +247,7 @@ type diagnosis struct {
 	findings []DiagFinding
 	warnings []Warning
 	// redact hides the ${VAR} values of the file in text of the process; nil
-	// when they are not known.
+	// when the values that text may hold are not known.
 	redact func(string) string
 }
 
@@ -260,11 +261,16 @@ func Diag(ctx context.Context, o DiagOptions, binary string) (DiagResult, []Warn
 
 	st, sock, answered := d.probe(ctx)
 	problems, envFileBroken := d.check()
-	var refused bool
-	var inSync, readable bool
+	var refused, inSync, readable bool
+	var sum string // of the file; empty when it cannot be read
 	data, err := config.ReadFile(o.ConfigPath)
 	if err == nil {
-		readable = true
+		readable, sum = true, config.Sum(data)
+		inSync = answered && loaded(st.Reload, sum)
+	}
+	// The values text of the process may hold are those of the file only
+	// while it runs these bytes and none of them waits for a restart.
+	if inSync && len(st.Reload.RestartRequired) == 0 {
 		lookup, lerr := LoadEnvLookup(o.EnvFile)
 		if lerr != nil {
 			lookup = os.LookupEnv
@@ -272,12 +278,11 @@ func Diag(ctx context.Context, o DiagOptions, binary string) (DiagResult, []Warn
 		if redact, ok := config.EnvRedactor(data, lookup); ok {
 			d.redact = redact
 		}
-		inSync = answered && loaded(st.Reload, config.Sum(data))
 	}
 
 	d.res.RuntimePart = DiagRuntimeMissing
 	if answered {
-		refused = d.runtime(ctx, st, sock, inSync, binary)
+		refused = d.runtime(ctx, st, sock, sum, inSync, binary)
 	}
 
 	invalid := len(problems) > 0 && !allEnvUndefined(problems)
@@ -408,8 +413,8 @@ func (d *diagnosis) fileFinding(problems []Error, running bool) {
 
 // runtime adds what the process on sock says. After the first request that
 // gets no answer it asks nothing more. It reports whether the process says it
-// refused the file.
-func (d *diagnosis) runtime(ctx context.Context, st admin.StatusResponse, sock string, inSync bool, binary string) (refused bool) {
+// refused the file as it is now, the bytes hashing to sum.
+func (d *diagnosis) runtime(ctx context.Context, st admin.StatusResponse, sock, sum string, inSync bool, binary string) (refused bool) {
 	o := d.opts.RuntimeOptions
 	o.Socket = sock
 	cli := o.client()
@@ -488,13 +493,14 @@ func (d *diagnosis) runtime(ctx context.Context, st admin.StatusResponse, sock s
 		var conds []DiagCondition
 		for _, c := range health.Conditions {
 			msg := d.free(c.Message)
-			if c.ID == condReloadFailed {
+			switch c.ID {
+			case condReloadFailed:
 				// Its message is free text that can quote the file.
-				refused = true
-				msg = "the process refused the config file and keeps the previous configuration; runtime.reload.problems says why"
-				if st.Reload.SHA256 == st.Reload.FailedSHA256 && st.Reload.SHA256 != "" {
-					msg = "the process loaded the config file but did not apply all of it; a restart applies it"
-				}
+				refused = sum != "" && st.Reload.FailedSHA256 == sum
+				msg = reloadFailedMessage(st.Reload, refused, d.res.Config.Problems.Total > 0)
+			case condRestartRequired:
+				// A restart is pending, so the message would be withheld.
+				msg = "the config file changes settings that need a restart; runtime.reload.restart_required names them"
 			}
 			severity := admin.HealthDegraded
 			if c.Severity == admin.HealthCritical {
@@ -583,6 +589,24 @@ func (d *diagnosis) runtime(ctx context.Context, st admin.StatusResponse, sock s
 		return nil
 	})
 	return refused
+}
+
+// reloadFailedMessage is the finding for a failed reload. aboutFile says the
+// process refused the bytes now on disk, and checked that config.problems
+// names what is wrong with them.
+func reloadFailedMessage(rl admin.StatusReload, aboutFile, checked bool) string {
+	switch partial := rl.SHA256 != "" && rl.SHA256 == rl.FailedSHA256; {
+	case partial && aboutFile:
+		return "the process loaded the config file but did not apply all of it; a restart applies it"
+	case partial:
+		return "the process did not apply all of an earlier version of the config file; a restart applies what it loaded"
+	case !aboutFile:
+		return "the last reload failed on an earlier state of the config file, not on what is on disk now; the previous configuration still runs"
+	case checked:
+		return "the process refused the config file and keeps the previous configuration; config.problems says why"
+	default:
+		return "the process refused the config file and keeps the previous configuration; the service log says why"
+	}
 }
 
 // nonZeroCounters reads diagCounters from a /metrics body, with the label

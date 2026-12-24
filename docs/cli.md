@@ -690,10 +690,10 @@ UDP socket buffer.
 | Each active health condition, under its id | its own |
 | `not_running`, `no_response` | `critical` |
 | `permission_denied`, `instance_mismatch` | `degraded` |
-| The file does not validate or cannot be read, under its first problem's code. A file the process refused is `config_reload_failed` instead | `critical`, or `degraded` while a process still runs the previous config |
+| The file does not validate or cannot be read, under its first problem's code. When the process refused these very bytes (`reload.failed_sha256`), `config_reload_failed` stands for it instead | `critical`, or `degraded` while a process still runs the previous config |
 | `env_undefined`: this command has no value for a `${VAR}`, so it did not validate the file (pass `--env-file`). The runtime part runs all the same | `degraded` |
 | `--env-file` was not read (`read_failed`, `env_malformed`) | `degraded` |
-| `not_in_sync`: the process has not loaded the file on disk | `degraded` |
+| `not_in_sync`: the process has not loaded the file on disk. A `config_reload_failed` about other bytes, or a file that could not be read, says it was an earlier state and does not replace it | `degraded` |
 | `failed`: the process is not ready | `critical` |
 | `failed`: one route could not be read | `degraded` |
 
@@ -714,7 +714,7 @@ JSON `result` (`DiagResult`, `internal/app/diag.go`), `findings` first:
 | Member | Meaning |
 |---|---|
 | `conditions` | The active health conditions, `{id, severity, since, detail?}`; the message is the finding's |
-| `events` | The last 5 of the health history, `{time, id, event, severity, message?}`. A `config_reload_failed` event has no message |
+| `events` | The last 5 of the health history, `{time, id, event, severity, message?}`. A `config_reload_failed` event has no message; the other messages are text of the process ([Secrets](#freesbc-diag)) |
 | `switch_nodes` | The nodes cooling down |
 | `carriers` | The carriers whose DNS lookup is failing |
 | `tls` | `{loaded}`, and with a certificate `not_after`, `expired`, `expiring_soon`, `disk_differs`, `disk_error` |
@@ -727,11 +727,22 @@ A process that accepts the connection and never answers costs `--timeout` once
 for each socket path; after a request that gets no answer nothing more is
 asked.
 
-**Secrets.** Password hashes are masked, and text of the process has the
-file's `${VAR}` values replaced by the references. When this command cannot
-tell those values (the file does not decode, or a `${VAR}` has no value here),
-that text is left out: pass `--env-file`. The message of
-`config_reload_failed` is never repeated; `runtime.reload.problems` says why.
+**Secrets.** Password hashes are masked. Text of the process (the messages of
+health conditions, events and reload problems, `detail`, `last_error`,
+`disk_error`, a carrier's `host`) is shown only when this command can tell
+which `${VAR}` values it may hold: the process runs the file as it is on disk,
+`reload.restart_required` is empty, the file decodes and every `${VAR}` has a
+value here (pass `--env-file`). The values are then replaced by the references,
+also where the process writes a host without its port, in lower case or without
+a trailing dot, or an address in its canonical form. Otherwise that text is left
+out; codes, ids and addresses of switch nodes stay. One case cannot be told
+from here: a variable whose value changed, in the env file or the environment,
+since the process started. The process still holds the old value, and it is
+shown as it is.
+
+The message of `config_reload_failed` is never repeated. For a file the process
+refused, `config.problems` says why, and `runtime.reload.problems` has the
+codes, keys and lines.
 
 ### `freesbc version`
 
