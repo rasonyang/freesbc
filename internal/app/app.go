@@ -205,8 +205,10 @@ func adminDeps(edgeSrv *edge.Server, version string, running *config.Config, sto
 		Version: version,
 		Running: func() *config.Config { return running },
 		Reload:  store.ReloadStatus,
-		Ready:   edgeSrv.Ready,
-		Ports:   edgeSrv.PortStats,
+		// The watcher loads; this only asks it.
+		AskReload: store.AskReload,
+		Ready:     edgeSrv.Ready,
+		Ports:     edgeSrv.PortStats,
 		Calls: func() []admin.Call {
 			out := []admin.Call{}
 			for _, r := range edgeSrv.Calls() {

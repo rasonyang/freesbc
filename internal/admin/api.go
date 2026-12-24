@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"time"
@@ -35,6 +36,9 @@ type StatusReload struct {
 	FailedSHA256 string          `json:"failed_sha256,omitempty"`
 	Problems     []ReloadProblem `json:"problems"`
 	Watching     bool            `json:"watching"`
+	// Partial says that the failure is of a published reload that was not
+	// fully applied; left out otherwise.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // ReloadProblem is one entry of reload.problems: a config.Problem of the last
@@ -69,6 +73,7 @@ func reloadResponse(st config.ReloadStatus) StatusReload {
 		FailedSHA256:    st.FailedSHA256,
 		Problems:        []ReloadProblem{},
 		Watching:        st.Watching,
+		Partial:         st.Partial,
 	}
 	for _, p := range st.Problems {
 		b.Problems = append(b.Problems, ReloadProblem{Code: p.Code, Key: p.Key, Message: p.Message, Line: p.Line})
@@ -247,4 +252,38 @@ func (s *Server) handleDrain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, s.drainResponse())
+}
+
+// handleReload asks the watcher to load the config file again and answers
+// with the reload state that load left, as /api/status gives it. The request
+// carries nothing: the process reads the file it was started with. A process
+// whose watcher has stopped answers at once with watching false. Only the
+// control socket serves it.
+func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.deps.AskReload == nil || s.deps.Reload == nil {
+		http.NotFound(w, r)
+		return
+	}
+	result, err := s.deps.AskReload(r.Context())
+	if errors.Is(err, config.ErrNotWatching) {
+		st := s.deps.Reload()
+		st.Watching = false
+		writeJSON(w, reloadResponse(st))
+		return
+	}
+	if err != nil {
+		return // the client gave up before the watcher took the request
+	}
+	// Audited once taken, whatever the load then gives; its log line says.
+	s.audit.record(AuditReload, requestSource(r), AuditResultOK)
+	select {
+	case st := <-result:
+		writeJSON(w, reloadResponse(st))
+	case <-r.Context().Done():
+	}
 }

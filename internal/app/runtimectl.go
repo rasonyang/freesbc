@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -143,53 +144,54 @@ func Status(ctx context.Context, o RuntimeOptions, binary string) (StatusResult,
 	return res, warnings, nil
 }
 
-// Reload reports whether the process has loaded the file on disk. It
-// triggers nothing: the watcher loads the file when it changes. With Wait it
-// polls until the process has loaded or refused those bytes.
+// Reload asks the running process to load its config file again, carrier
+// certificates included, and reports that load. Wait bounds the whole
+// command: until then a process that cannot be reached is tried again, and a
+// request that may have reached one is never sent twice.
 func Reload(ctx context.Context, o RuntimeOptions) (ReloadSummary, []Warning, error) {
 	ctx, cancel := o.bound(ctx)
 	defer cancel()
 	cli := o.client()
 
-	type answer struct {
-		rl      admin.StatusReload
-		data    []byte // the file, read after the status
-		sum     string
-		readErr error
-	}
-	a, decided, err := await(ctx, o.Wait, func() (answer, error) {
-		var st admin.StatusResponse
-		if err := cli.Get(ctx, "/api/status", &st); err != nil {
-			return answer{}, err
-		}
-		a := answer{rl: st.Reload}
-		if a.data, a.readErr = config.ReadFile(o.ConfigPath); a.readErr == nil {
-			a.sum = config.Sum(a.data)
-		}
-		return a, nil
-	}, func(a answer) bool {
-		return a.readErr != nil || a.rl.FailedSHA256 == a.sum || a.rl.SHA256 == a.sum
-	})
+	rl, _, err := await(ctx, o.Wait, func() (admin.StatusReload, error) { return cli.Reload(ctx) },
+		func(admin.StatusReload) bool { return true })
+	var (
+		status *admin.ControlStatusError
+		ce     *admin.ControlError
+	)
 	switch {
+	case errors.As(err, &status) && status.Status == http.StatusNotFound:
+		return ReloadSummary{}, nil, &Error{Code: CodeFailed,
+			Message: fmt.Sprintf("the running process (version %s) cannot reload on request; nothing was loaded", status.Version),
+			Hint:    "a saved edit of the YAML still loads; a restart, with a person's agreement, starts the binary on disk and drops every call"}
+	case errors.As(err, &ce) && ce.Sent:
+		return ReloadSummary{}, nil, &Error{Code: CodeNotInSync,
+			Message: "the process was asked to load the file and did not answer; it may still load it: " + ce.Message,
+			Hint:    "freesbc status with the same -c says whether it has: reload.in_sync"}
 	case err != nil:
 		return ReloadSummary{}, nil, runtimeError(err)
-	case a.readErr != nil:
-		return ReloadSummary{}, nil, ConfigErrors(a.readErr, "")
-	case !decided:
-		e := &Error{Code: CodeNotInSync, Message: "the process has not loaded the file on disk"}
-		switch {
-		case !a.rl.Watching:
-			e.Hint = "its file watcher is not running: only a restart loads the file"
-		case o.Wait <= 0:
-			e.Hint = "freesbc reload with the same -c and --wait 5s waits for the watcher"
-		}
-		return ReloadSummary{}, nil, e
-	case a.rl.FailedSHA256 == a.sum:
-		// Before the success test: a reload published but not fully
-		// applied gives the file as both.
-		return ReloadSummary{}, nil, reloadRefused(a.rl, a.data, "the file on disk")
+	case !rl.Watching:
+		return ReloadSummary{}, nil, &Error{Code: CodeNotInSync,
+			Message: "the process loaded nothing: it does not watch its config file",
+			Hint:    "its file watcher is not running: only a restart loads the file"}
 	}
-	res := reloadSummary(a.rl, true)
+	data, readErr := config.ReadFile(o.ConfigPath)
+	if rl.LastError != nil {
+		// Lines are those of the bytes the process read, and no others.
+		if readErr != nil || config.Sum(data) != rl.FailedSHA256 {
+			data = nil
+		}
+		return ReloadSummary{}, nil, reloadRefused(rl, data, "the file on disk")
+	}
+	if readErr != nil {
+		return ReloadSummary{}, nil, ConfigErrors(readErr, "")
+	}
+	if rl.SHA256 != config.Sum(data) {
+		return ReloadSummary{}, nil, &Error{Code: CodeNotInSync,
+			Message: "the process loaded the file, and it has changed since",
+			Hint:    "freesbc reload with the same -c loads the file as it is now"}
+	}
+	res := reloadSummary(rl, true)
 	return res, restartPending(res.RestartRequired), nil
 }
 
@@ -205,8 +207,12 @@ func restartPending(keys []string) []Warning {
 // is the file the process read, and file what to call it.
 func reloadRefused(rl admin.StatusReload, data []byte, file string) error {
 	msg := "the process refused " + file + " and keeps the previous configuration"
-	if rl.SHA256 == rl.FailedSHA256 {
+	switch {
+	case rl.Partial:
 		msg = "the process loaded " + file + " but did not apply all of it; a restart applies it"
+	case rl.SHA256 == rl.FailedSHA256:
+		// The bytes it runs, refused over a file they name.
+		msg = "the process could not load " + file + " again and keeps what it runs"
 	}
 	list := []Error{{Code: CodeReloadFailed, Message: msg}}
 	for _, p := range rl.Problems {
@@ -314,6 +320,9 @@ func (a *applier) confirm(res *EditResult) error {
 			list[i].Message = a.next.RedactEnv(a.old.RedactEnv(list[i].Message))
 		}
 		list[0].Message += "; " + state
+		if !rl.Partial {
+			list[0].Hint = "if the cause is fixed outside the YAML, freesbc reload with the same -c loads the file again"
+		}
 		return &Errors{List: list}
 	case !decided:
 		return a.notInSync(fmt.Sprintf("%s, but the process has not loaded it after %s", state, a.opts.Wait), rl.Watching)
@@ -336,9 +345,9 @@ func (a *applier) confirm(res *EditResult) error {
 }
 
 func (a *applier) notInSync(msg string, watching bool) error {
-	e := &Error{Code: CodeNotInSync, Message: msg, Hint: "freesbc reload with the same -c and --wait 5s asks again"}
+	e := &Error{Code: CodeNotInSync, Message: msg, Hint: "freesbc reload with the same -c loads the file and says how that went"}
 	if now, err := config.ReadFile(a.opts.ConfigPath); err != nil || !bytes.Equal(now, a.data) {
-		e.Hint = "another writer changed the file after this command: freesbc reload, with the same -c, answers for the current file"
+		e.Hint = "another writer changed the file after this command: freesbc reload, with the same -c, loads the current file and answers for it"
 	} else if !watching {
 		e.Hint = "its file watcher is not running: only a restart loads the file"
 	}
@@ -408,21 +417,23 @@ func DrainOn(ctx context.Context, o RuntimeOptions) (DrainResult, error) {
 
 // await asks until done accepts an answer (ok), or, without wait, once. With
 // wait it asks again every runtimePoll, through failures to reach the
-// process, until ctx ends. last and err are the last outcome; an ask that the
-// end of the wait cut short says nothing and is not it, unless it was the only
-// one.
+// process, until ctx ends; a request that may have reached it is not sent
+// again. last and err are the last outcome; an ask that the end of the wait
+// cut short says nothing and is not it, unless it was the only one or it may
+// have reached the process.
 func await[T any](ctx context.Context, wait time.Duration, ask func() (T, error), done func(T) bool) (last T, ok bool, err error) {
 	for asked := false; ; asked = true {
 		v, e := ask()
-		if e != nil && asked && ctx.Err() != nil {
+		var unreachable *admin.ControlError
+		sent := errors.As(e, &unreachable) && unreachable.Sent
+		if e != nil && asked && ctx.Err() != nil && !sent {
 			return last, false, err
 		}
 		last, err = v, e
 		if e == nil && done(v) {
 			return v, true, nil
 		}
-		var unreachable *admin.ControlError
-		if wait <= 0 || (e != nil && !errors.As(e, &unreachable)) {
+		if wait <= 0 || sent || (e != nil && unreachable == nil) {
 			return last, false, err
 		}
 		select {

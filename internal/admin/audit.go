@@ -30,6 +30,9 @@ const (
 	AuditDrainOn AuditType = "drain_on"
 	// AuditDrainOff is the same for DELETE /api/drain.
 	AuditDrainOff AuditType = "drain_off"
+	// AuditReload is a POST /api/reload that the config watcher took,
+	// whatever the load gave.
+	AuditReload AuditType = "reload"
 )
 
 // AuditResult is the outcome recorded with an event.

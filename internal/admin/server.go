@@ -1,7 +1,8 @@
 // Package admin serves the operator HTTP surface: the embedded WebUI with its
 // login form and cookie sessions, Prometheus /metrics, a JSON API and an
 // unauthenticated /healthz. /metrics and the API also accept bcrypt HTTP
-// Basic Auth. Drain is the only plane state it changes.
+// Basic Auth. Drain is the only plane state it changes; on the control socket
+// it also asks the config watcher to load the file again.
 // It imports only config; plane-side data arrives via the Deps closures
 // over admin's own DTOs (internal/app adapts edge.Server).
 package admin
@@ -87,6 +88,9 @@ type Deps struct {
 	UseTLS func() (func(*tls.ClientHelloInfo) (*tls.Certificate, error), error)
 	// Reload reports the config watcher's last outcome. Nil reports none.
 	Reload func() config.ReloadStatus
+	// AskReload asks the watcher to load the config file again
+	// (config.Store.AskReload). Nil makes /api/reload answer 404.
+	AskReload func(context.Context) (<-chan config.ReloadStatus, error)
 	// Ready reports whether the edge has bound and is serving every socket.
 	// Nil reports not ready.
 	Ready func() bool
@@ -291,10 +295,11 @@ func (s *Server) SetControlSocket(path string) {
 }
 
 type route struct {
-	pattern string
-	handler http.HandlerFunc
-	auth    bool // TCP door wraps with requireAuth
-	control bool // mounted on the control-socket mux
+	pattern     string
+	handler     http.HandlerFunc
+	auth        bool // TCP door wraps with requireAuth
+	control     bool // mounted on the control-socket mux
+	controlOnly bool // the TCP door answers 404
 }
 
 func (s *Server) routes() []route {
@@ -318,6 +323,7 @@ func (s *Server) routes() []route {
 		{pattern: "/api/switch-nodes", handler: s.handleSwitchNodes, auth: true, control: true},
 		{pattern: "/api/carriers", handler: s.handleCarriers, auth: true, control: true},
 		{pattern: "/api/drain", handler: s.handleDrain, auth: true, control: true},
+		{pattern: "/api/reload", handler: s.handleReload, auth: true, control: true, controlOnly: true},
 		{pattern: "/api/tls", handler: s.handleTLS, auth: true, control: true},
 		{pattern: "/api/audit", handler: s.handleAudit, auth: true, control: true},
 		{pattern: "/api/health", handler: s.handleHealth, auth: true, control: true},
@@ -334,6 +340,10 @@ func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range s.routes() {
 		h := rt.handler
+		// Left unmounted, the path would fall to the catch-all page.
+		if rt.controlOnly {
+			h = http.NotFound
+		}
 		if rt.auth {
 			h = s.requireAuth(h)
 		}

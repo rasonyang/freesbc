@@ -62,11 +62,25 @@ type ControlError struct {
 	Socket  string
 	// RunningConfig is the config_path a mismatched process reported.
 	RunningConfig string
-	Err           error
+	// Sent says that the request may have reached the matched process before
+	// the failure, so whether it acted on it is unknown.
+	Sent bool
+	Err  error
 }
 
 func (e *ControlError) Error() string { return e.Message }
 func (e *ControlError) Unwrap() error { return e.Err }
+
+// ControlStatusError is an answer outside 2xx, other than 403, from the
+// process that runs the config file.
+type ControlStatusError struct {
+	Status int
+	// Version is the version that process reports.
+	Version string
+	msg     string
+}
+
+func (e *ControlStatusError) Error() string { return e.msg }
 
 // ControlClient talks HTTP over the control socket to the FreeSBC process
 // running a specific config file. Candidate socket paths are re-evaluated on
@@ -104,6 +118,16 @@ func (c *ControlClient) Delete(ctx context.Context, path string, out any) error 
 	return c.do(ctx, http.MethodDelete, path, out)
 }
 
+// Reload asks the process to load its config file again and returns the
+// reload state that load left, or one with Watching false when the process
+// does not watch its file. Timeout bounds finding the process; the answer,
+// which comes when the load has ended, is bounded by ctx alone.
+func (c *ControlClient) Reload(ctx context.Context) (StatusReload, error) {
+	var out StatusReload
+	err := c.send(ctx, http.MethodPost, "/api/reload", &out, true)
+	return out, err
+}
+
 func (c *ControlClient) timeout() time.Duration {
 	if c.Timeout > 0 {
 		return c.Timeout
@@ -112,6 +136,12 @@ func (c *ControlClient) timeout() time.Duration {
 }
 
 func (c *ControlClient) do(ctx context.Context, method, path string, out any) error {
+	return c.send(ctx, method, path, out, false)
+}
+
+// send is do; with long, the request after the instance check has ctx's time
+// rather than what is left of Timeout.
+func (c *ControlClient) send(ctx context.Context, method, path string, out any, long bool) error {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
@@ -126,7 +156,11 @@ func (c *ControlClient) do(ctx context.Context, method, path string, out any) er
 	var bestErr *ControlError
 	for _, sock := range candidates {
 		attemptCtx, cancel := context.WithTimeout(ctx, c.timeout())
-		err := c.tryCandidate(attemptCtx, sock, method, path, out)
+		reqCtx := attemptCtx
+		if long {
+			reqCtx = ctx
+		}
+		err := c.tryCandidate(attemptCtx, reqCtx, sock, method, path, out)
 		cancel()
 		if err == nil {
 			return nil
@@ -137,6 +171,10 @@ func (c *ControlClient) do(ctx context.Context, method, path string, out any) er
 			// or the caller cancelled ctx: do not try other candidates.
 			return err
 		}
+		if ce.Sent {
+			// It may be at work on it: never send it a second time.
+			return ce
+		}
 		if bestErr == nil || controlErrorRank(ce.Code) > controlErrorRank(bestErr.Code) {
 			bestErr = ce
 		}
@@ -144,7 +182,7 @@ func (c *ControlClient) do(ctx context.Context, method, path string, out any) er
 	return bestErr
 }
 
-func (c *ControlClient) tryCandidate(ctx context.Context, sock, method, path string, out any) error {
+func (c *ControlClient) tryCandidate(ctx, reqCtx context.Context, sock, method, path string, out any) error {
 	if sock == "" {
 		return &ControlError{Code: ControlErrNotRunning, Message: "control socket not running"}
 	}
@@ -218,7 +256,11 @@ func (c *ControlClient) tryCandidate(ctx context.Context, sock, method, path str
 		return json.Unmarshal(statusBody, out)
 	}
 
-	body, code, err := doControlHTTP(ctx, hc, method, path, sock, &mu, &dialErr)
+	if err := reqCtx.Err(); err != nil {
+		return &ControlError{Code: ControlErrNoResponse, Socket: sock, Err: err,
+			Message: fmt.Sprintf("no response from control socket %s: %v", sock, err)}
+	}
+	body, code, err := doControlHTTP(reqCtx, hc, method, path, sock, &mu, &dialErr)
 	if err != nil {
 		return err
 	}
@@ -234,7 +276,8 @@ func (c *ControlClient) tryCandidate(ctx context.Context, sock, method, path str
 		if msg == "" {
 			msg = http.StatusText(code)
 		}
-		return fmt.Errorf("control socket %s %s: HTTP %d: %s", method, path, code, msg)
+		return &ControlStatusError{Status: code, Version: st.Version,
+			msg: fmt.Sprintf("control socket %s %s: HTTP %d: %s", method, path, code, msg)}
 	}
 	if out == nil {
 		return nil
@@ -262,10 +305,12 @@ func doControlHTTP(ctx context.Context, hc *http.Client, method, path, sock stri
 		if errors.Is(err, context.Canceled) && ctx.Err() == context.Canceled {
 			return nil, 0, ctx.Err()
 		}
+		// Not a failed dial, so the request may be with the process.
 		return nil, 0, &ControlError{
 			Code:    ControlErrNoResponse,
 			Socket:  sock,
 			Message: fmt.Sprintf("no response from control socket %s: %v", sock, err),
+			Sent:    method != http.MethodGet,
 			Err:     err,
 		}
 	}
@@ -280,6 +325,7 @@ func doControlHTTP(ctx context.Context, hc *http.Client, method, path, sock stri
 			Code:    ControlErrNoResponse,
 			Socket:  sock,
 			Message: fmt.Sprintf("incomplete response from control socket %s: %v", sock, err),
+			Sent:    method != http.MethodGet,
 			Err:     err,
 		}
 	}

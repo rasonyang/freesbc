@@ -24,7 +24,7 @@ func init() {
 		Name:  "reload",
 		Order: 37,
 		Usage: "  freesbc reload [-c freesbc.yaml] [--wait DURATION]\n" +
-			"        has the running process loaded the file on disk (it reloads by itself)\n",
+			"        load the file again in the running process, carrier certificates included\n",
 		AllowJSON: true,
 		Run:       reloadCmd,
 	})
@@ -96,7 +96,7 @@ func statusCmd(ctx *cliCtx) int {
 		fmt.Fprintf(stdout, "freesbc %s: %s, pid %d, up %s\n", res.Version, ready, res.PID, time.Duration(res.UptimeSeconds)*time.Second)
 		file := "in sync"
 		if !res.Reload.InSync {
-			file = "NOT in sync (freesbc reload, with the same -c, says why)"
+			file = "NOT in sync (freesbc reload, with the same -c, loads it or says why not)"
 		}
 		if !res.Reload.Watching {
 			file += ", not watched"
@@ -121,9 +121,12 @@ func statusCmd(ctx *cliCtx) int {
 func reloadCmd(ctx *cliCtx) int {
 	fs := ctx.newFlagSet()
 	o := runtimeFlags(fs)
-	fs.DurationVar(&o.Wait, "wait", 0, "wait this long for the process to load or refuse the file")
+	fs.DurationVar(&o.Wait, "wait", 5*time.Second, "time the whole command may take")
 	if exit, ok := ctx.parseRuntime(fs, o); !ok {
 		return exit
+	}
+	if o.Wait <= 0 {
+		return ctx.usageError("--wait must be positive", "")
 	}
 	res, warnings, err := app.Reload(context.Background(), *o)
 	if err != nil {
