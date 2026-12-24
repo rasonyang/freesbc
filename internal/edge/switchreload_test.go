@@ -938,55 +938,118 @@ func TestSwitchReloadRefusesPrivateMove(t *testing.T) {
 	}
 }
 
+// retiringRefusal is the whole error of a reload refused because of the
+// carrier entries keys, one line each, in order.
+func retiringRefusal(keys ...string) string {
+	var lines []string
+	for _, key := range keys {
+		covers := "is at the address of"
+		if strings.HasPrefix(key, "edge.carrier_sources[") {
+			covers = "covers"
+		}
+		lines = append(lines, key+": "+covers+" a switch node that a reload removed and that is still trusted by its source IP while it retires; the reload passes once /api/switch-nodes no longer lists any such node")
+	}
+	return strings.Join(lines, "\n")
+}
+
 // In the single-IP layout a literal carrier or a carrier source may not cover
 // the IP of a retiring node, which is still trusted as the switch's: not in
 // the save that removes the node, nor in a later one while it retires. The
-// same candidate passes once the node is dropped.
+// same candidate passes once the node is dropped. The error names each entry
+// at fault once, whatever number of nodes it covers, and shows no address,
+// written literally or as ${VAR}, also when the nodes are in no config any
+// more.
 func TestSharedSocketSwitchReloadRetiringCarrier(t *testing.T) {
 	requireLoopbackAlias(t, sharedSwitchIP)
 	requireLoopbackAlias(t, "127.0.0.3")
-	pubUDP := freePort(t)
-	stays := fmt.Sprintf("%s:%d", sharedSwitchIP, freePort(t))
-	gone := fmt.Sprintf("127.0.0.3:%d", freePort(t))
-	h := newHarnessShared(t, []string{stays, gone}, pubUDP, harnessCarrierSources)
-	h.upstreams[stays], h.upstreams[gone] = startFakeSwitch(t, stays), startFakeSwitch(t, gone)
-	h.run()
-	w := watchConfig(t, h, h.yaml)
-	removed := withSwitches(t, h.yaml, stays)
-	withSource := strings.Replace(removed, "carrier_sources: [127.0.0.1]", "carrier_sources: [127.0.0.1, 127.0.0.3]", 1)
-	withCarrier := strings.Replace(removed, "  switch: [", "  carriers: {gw: \"127.0.0.3:5060\"}\n  switch: [", 1)
-	if withSource == removed || withCarrier == removed {
-		t.Fatal("the harness config changed shape")
-	}
-	failed := func(yaml, want string) {
-		t.Helper()
-		running, pool := h.store.Current(), h.srv.switches()
-		if w.reload(t, yaml) {
-			t.Fatalf("a carrier at a retiring node's IP was published (%s)", want)
-		}
-		if e := h.store.ReloadStatus().LastError; !strings.Contains(e, want) || !strings.Contains(e, gone) {
-			t.Errorf("reload error = %q, want %q and the node", e, want)
-		}
-		if h.store.Current() != running || h.srv.switches() != pool {
-			t.Error("a failed reload replaced the snapshot or the pool")
-		}
-	}
+	for _, tc := range []struct {
+		name string
+		env  bool // the addresses are ${VAR}s
+		late bool // the removed nodes came with a reload, not at startup
+	}{
+		{"literal", false, false},
+		{"env", true, false},
+		{"literal, node in no config", false, true},
+		{"env, node in no config", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pubUDP := freePort(t)
+			stays := fmt.Sprintf("%s:%d", sharedSwitchIP, freePort(t))
+			gone := []string{fmt.Sprintf("127.0.0.3:%d", freePort(t)), fmt.Sprintf("127.0.0.3:%d", freePort(t))}
+			// written is v as the file has it.
+			written := func(name, v string) string {
+				if !tc.env {
+					return `"` + v + `"`
+				}
+				t.Setenv(name, v)
+				return `"${` + name + `}"`
+			}
+			all := []string{stays, written("FREESBC_TEST_GONE_0", gone[0]), written("FREESBC_TEST_GONE_1", gone[1])}
+			startup := all
+			if tc.late {
+				startup = all[:1]
+			}
+			h := newHarnessShared(t, startup, pubUDP, harnessCarrierSources)
+			for _, node := range append([]string{stays}, gone...) {
+				h.upstreams[node] = startFakeSwitch(t, node)
+			}
+			h.run()
+			w := watchConfig(t, h, h.yaml)
+			if tc.late {
+				w.mustReload(t, withSwitches(t, h.yaml, all...))
+			}
 
-	// In the save that removes the node.
-	failed(withSource, "edge.carrier_sources: 127.0.0.3/32 covers 127.0.0.3")
-	// In a later save, while the node retires.
-	w.mustReload(t, removed)
-	failed(withSource, "edge.carrier_sources: 127.0.0.3/32 covers 127.0.0.3")
-	failed(withCarrier, "edge.carriers.gw: 127.0.0.3")
+			source := written("FREESBC_TEST_SOURCE", "127.0.0.3")
+			carrier := written("FREESBC_TEST_CARRIER", "127.0.0.3:5060")
+			addSource := func(yaml string) string {
+				return strings.Replace(yaml, "carrier_sources: [127.0.0.1]", "carrier_sources: [127.0.0.1, "+source+"]", 1)
+			}
+			addCarrier := func(yaml string) string {
+				return strings.Replace(yaml, "  switch: [", "  carriers: {gw: "+carrier+"}\n  switch: [", 1)
+			}
+			removed := withSwitches(t, h.yaml, stays)
+			withSource, withCarrier := addSource(removed), addCarrier(removed)
+			if withSource == removed || withCarrier == removed {
+				t.Fatal("the harness config changed shape")
+			}
+			failed := func(yaml string, keys ...string) {
+				t.Helper()
+				running, pool := h.store.Current(), h.srv.switches()
+				if w.reload(t, yaml) {
+					t.Fatalf("a carrier at a retiring node's IP was published (%v)", keys)
+				}
+				st := h.store.ReloadStatus()
+				if want := retiringRefusal(keys...); st.LastError != want {
+					t.Errorf("reload error = %q, want %q", st.LastError, want)
+				}
+				if e := fmt.Sprint(st.LastError, st.Problems); strings.Contains(e, "127.0.0.") {
+					t.Errorf("the reload status shows an address: %q", e)
+				}
+				if h.store.Current() != running || h.srv.switches() != pool {
+					t.Error("a failed reload replaced the snapshot or the pool")
+				}
+			}
 
-	// Once the node is dropped, the same candidate passes.
-	past := time.Now().Add(switchRetireGrace)
-	h.srv.sweepRetiring(past)
-	h.srv.sweepRetiring(past.Add(cancelLinger))
-	if got := nodeNames(h.srv); !equalStrings(got, []string{stays}) {
-		t.Fatalf("SwitchNodes after the sweep = %v, want [%s]", got, stays)
+			// In the save that removes the nodes.
+			failed(withSource, "edge.carrier_sources[1]")
+			failed(withCarrier, "edge.carriers.gw")
+			// In a later save, while the nodes retire.
+			w.mustReload(t, removed)
+			failed(withSource, "edge.carrier_sources[1]")
+			failed(withCarrier, "edge.carriers.gw")
+			failed(addCarrier(withSource), "edge.carrier_sources[1]", "edge.carriers.gw")
+
+			// Once the nodes are dropped, the same candidates pass.
+			past := time.Now().Add(switchRetireGrace)
+			h.srv.sweepRetiring(past)
+			h.srv.sweepRetiring(past.Add(cancelLinger))
+			if got := nodeNames(h.srv); !equalStrings(got, []string{stays}) {
+				t.Fatalf("SwitchNodes after the sweep = %v, want [%s]", got, stays)
+			}
+			w.mustReload(t, withSource)
+			w.mustReload(t, withCarrier)
+		})
 	}
-	w.mustReload(t, withSource)
 }
 
 // removeRegistrar registers a gateway at the carrier from the node the hash

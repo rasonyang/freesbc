@@ -61,26 +61,32 @@ func (s *Server) fromRetiringNode(src netip.AddrPort) bool {
 // would take the private path and skip the shield. A DNS-named carrier is
 // left to the clamp, which refuses a retiring node's IP too. The reload
 // passes once the node is dropped.
+//
+// The error has one line for each entry at fault and names it by its place in
+// the file, never by an address: one may come from a ${VAR}, and a node may be
+// in no config any more that could redact it.
 func (s *Server) checkRetiringCarriers(nodes map[string]endpoint, next *config.Config) error {
 	if !s.shared {
 		return nil
 	}
 	after := s.switches().replace(nodes, time.Now())
+	var ips []netip.Addr
+	for _, n := range after.retiring {
+		// A live node's IP is left out: config validation checks it.
+		if ip := n.addr.Addr().Unmap(); !after.liveIP(ip) {
+			ips = append(ips, ip)
+		}
+	}
+	const why = " a switch node that a reload removed and that is still trusted by its source IP while it retires; the reload passes once /api/switch-nodes no longer lists any such node"
 	var errs []error
-	for _, name := range after.retiringNames() {
-		ip := after.retiring[name].addr.Addr().Unmap()
-		if after.liveIP(ip) {
-			continue // a live node's IP: config validation checks it
+	for i, pfx := range next.CarrierSourceNets() {
+		if slices.ContainsFunc(ips, pfx.Contains) {
+			errs = append(errs, fmt.Errorf("edge.carrier_sources[%d]: covers"+why, i))
 		}
-		for _, pfx := range next.CarrierSourceNets() {
-			if pfx.Contains(ip) {
-				errs = append(errs, fmt.Errorf("edge.carrier_sources: %s covers %s, the switch node %s a reload removed, which is still trusted by its source IP while it retires; the reload passes once /api/switch-nodes no longer lists it", pfx, ip, name))
-			}
-		}
-		for _, k := range next.CarrierList() {
-			if k.Literal() && k.Addr.Unmap() == ip {
-				errs = append(errs, fmt.Errorf("edge.carriers.%s: %s is the address of the switch node %s a reload removed, which is still trusted by its source IP while it retires; the reload passes once /api/switch-nodes no longer lists it", k.Name, k.Addr, name))
-			}
+	}
+	for _, k := range next.CarrierList() {
+		if k.Literal() && slices.Contains(ips, k.Addr.Unmap()) {
+			errs = append(errs, fmt.Errorf("edge.carriers.%s: is at the address of"+why, k.Name))
 		}
 	}
 	return errors.Join(errs...)
