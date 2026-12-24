@@ -287,6 +287,102 @@ func TestConfigUsageErrors(t *testing.T) {
 	}
 }
 
+func TestConfigUnknownKeyHint(t *testing.T) {
+	path, body := exampleConfig(t)
+	const none = "docs/config.md lists every key"
+	for name, hint := range map[string]string{
+		"carrier":            "did you mean edge.carriers?",
+		"carriers":           "did you mean edge.carriers?",
+		"edge.carrier":       "did you mean edge.carriers?",
+		"switch":             "did you mean edge.switch?",
+		"public_ip":          "did you mean public.ip?",
+		"Public.IP":          "did you mean public.ip?",
+		"listen_udp":         "did you mean edge.listen.udp?",
+		"tls_cert":           "did you mean tls.cert?", // the whole key, so no tie with hep.tls.cert
+		"hep.trasnport":      "did you mean hep.transport?",
+		"shield.max_sesions": "did you mean shield.max_sessions?",
+		// A tie names every key.
+		"ip":    "did you mean public.ip or private.ip?",
+		"cert":  "did you mean tls.cert or hep.tls.cert?",
+		"lisen": "did you mean edge.listen or admin.listen?",
+		// Nothing is close.
+		"upstream":         none,
+		"switch.servers":   none,
+		"rtp.min":          none,
+		"edge.listen.dtls": none,
+		"edge.listen.tcps": none,
+		"edge.listentcps":  none,
+		"limit":            none,
+		"":                 none,
+		".":                none,
+		// One carrier keeps its own hint.
+		"edge.carriers.fixed": "freesbc carrier get NAME shows one carrier",
+	} {
+		for _, verb := range []string{"get", "set", "unset"} {
+			if name == "edge.carriers.fixed" && verb != "get" {
+				continue // refused before the lookup: TestConfigUsageErrors
+			}
+			for _, value := range []string{"", "=s3cret"} {
+				if verb == "set" && value == "" {
+					continue // not KEY=VALUE
+				}
+				args := []string{"config", verb, name + value, "-c", path}
+				msg := fmt.Sprintf("%q is not a key of the config", name)
+				env, _ := runJSON(t, 2, "", args...)
+				if e := env.Errors[0]; e.Code != app.CodeUsage || e.Key != "" || e.Message != msg || e.Hint != hint {
+					t.Errorf("%q: %+v, want the hint %q", args, e, hint)
+				}
+				code, out, errOut := runCLI(args...)
+				if code != 2 || out != "" || !strings.Contains(errOut, msg+"\n  hint: "+hint+"\n") || strings.Contains(errOut, "s3cret") {
+					t.Errorf("%q in text: exit %d, %s%s", args, code, out, errOut)
+				}
+			}
+		}
+	}
+	// A real key with a value: the key is right, the =VALUE is not.
+	for _, name := range []string{"shield.ban", "public.ip", "edge.switch", "admin.password_hash"} {
+		for _, verb := range []string{"get", "unset"} {
+			args := []string{"config", verb, name + "=s3cret", "-c", path}
+			msg, hint := fmt.Sprintf("%q is not a key of the config", name), "pass the key alone, without =VALUE"
+			env, _ := runJSON(t, 2, "", args...)
+			if e := env.Errors[0]; e.Code != app.CodeUsage || e.Key != "" || e.Message != msg || e.Hint != hint {
+				t.Errorf("%q: %+v, want the hint %q", args, e, hint)
+			}
+			code, out, errOut := runCLI(args...)
+			if code != 2 || out != "" || !strings.Contains(errOut, msg+"\n  hint: "+hint+"\n") || strings.Contains(errOut, "s3cret") {
+				t.Errorf("%q in text: exit %d, %s%s", args, code, out, errOut)
+			}
+		}
+	}
+	if fileText(t, path) != body {
+		t.Error("an unknown key changed the file")
+	}
+}
+
+// Every schema key typed without one of its separators leads to that key and
+// no other: edge.listenwss must not lead to the plaintext edge.listen.ws.
+func TestConfigMissingSeparatorHint(t *testing.T) {
+	path, _ := exampleConfig(t)
+	var walk func([]config.SchemaKey)
+	walk = func(keys []config.SchemaKey) {
+		for _, k := range keys {
+			key := k.String()
+			for i, r := range key {
+				name := key[:i] + key[i+1:]
+				if _, isKey := config.FindSchemaKey(name); isKey || r != '.' && r != '_' {
+					continue
+				}
+				env, _ := runJSON(t, 2, "", "config", "get", name, "-c", path)
+				if got, want := env.Errors[0].Hint, "did you mean "+key+"?"; got != want {
+					t.Errorf("%s: hint %q, want %q", name, got, want)
+				}
+			}
+			walk(k.Children)
+		}
+	}
+	walk(config.Schema())
+}
+
 func TestConfigUnset(t *testing.T) {
 	path := writeFile(t, t.TempDir(), "freesbc.yaml", edgeConfig+"shield:\n  ban: 2h\n  max_sessions: 9\ntls: { cert: /c.pem, key: /k.pem }\n")
 	env, _ := runJSON(t, 3, "", "config", "unset", "shield.ban", "hep", "-c", path)
