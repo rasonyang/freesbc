@@ -222,18 +222,20 @@ func TestDiagListsWhatIsWrong(t *testing.T) {
 // of the process is shown when it runs the file, and a pending restart, the
 // one list that needs it, leaves it out.
 func TestDiagStaysBounded(t *testing.T) {
-	t.Run("text shown", func(t *testing.T) { diagStaysBounded(t, false) })
-	t.Run("restart pending", func(t *testing.T) { diagStaysBounded(t, true) })
+	long := strings.Repeat("é\x01\"", 1024) // 4 KiB
+	t.Run("text shown", func(t *testing.T) { diagStaysBounded(t, long, false) })
+	t.Run("restart pending", func(t *testing.T) { diagStaysBounded(t, long, true) })
+	// Text only JSONLine makes longer, not encoding/json.
+	t.Run("unprintable text", func(t *testing.T) { diagStaysBounded(t, strings.Repeat("\u009b\U000e0001", 1024), false) })
 }
 
-func diagStaysBounded(t *testing.T, restart bool) {
+func diagStaysBounded(t *testing.T, long string, restart bool) {
 	var bad strings.Builder
 	bad.WriteString("public: { ip: 203.0.113.7 }\nprivate: { ip: 10.77.0.2 }\nedge:\n  listen: { udp: 5060 }\n  switch:\n")
 	for i := range 30 {
 		fmt.Fprintf(&bad, "    - switch%d.example.com:5060\n", i)
 	}
 	cfg := diagFile(t, bad.String())
-	long := strings.Repeat("é\x01\"", 1024) // 4 KiB
 
 	d := diagStub{
 		reload: config.ReloadStatus{SHA256: sumOf(t, cfg), FailedSHA256: "b", Watching: true, LastError: "x", LastErrorAt: time.Now()},

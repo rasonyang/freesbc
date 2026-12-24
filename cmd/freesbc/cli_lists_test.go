@@ -463,3 +463,35 @@ func TestListTextOutput(t *testing.T) {
 		t.Errorf("a printable AoR is changed: %s", out)
 	}
 }
+
+func TestListJSONHoldsNothingUnprintable(t *testing.T) {
+	p := startListStub(t)
+	const evil = "a\x1b[2J\u009b\x7f\u202e\U000e0001\u00a0"
+	const plain = "呼叫é😀<&>\\u009b"
+	p.set(func() {
+		p.calls = testCalls(1, func(int) string { return evil + plain })
+		p.regs = testRegs(1)
+		p.regs[0].AOR, p.regs[0].User = evil+plain, evil+plain
+	})
+	for name, keys := range map[string][]string{"calls": {"call_id"}, "registrations": {"aor", "user"}} {
+		code, out, errOut := runCLI(name, "--json", "-c", p.cfg, "--socket", p.sock)
+		if code != ExitOK || errOut != "" {
+			t.Fatalf("%s: exit %d, stderr %q", name, code, errOut)
+		}
+		line, ok := strings.CutSuffix(out, "\n")
+		if i := strings.IndexFunc(line, func(r rune) bool { return !strconv.IsPrint(r) }); !ok || i >= 0 {
+			t.Errorf("%s: unprintable at %d in %q", name, i, out)
+		}
+		// The backslash of the text is escaped, its printable rest is as it was.
+		want := `"a\u001b[2J\u009b\u007f\u202e\udb40\udc01\u00a0呼叫é😀<&>\\u009b"`
+		if strings.Count(line, want) != len(keys) {
+			t.Errorf("%s: %s lacks %s", name, line, want)
+		}
+		r := p.list(t, name)
+		for _, key := range keys {
+			if got := column(r, key); !slices.Equal(got, []string{evil + plain}) {
+				t.Errorf("%s: %s decodes to %q", name, key, got)
+			}
+		}
+	}
+}

@@ -16,6 +16,13 @@ outcome (`cliWriter`, `cmd/freesbc/cli_output.go`). `stderr` is not part of the
 JSON contract. Without `--json`, output is human-readable text and the exit
 code is the same.
 
+In that line every character that is not printable is escaped as `\uXXXX`, a
+character outside the BMP as a surrogate pair (`app.JSONLine`,
+`internal/app/diag.go`), so a terminal cannot act on text a remote party chose.
+Printable text, Chinese included, stays as it is, and a parser reads the same
+values either way. `jq` without `-a` undoes this: it prints the C1 controls and
+the bidirectional overrides raw. With `-a` it escapes all non-ASCII text.
+
 Success envelope:
 
 ```json
@@ -415,8 +422,9 @@ JSON `result`:
   listen port is advertised, and without `edge.switch_carrier_port` each node's
   own port is used.
 
-Text mode prints the value or the default on `stdout`, and says on `stderr`
-when the key is not in the file.
+Text mode prints the value or the default on `stdout`, a mapping or a list as
+the JSON line described under "Output modes", and says on `stderr` when the key
+is not in the file.
 
 ### `freesbc config set`
 
@@ -845,7 +853,7 @@ table. The number of calls of the carrier `mobile`, both directions, and the 20
 longest; on a failure it prints the error envelope as it is:
 
 ```sh
-freesbc calls --json --limit 100000 | jq -c 'if .ok then [.result.items[] | select(.from == "carrier:mobile" or .to == "carrier:mobile")] | {total: length, longest: .[:20]} else . end'
+freesbc calls --json --limit 100000 | jq -ac 'if .ok then [.result.items[] | select(.from == "carrier:mobile" or .to == "carrier:mobile")] | {total: length, longest: .[:20]} else . end'
 ```
 
 In text output the entries are a table, and a character a terminal could act on
