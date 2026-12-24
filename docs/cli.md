@@ -488,8 +488,11 @@ freesbc carrier list
 freesbc carrier get NAME
 freesbc carrier add NAME --host HOST[:PORT] [--transport udp|tcp|tls] \
   [--srtp off|optional|required] [--ca-file F] [--client-cert F --client-key F]
-freesbc carrier set NAME --host HOST[:PORT] [the same flags]
-freesbc carrier update NAME [the same flags] [--no-ca-file] [--no-client-cert]
+freesbc carrier set NAME --host HOST[:PORT] [--transport udp|tcp|tls] \
+  [--srtp off|optional|required] [--ca-file F] [--client-cert F --client-key F]
+freesbc carrier update NAME [--host HOST[:PORT]] [--transport udp|tcp|tls] \
+  [--srtp off|optional|required] [--ca-file F] [--client-cert F --client-key F] \
+  [--no-ca-file] [--no-client-cert]
 freesbc carrier delete NAME [--if-exists]
 freesbc carrier source list
 freesbc carrier source add PREFIX...
