@@ -1,19 +1,20 @@
 ---
 name: freesbc
-description: Operate an installed FreeSBC edge SIP/WebRTC session border controller. Load it when asked to change, reconfigure, restart, upgrade, monitor or troubleshoot a FreeSBC install, add or change a carrier, or work out why a call failed or dropped. It does not cover installing FreeSBC.
+description: Operate an installed FreeSBC SIP/WebRTC session border controller. Load it when asked to change, restart, upgrade, monitor or troubleshoot a FreeSBC install, add or change a carrier, or work out why a call failed or dropped. It does not cover installing FreeSBC.
 ---
 
 # Operating FreeSBC
 
-FreeSBC is a stateful SIP proxy between the public internet and one SIP switch (FreeSWITCH or Asterisk) on a private LAN. This skill is for running an install that already exists; `freesbc skill` prints the version that matches the installed build. The doc names below are files in https://github.com/rasonyang/freesbc/blob/main/docs/ (`cli.md`: every command and flag; `config.md`: every key).
+FreeSBC is a SIP proxy between the internet and one SIP switch (FreeSWITCH or Asterisk) on a private LAN. `freesbc skill` prints the version for the installed build. Docs are in https://github.com/rasonyang/freesbc/blob/main/docs/ (`cli.md`: commands and flags; `config.md`: every key).
 
-Scope: FreeSBC does only what the edge alone can do, or the switch cannot do well behind it. What the switch already does well (per-carrier limits, call duration caps, toll-fraud rules, CDR, line failover) stays on the switch ("Scope rule" in `edge.md`): for such a request, say so and point at the switch.
+Scope: what the switch already does well (carrier accounts, per-carrier limits, duration caps, toll-fraud rules, CDR, line failover) stays on the switch ("Scope rule" in `edge.md`): for those, say so.
 
 ## Rules
 
-- Change the config only with `freesbc config`, `carrier` and `switch`. Never write, copy, move or restore the YAML file yourself. The running process loads the file as soon as a command writes it. `freesbc run` is the service itself: never run it by hand. If the service is stopped, ask the person, then `systemctl start freesbc`.
-- Always pass `-c` (packaged: `/etc/freesbc/freesbc.yaml`) and `--json`. Run as root; `diag`, `status`, `reload`, `drain`, `calls`, `registrations` and `bans` also work as the `freesbc` user. After `sudo`, give the full path (`/usr/local/bin/freesbc`): not every `sudo` searches that directory.
+- Change the config only with `freesbc config`, `carrier` and `switch`. Never write, copy, move or restore the YAML file yourself. The running process loads the file once a command writes it. `freesbc run` is the service: never run it by hand. If the service is stopped, ask the person, then `systemctl start freesbc`.
+- Always pass `-c` (packaged: `/etc/freesbc/freesbc.yaml`) and `--json`. Run as root; `diag`, `status`, `reload`, `drain`, `calls`, `registrations` and `bans` also work as the `freesbc` user. After `sudo`, give the full path (`/usr/local/bin/freesbc`): `sudo` may not search that directory.
 - If the config uses `${VAR}` (error `env_undefined`), add `--env-file /etc/freesbc/freesbc.env` to `diag`, `check`, `config`, `carrier` and `switch`. Never open that file.
+- The switch's firewall must admit FreeSBC's IP (`private.ip`), but no ACL may trust it on a port phones or browsers use: their calls come from it too, and would bypass digest authentication. A carrier-only port (`edge.switch_carrier_port`, or `edge.switch` if only carriers can connect) skips authentication and must accept `private.ip` only ("Switch-side requirements" in `edge.md`). But Asterisk's `identify` ignores ports: if phones or browsers connect, never match that IP, not even for a separate carrier port. Match `X-FreeSBC-Carrier`.
 - Read the config with `config get KEY`, `carrier list`, `carrier get NAME`, `carrier source list` and `switch list`. Ask the running process:
 
 ```sh
@@ -22,7 +23,7 @@ freesbc reload -c /etc/freesbc/freesbc.yaml --json   # loads the file again, car
 freesbc calls -c /etc/freesbc/freesbc.yaml --json --limit 100000 | jq -c 'if .ok then [.result.items[] | select(.from == "carrier:NAME" or .to == "carrier:NAME")] | {total: length, longest: .[:20]} else . end'   # one carrier. registrations, bans: 20 entries without --limit, read truncated
 ```
 
-**When something is wrong, run `freesbc diag -c /etc/freesbc/freesbc.yaml --json` first**, before any other look: read `result.findings`, then `config` and `runtime`. For a failed or dropped call then read `journalctl -u freesbc`: a confirmed call ends with one `call ended` line (`reason`, `terminated_by`), a call that never connected has `invite failed`. Then use the symptom table in `troubleshooting.md`.
+**When something is wrong, run `freesbc diag -c /etc/freesbc/freesbc.yaml --json` first**: read `result.findings`, then `config` and `runtime`. For a failed or dropped call read `journalctl -u freesbc`: a confirmed call ends with `call ended` (`reason`, `terminated_by`), a call that never connected has `invite failed`. Then use the symptom table in `troubleshooting.md`.
 
 ## Change
 
@@ -39,9 +40,9 @@ Commands that change: `config set KEY=VALUE` and `config unset KEY`; `carrier ad
 | 0 | none | Done, or nothing to change. |
 | 1 | `read_failed`, `yaml_syntax`, `unknown_key`, `env_undefined`, `env_malformed`, `invalid_config`, `unsupported_yaml`, `write_failed`, `file_exists`, `check_failed`, `failed` | Read `errors` and fix the input. `unsupported_yaml`: give the person the error and stop. |
 | 2 | `usage` | Fix the command line. |
-| 3 | `already_exists`, `not_found`, `file_changed`, `lock_timeout` | `already_exists`: the entry is there; read it, and change it (`carrier update`) only if the person wants that. `not_found`: check the name. Otherwise start again at `--dry-run`. |
+| 3 | `already_exists`, `not_found`, `file_changed`, `lock_timeout` | `already_exists`: read the entry; change it (`carrier update`) only if the person wants that. `not_found`: check the name. Otherwise start again at `--dry-run`. |
 | 4 | `risk`, `apply_needs_restart` | Nothing was written. `risk`: tell the person; only if they agree, add `--confirm-risk` with the code in `errors[].confirm`. `apply_needs_restart`: see Restart. |
-| 5 | `not_running`, `no_response`, `permission_denied`, `instance_mismatch` | No process answered for this file, and nothing was written. Run as root, check `-c`, or tell the person it is not running. |
+| 5 | `not_running`, `no_response`, `permission_denied`, `instance_mismatch` | No process answered for this file; nothing was written. Run as root, check `-c`, or tell the person it is not running. |
 | 6 | `reload_failed`, `not_in_sync`, `wait_timeout` | The process has not confirmed it. After a change, read below. |
 
 Exit 6 after a change with `result.written` true: the file HAS changed and nothing rolls it back. Go by `errors[0].code`. `not_in_sync`: run `freesbc reload` first. Exit 0: do not undo; read `restart_required`. `not_in_sync` again, or exit 5: tell the person; to take it back, undo without `--apply`. `reload_failed`, from the change or that `reload`: tell the person the key the other `errors[]` name. Another carrier's certificate file: do not undo (the change may be live); they fix it, you `reload`. Else `reload` if they fix a cause outside the YAML, or undo with a command and `--apply` (`carrier delete` after `carrier add`; `config set` the old value). An undo that exits 4 or 5 wrote nothing: run it without `--apply`, then `reload`.
@@ -59,7 +60,7 @@ freesbc config set 'shield.rate_limit=10/s per_ip' -c /etc/freesbc/freesbc.yaml 
 freesbc config set 'shield.rate_limit=10/s per_ip' -c /etc/freesbc/freesbc.yaml --apply --json
 ```
 
-Exit 0 and `result.reload.applied` true: the change is live. To undo the rate limit, set the old `value` again, or `config unset shield.rate_limit` if `set` was false. The switch side of a carrier is the person's to change: it uses FreeSBC as outbound proxy and does not trust FreeSBC's IP on the client port ("Switch-side requirements" in `edge.md`; single-IP host: `single-ip-carrier.md`). Carrier accounts and failover live on the switch.
+Exit 0 and `result.reload.applied` true: the change is live. To undo the rate limit, set the old `value`, or `config unset shield.rate_limit` if `set` was false. The switch side of a carrier is the person's: FreeSBC is its outbound proxy (`edge.md`; single-IP host: `single-ip-carrier.md`).
 
 ## Restart
 
@@ -78,13 +79,13 @@ On `wait_timeout` from `drain on` the drain stays on: ask whether to restart any
 
 ## Stop and ask a person
 
-Do not do these on your own. Say what you intend, why, and wait.
+Do not do these on your own. Say what and why, and wait.
 
-- Anything that restarts or stops a service carrying calls, including the drain-and-restart sequence and `systemctl restart freesbc`.
+- Anything that restarts or stops a service carrying calls, including drain-and-restart and `systemctl restart freesbc`.
 - A firewall, security-group or NAT forwarding change.
-- Any change on the switch (FreeSWITCH or Asterisk config, gateways, ACLs, dialplan).
+- Any change on the switch (config, gateways, ACLs, dialplan).
 - Any secret: `admin.password_hash`, TLS private keys, carrier credentials. Never ask for one, print one or put one in the conversation, a command line or a log. The person puts them in `/etc/freesbc/freesbc.env` or on disk, and runs `freesbc hash-password` themselves.
 - Real calls: placing a test call, or anything that touches live traffic.
-- Probing and looking elsewhere: sending any traffic (a SIP probe with a script, `sipsak`, `sipp` or `nc`, a test registration), capturing packets (`tcpdump`, `sngrep`), or reading anything outside FreeSBC's own files and logs (shell history, home directories, other services' configs or data). Diagnose from `diag`, the log, the config and the symptom table first. Say what you would run and why; naming the next thing to capture as a recommendation is fine.
+- Probing and looking elsewhere: sending any traffic (a SIP probe, `sipsak`, `sipp` or `nc`, a test registration), capturing packets (`tcpdump`, `sngrep`), or reading anything outside FreeSBC's own files and logs (shell history, home directories, other services' configs or data). Diagnose from `diag`, the log, the config and the symptom table first. Say what you would run and why; recommending a capture is fine.
 
 Reading config and logs, and running `diag`, `status`, `calls`, `registrations`, `bans`, `check` and `--dry-run`, need no approval. `reload` can put a changed certificate live: a yes to the change it completes is enough.

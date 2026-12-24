@@ -36,7 +36,7 @@ Ask all of these before you run anything that writes a config. Each has a defaul
 | Which public address do phones and carriers use to reach this host? | `public.ip` | none; see [Public address](#public-address) |
 | Which UDP port for SIP? This moves only the public UDP listener, not the switch-facing socket. | `edge.listen.udp` | `5060` |
 | Which UDP ports does the provider's or host's firewall admit? | `rtp` | assume the documented defaults (`20000-29999`) can be opened |
-| Do browsers (WSS) or TLS phones connect, and where is the certificate? | `edge.listen.wss`, `edge.listen.tls`, top-level `tls` | none; see [WSS and TLS](#wss-and-tls) |
+| Who connects: carriers only, or phones or browsers too? For browsers (WSS) or TLS phones, where is the certificate? | `edge.listen.wss`, `edge.listen.tls`, top-level `tls` | none; see [WSS and TLS](#wss-and-tls) |
 
 The defaults for `private.ip` and `public.bind` come from the kernel's route table. On a host with two addresses the default route may be the one that faces the switch, so pass `public.bind` explicitly.
 
@@ -183,7 +183,12 @@ Ports to open from the internet, on `public.bind` (the provider's security group
 - the `rtp` range actually configured over UDP, the same port numbers on both sides of a NAT;
 - nothing for `admin` (it stays on loopback) and nothing for the private side.
 
-`freesbc check` prints the NAT forwards when `public.ip` differs from `public.bind`. On the single-IP layout, only the carrier's and the switch's addresses need to reach those ports ([single-ip-carrier.md](https://github.com/rasonyang/freesbc/blob/main/docs/single-ip-carrier.md#1-before-the-config-forwards-and-security-group)).
+`freesbc check` prints the NAT forwards when `public.ip` differs from `public.bind`. On the single-IP layout, the sources to admit to the ports above depend on who connects; if the person has not said, ask:
+
+- carriers only: the carriers' addresses (SIP and media, often different hosts) and the switch's, nothing else ([single-ip-carrier.md](https://github.com/rasonyang/freesbc/blob/main/docs/single-ip-carrier.md#1-before-the-config-forwards-and-security-group));
+- phones (plain UDP ones too) or browsers: the same addresses plus the clients', which usually means any source.
+
+In both cases tell the person that FreeSBC knows the switch by its source IP and does not defend against a forged one: the provider must drop packets from the internet with a private or CGNAT source.
 
 The private side is one UDP socket. In the two-address layout it is always `private.ip:5060`, whatever `--udp-port` or `FREESBC_UDP_PORT` sets (that moves only the public UDP listener); in the single-IP layout it is the shared socket on `edge.listen.udp`. The switch must send everything to it and accept SIP only from `private.ip`. The full list is [Switch-side requirements](https://github.com/rasonyang/freesbc/blob/main/docs/edge.md#switch-side-requirements), with verified FreeSWITCH and Asterisk configurations in [`examples/switch/`](https://github.com/rasonyang/freesbc/blob/main/examples/switch/README.md): point carrier gateways and registrations at FreeSBC as outbound proxy, make each `edge.carriers` entry equal the Request-URI host the switch uses, never trust a request by FreeSBC's address on the client port, and restrict the carrier port to `private.ip`. Give the person this list. Do not edit the switch.
 
