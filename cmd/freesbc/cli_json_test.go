@@ -830,6 +830,7 @@ Usage:
   freesbc check [-c freesbc.yaml]   validate a config file and exit
         [--deploy [--local-addresses]]   also open the TLS files run opens and report each
         certificate; --local-addresses checks public.bind and private.ip are on this host
+        and warns about a switch that is not reached from private.ip
   freesbc init  [-c freesbc.yaml]   write a minimal config with detected addresses
         [--switch IP[:port]] [--private-ip IP] [--public-ip IP] [--public-bind IP]
         [--udp-port N] [--rtp FIRST-LAST] [--no-public-lookup]   (env: FREESBC_SWITCH,

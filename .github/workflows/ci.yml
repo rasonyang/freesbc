@@ -387,6 +387,53 @@ jobs:
           inst off "$BROKEN" off "$stub"; installed off
           must_fail broken "$BROKEN" auto "$stub" "auto accepted a broken bundle"
 
+      # Without the service step no config is written: the script tells whoever
+      # set an address so, and prints the init that writes it. The runner has
+      # systemd and a non-root user, so a plain run takes the "not root" path.
+      # This runs before the service step creates a config.
+      - name: notice that no config was written
+        run: |
+          set -euo pipefail
+          # inst NAME [FLAGS]: install into prefix NAME, printing all output.
+          inst() {
+            FREESBC_VERSION="$TAG" FREESBC_PREFIX="${RUNNER_TEMP}/notice-$1" sh install.sh "${@:2}" 2>&1
+          }
+          # has TEXT LINE: LINE is one whole line of TEXT.
+          has() {
+            grep -qxF -- "$2" <<< "$1" || { echo "::error::no line: $2"; exit 1; }
+          }
+          bin() { echo "${RUNNER_TEMP}/notice-$1/bin/freesbc"; }
+
+          out=$(inst none); echo "$out"
+          has "$out" "  $(bin none) init -c freesbc.yaml"
+          if grep -q 'no config was written' <<< "$out"; then echo "::error::a notice with no variable set"; exit 1; fi
+
+          out=$(FREESBC_SWITCH=10.0.0.5 FREESBC_PRIVATE_IP=10.0.0.2 FREESBC_PUBLIC_IP=203.0.113.7 \
+            FREESBC_PUBLIC_BIND=192.0.2.10 FREESBC_UDP_PORT=5070 FREESBC_RTP=30000-30999 inst all); echo "$out"
+          has "$out" 'freesbc-install: no config was written: not root. Write it with the init command below.'
+          cmd="$(bin all) init -c freesbc.yaml --switch 10.0.0.5 --private-ip 10.0.0.2 --public-ip 203.0.113.7 --public-bind 192.0.2.10 --udp-port 5070 --rtp 30000-30999"
+          has "$out" "  $cmd"
+          [ "$(grep -c ' init -c ' <<< "$out")" = 1 ] || { echo "::error::a second init in the next steps"; exit 1; }
+          # The printed line runs as pasted, without the variables.
+          line=$(grep ' init -c ' <<< "$out")
+          mkdir "${RUNNER_TEMP}/pasted"
+          (cd "${RUNNER_TEMP}/pasted" && eval "$line")
+          grep -qx 'rtp: "30000-30999"' "${RUNNER_TEMP}/pasted/freesbc.yaml"
+
+          out=$(FREESBC_SWITCH='[fd00::5]:5060' inst noservice --no-service); echo "$out"
+          has "$out" 'freesbc-install: no config was written: --no-service was given. Write it with the init command below, after you replace each <...> in it.'
+          has "$out" "  $(bin noservice) init -c freesbc.yaml --switch '[fd00::5]:5060' --private-ip '<PRIVATE_IP>' --public-ip '<PUBLIC_IP>'"
+          # Pasted with the placeholders still in it, init writes nothing.
+          line=$(grep ' init -c ' <<< "$out")
+          mkdir "${RUNNER_TEMP}/unfilled"
+          if (cd "${RUNNER_TEMP}/unfilled" && eval "$line"); then echo "::error::init accepted a placeholder"; exit 1; fi
+          [ ! -e "${RUNNER_TEMP}/unfilled/freesbc.yaml" ] || { echo "::error::init wrote a config"; exit 1; }
+
+          out=$(FREESBC_PRIVATE_IP=10.0.0.2 inst dry --dry-run); echo "$out"
+          grep -q 'no config was written: not root' <<< "$out"
+          has "$out" "  $(bin dry) init -c freesbc.yaml --switch '<SWITCH_IP>' --private-ip 10.0.0.2 --public-ip '<PUBLIC_IP>'"
+          [ ! -e "${RUNNER_TEMP}/notice-dry" ] || { echo "::error::--dry-run created the prefix"; exit 1; }
+
       # The runner has systemd and passwordless sudo, so the service step runs
       # for real: user, /etc/freesbc, unit with ExecStart under the prefix,
       # init from FREESBC_* and a config that is never overwritten. The unit
@@ -410,3 +457,12 @@ jobs:
           [ "$(systemctl is-active freesbc || true)" = inactive ]
           got=$(/opt/freesbc/bin/freesbc version | awk '{print $2}')
           [ "$got" = "$TAG" ] || { echo "::error::version is $got, want $TAG"; exit 1; }
+          # With a config there, a run without the service step keeps it and
+          # does not send anyone to init.
+          out=$(sudo env FREESBC_BASE_URL="$FREESBC_BASE_URL" FREESBC_VERSION="$TAG" FREESBC_PREFIX=/opt/freesbc \
+            FREESBC_SWITCH=10.0.0.5 sh install.sh --no-service 2>&1)
+          echo "$out"
+          grep -q 'keeping the existing /etc/freesbc/freesbc.yaml' <<< "$out"
+          if grep -q 'no config was written' <<< "$out"; then echo "::error::a notice beside an existing config"; exit 1; fi
+          if grep -q ' init -c ' <<< "$out"; then echo "::error::an init beside an existing config"; exit 1; fi
+          grep -qxF '  /opt/freesbc/bin/freesbc check -c /etc/freesbc/freesbc.yaml' <<< "$out"
