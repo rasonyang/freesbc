@@ -19,7 +19,7 @@ Principles of the schema:
 3. Defaults.
 4. Validation. All problems are collected and reported together. Messages never echo an expanded environment value.
 
-`check` stops after step 4: it opens no `tls` file, binds nothing and does not test whether an address is assigned to this host. `check --deploy --local-addresses` tests those too ([cli.md](cli.md#freesbc-check)).
+`check` stops after step 4: it opens no `tls` file, binds nothing and does not test whether an address is assigned to this host. `check --deploy --local-addresses` tests those too, and warns about an `edge.switch` node that is not reached from `private.ip` ([cli.md](cli.md#freesbc-check)).
 
 Under systemd, `${VAR}` values come from an [environment file](install.md#environment-file).
 

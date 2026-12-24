@@ -14,7 +14,8 @@ func init() {
 		Order: 20,
 		Usage: "  freesbc check [-c freesbc.yaml]   validate a config file and exit\n" +
 			"        [--deploy [--local-addresses]]   also open the TLS files run opens and report each\n" +
-			"        certificate; --local-addresses checks public.bind and private.ip are on this host\n",
+			"        certificate; --local-addresses checks public.bind and private.ip are on this host\n" +
+			"        and warns about a switch that is not reached from private.ip\n",
 		AllowJSON: true,
 		Run:       checkCmd,
 	})
@@ -36,7 +37,7 @@ func checkCmd(ctx *cliCtx) int {
 	fs := ctx.newFlagSet()
 	cfgPath := fs.String("c", "freesbc.yaml", "path to config file")
 	deploy := fs.Bool("deploy", false, "also open the files run opens (TLS pair, carrier and HEP TLS files)")
-	localAddrs := fs.Bool("local-addresses", false, "with --deploy: public.bind and private.ip must be local")
+	localAddrs := fs.Bool("local-addresses", false, "with --deploy: public.bind and private.ip must be local; warn about a switch not reached from private.ip")
 	envFile := fs.String("env-file", "", "load KEY=VALUE variables for ${VAR} expansion from FILE")
 
 	pos, exit, ok := ctx.parseFlags(fs)

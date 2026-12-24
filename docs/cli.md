@@ -333,6 +333,17 @@ Parse and validate the config file without starting FreeSBC.
   `net.core.wmem_max` caps below the UDP SIP buffer request without failing.
 - `--local-addresses` (requires `--deploy`, else exit `2`) checks that
   `public.bind` and `private.ip` are assigned to local interfaces on this host.
+  It also warns, once per node, about an `edge.switch` node toward which the
+  kernel picks a source address on another interface than the one that holds
+  `private.ip` (in the single-IP layout, the shared address): the finding has
+  severity `warning` and the key `edge.switch[N]`, and names the switch, that
+  source and the interface that holds it, or says that there is no route to
+  the switch. A source on `private.ip`'s own interface draws nothing, so a
+  second or floating address there is quiet, and a return path that fails for
+  such an address is not found. The lookup connects a UDP socket, which sends
+  no packet. It does not change the exit status: a VPN or a policy route can
+  make another interface intended. A switch on this host never warns, and a
+  `private.ip` that is not on this host gets only its error.
 - `--env-file FILE` supplies `${VAR}` values during expansion. An undefined
   `${VAR}` returns code `env_undefined` with a `hint` pointing to `--env-file`.
 
@@ -344,7 +355,8 @@ JSON `result`:
 - With `--deploy`: adds `findings` (array of `{severity, key, message}` where
   `severity` is `ok`, `warning` or `error`) and `certificates` (array of
   `{key?, subject, sans, issuer, not_after}`). Non-fatal deploy warnings
-  (certificates expiring within 30 days, low Linux UDP socket buffer caps) are
+  (certificates expiring within 30 days, low Linux UDP socket buffer caps, a
+  switch not reached over `private.ip`'s interface) are
   reported in `result.findings` with `severity: "warning"`, not in top-level
   `warnings`. Any failed finding sets `ok: false`, exit `1`, and emits one
   `check_failed` entry per failure in `errors` alongside `result`.

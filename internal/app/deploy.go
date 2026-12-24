@@ -55,13 +55,26 @@ type CheckResult struct {
 	Note         string
 }
 
+// hostNet is what `check --deploy --local-addresses` asks this host.
+type hostNet struct {
+	// localAddr is edge.CheckLocalAddr: the interface that holds ip, or an
+	// error when ip is not on this host.
+	localAddr func(key string, ip netip.Addr) (iface string, err error)
+	// sourceFor is PrivateIPToward: the source address the kernel picks to
+	// send to sw.
+	sourceFor func(sw netip.AddrPort) (netip.Addr, error)
+}
+
 // CheckConfig validates the config file. Any error is returned as *Errors.
 //
 // With Deploy, it opens what `run` opens (the tls pair, every tls carrier's
 // ca_file and client pair, the HEP TLS files and, with LocalAddresses, the
-// bind addresses) and collects every failure. It binds no configured port,
-// resolves no name and contacts no peer (an unaliased 127/8 address is probed
-// with a bind on an ephemeral port, as run does). Expanded ${VAR} values are
+// bind addresses) and collects every failure. With LocalAddresses it also
+// warns about a switch the kernel would reach over another interface than
+// private.ip's (switchRouteWarnings). It binds no configured port, resolves no name and
+// contacts no peer (an unaliased 127/8 address is probed with a bind on an
+// ephemeral port, as run does; the route lookup connects a UDP socket, which
+// sends no packet). Expanded ${VAR} values are
 // redacted from errors, findings and the report; the NAT checklist shows
 // resolved addresses on purpose. Private keys are never printed.
 func CheckConfig(opts CheckOptions) (CheckResult, error) {
@@ -88,7 +101,8 @@ func CheckConfig(opts CheckOptions) (CheckResult, error) {
 			Note:        cfg.NATChecklist(),
 		}, nil
 	}
-	report, note, findings, certs, appErrs, joinErr := checkDeployDetailed(opts.Path, cfg, opts.LocalAddresses, time.Now(), runtime.GOOS, os.ReadFile)
+	report, note, findings, certs, appErrs, joinErr := checkDeployDetailed(opts.Path, cfg, opts.LocalAddresses, time.Now(), runtime.GOOS, os.ReadFile,
+		hostNet{localAddr: edge.CheckLocalAddr, sourceFor: PrivateIPToward})
 	res := CheckResult{
 		Path:         opts.Path,
 		NATForwards:  fw,
@@ -108,7 +122,7 @@ func CheckConfig(opts CheckOptions) (CheckResult, error) {
 	return res, nil
 }
 
-func checkDeployDetailed(path string, cfg *config.Config, localAddresses bool, now time.Time, goos string, read func(string) ([]byte, error)) (report, note string, findings []DeployFinding, certs []DeployCert, appErrs []Error, err error) {
+func checkDeployDetailed(path string, cfg *config.Config, localAddresses bool, now time.Time, goos string, read func(string) ([]byte, error), host hostNet) (report, note string, findings []DeployFinding, certs []DeployCert, appErrs []Error, err error) {
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s: config OK\n", path)
 	findings = []DeployFinding{}
@@ -206,7 +220,7 @@ func checkDeployDetailed(path string, cfg *config.Config, localAddresses bool, n
 			key string
 			ip  netip.Addr
 		}{{"public.bind", cfg.PublicBind()}, {"private.ip", cfg.PrivateIP()}} {
-			if iface, err := edge.CheckLocalAddr(a.key, a.ip); err != nil {
+			if iface, err := host.localAddr(a.key, a.ip); err != nil {
 				msg := strings.TrimPrefix(err.Error(), "proxy: ")
 				msg = strings.TrimPrefix(msg, a.key+" ")
 				addErr(a.key, msg, err)
@@ -220,10 +234,61 @@ func checkDeployDetailed(path string, cfg *config.Config, localAddresses bool, n
 				})
 			}
 		}
+		// In the report, not the note: it must show when another check fails.
+		for _, f := range switchRouteWarnings(cfg, host) {
+			fmt.Fprintf(&out, "%s: warning: %s\n", f.Key, f.Message)
+			findings = append(findings, f)
+		}
 	}
 	bufNote, bufFindings := udpBufferFindings(goos, read)
 	findings = append(findings, bufFindings...)
 	return out.String(), cfg.NATChecklist() + bufNote, findings, certs, appErrs, errors.Join(errs...)
+}
+
+// switchRouteWarnings warns for each edge.switch node that has no route, or
+// toward which the kernel picks a source address on another interface than
+// the one that holds private.ip (in the single-IP layout, the shared address).
+// The source itself need not be private.ip: the private socket is bound to it,
+// so a second or floating address on the interface toward the switch works,
+// while the kernel picks the primary one for an unbound socket. A node on this
+// host never warns: for a local destination the kernel picks a source of its
+// own, and that layout works. A private.ip that is not on this host is already
+// an error, so it draws no warning on top.
+func switchRouteWarnings(cfg *config.Config, host hostNet) []DeployFinding {
+	priv := cfg.PrivateIP().Unmap()
+	privIface, err := host.localAddr("private.ip", priv)
+	if err != nil {
+		return nil
+	}
+	var findings []DeployFinding
+	for i, sw := range cfg.Switches() {
+		if _, err := host.localAddr("edge.switch", sw.Addr()); err == nil {
+			continue
+		}
+		// The node and private.ip as configured: RedactEnv recognises a
+		// ${VAR} value only whole, not an address cut out of it.
+		node := cfg.Edge.Switch[i]
+		var msg string
+		switch src, err := host.sourceFor(sw); {
+		case err != nil:
+			msg = fmt.Sprintf("%s: this host has no route to this switch; check the address in edge.switch, and that this host has an interface or a route toward it", node)
+		default:
+			held := ""
+			if iface, err := host.localAddr("source", src); err == nil {
+				if iface == privIface {
+					continue
+				}
+				held = fmt.Sprintf(" (an address of interface %s)", iface)
+			}
+			msg = fmt.Sprintf("%s: the kernel picks source %s%s to reach this switch, not private.ip %s; check that private.ip is this host's address toward the switch and that the route to the switch is correct (a VPN or a policy route can make this intended)", node, src, held, cfg.Private.IP)
+		}
+		findings = append(findings, DeployFinding{
+			Severity: "warning",
+			Key:      fmt.Sprintf("edge.switch[%d]", i),
+			Message:  cfg.RedactEnv(msg),
+		})
+	}
+	return findings
 }
 
 func certSANs(c *x509.Certificate) []string {

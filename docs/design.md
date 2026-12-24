@@ -221,7 +221,8 @@ to the design:
   `check --deploy` (`app.CheckConfig`, `deploy.go`) opens what `run` opens
   through the same helpers (`edge.LoadTLSPair`, `edge.LoadCAPool`,
   `hep.TLSConfig`); it still binds no configured port, resolves no name and
-  dials nothing.
+  dials nothing. With `--local-addresses` it also warns about a switch that is
+  not reached from `private.ip` (§12.1, "Startup checks").
 - `config set`, `config unset`, the `switch` commands that change the pool
   (`editPool`, `switchpool.go`) and the `carrier` commands that change a
   carrier or a carrier source (`editCarrier` and `editSources`,
@@ -2650,6 +2651,17 @@ The topology is two addresses, each written once. They may be one address,
   anything else fails late, and an address that is not ours would be
   advertised to peers that can never reach it. Plain `check` opens and binds
   nothing; `check --deploy --local-addresses` runs the same address check.
+  When `private.ip` passes it, that check also asks the kernel which source it
+  would pick for each `edge.switch` node (`PrivateIPToward`,
+  `internal/app/init_detect.go`: a connected UDP socket, no packet) and warns
+  when that source is on another interface than `private.ip`, or when there is
+  no route (`switchRouteWarnings`, `internal/app/deploy.go`). The source need
+  not be `private.ip`: the private socket binds it, while the kernel picks an
+  interface's primary address for an unbound socket, so comparing addresses
+  would warn on a second or floating address that works. A node on this host
+  is skipped: for a local destination the kernel picks a source of its own,
+  such as `127.0.0.1` toward `127.0.0.2`, and the layout works. `run` does not
+  make this check.
 
 ### 12.2 NAT assumptions
 
