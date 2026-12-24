@@ -21,7 +21,7 @@ The test uses other subnets (10.78.0.0/24 and 198.18.0.0/24) so it does not coll
 
 | File | Install as | Content |
 |---|---|---|
-| [`pjsip.conf`](pjsip.conf) | `/etc/asterisk/pjsip.conf` | two UDP transports, client endpoints, two carriers (one registered, one by DID), each with one endpoint |
+| [`pjsip.conf`](pjsip.conf) | `/etc/asterisk/pjsip.conf` | two UDP transports, client endpoints, two carriers (one registered, one identified by header for calls to a DID), each with one endpoint |
 | [`extensions.conf`](extensions.conf) | `/etc/asterisk/extensions.conf` | client, outbound (failover between carriers, limits) and carrier contexts |
 | [`acl.conf`](acl.conf) | `/etc/asterisk/acl.conf` | `freesbc-only`: the carrier endpoints accept only FreeSBC's `private.ip` |
 
@@ -48,7 +48,7 @@ Replace the passwords (`CHANGE-ME-*`), the carrier names and the account (`acct`
 | Outbound proxy on every carrier object, with `;lr` | `outbound_proxy=sip:10.77.0.2:5060\;lr` on the carrier `endpoint`, `aor` and `registration` (the backslash keeps the semicolon from starting a comment) |
 | The `edge.carriers` entry equals the Request-URI host[:port] | carrier `aor` `contact=sip:sip.carrier-a.com` / `sip:198.51.100.10:16060`; the `registration` `server_uri` uses the same host so the REGISTER also matches |
 | Identify inbound carrier calls | `type=identify` with `match_header=X-FreeSBC-Carrier: /^carrier-a$/` (anchored, so `carrier-a2` does not match); alternative: `line=yes` + `endpoint=` on the registration (commented in `pjsip.conf`) |
-| Never trust or identify by FreeSBC's IP on the client port | no `identify` with `match=`, no `[anonymous]` or `[anonymous@<domain>]` endpoint, `identify_by=header` on the carrier endpoints, which have no `auth=`; besides, no `ip` and no `anonymous` in `endpoint_identifier_order=header,username,auth_username` |
+| Never trust or identify by FreeSBC's IP on the client port | no `identify` with `match=` or `match_request_uri`, no `[anonymous]` or `[anonymous@<domain>]` endpoint, `identify_by=header` on the carrier endpoints, which have no `auth=`; besides, no `ip` and no `anonymous` in `endpoint_identifier_order=header,username,auth_username` |
 | Take caller identity and the account to charge from the authenticated account, never from a header the client sent | see [Caller identity and the account to charge](#caller-identity-and-the-account-to-charge) |
 | Only the carrier port may skip authentication, restricted to `private.ip` | the carrier endpoints have no `auth=` and carry `identify_by=header` and `acl=freesbc-only` (`acl.conf`); also firewall 5080 (below) |
 | Subscriptions, transfers, messages are the switch's to accept | client endpoints are authenticated like calls (`allow_subscribe=yes`; MWI needs `mailboxes=`, BLF needs hints); REFER and MESSAGE follow the endpoint's context |
@@ -70,11 +70,11 @@ iptables -A INPUT -p udp --dport 5080 ! -s 10.77.0.2 -j DROP
 
 `header` is first in `endpoint_identifier_order` so a carrier call whose caller ID user equals a client name (for example `1001`) is not matched by `username` and challenged. `ip` and `anonymous` are left out on purpose, but that does not turn them off: Asterisk appends every method missing from the order to the end and still runs it (`pjsip show identifiers` lists them all). What keeps client calls authenticated is that nothing a client sends identifies an endpoint without `auth=`:
 
-- There is no `type=identify` with `match=`, so `ip` finds nothing. With one on private.ip, an INVITE whose `From` user names no account would skip digest.
+- There is no `type=identify` with `match=`, so `ip` finds nothing. With one on private.ip, an INVITE whose `From` user names no account would skip digest. Neither is there one with `match_request_uri`: the caller writes the Request-URI, and on an endpoint without `auth=` a client call to that DID would skip digest. The DID only chooses the dialplan destination of a call already identified.
 - There is no `[anonymous]` and no `[anonymous@<domain>]` endpoint, so `anonymous` finds nothing. The first takes any `From` that names no account, the second any such `From` with that domain.
 - The carrier endpoints set `identify_by=header`. The default allows `username`, and a client that sends `mobile` or `carrier-a` as its `From` user would then be that carrier; `auth_username` does the same with the digest user name. The acl does not help, because client calls come from private.ip too. Every endpoint without `auth=` needs this setting.
 
-The caller writes the whole `From` header, so keep all three. The order only limits the damage: with `ip` ahead of `username`, a `match=` on private.ip would take every client call, those with a valid account included.
+The caller writes the whole `From` header and the Request-URI, so keep all three and keep `match_request_uri` off an endpoint without `auth=`. The order only limits the damage: with `ip` ahead of `username`, a `match=` on private.ip would take every client call, those with a valid account included.
 
 The client endpoints set `identify_by=username`, which binds the `From` user to the account: the From user names the endpoint, and the digest that follows must match that endpoint's auth. An INVITE whose `From` user names no client, or another client, is answered `401` again and never reaches the dialplan (the switch logs `Failed to authenticate`). `identify_by` decides whether `username` and `auth_username` may identify the endpoint (the other methods do not read it), and `auth_username` is deliberately not allowed. With it, a From user that names no account (a PSTN number, say) would authenticate as the account in the `Authorization` header instead, and `CALLERID(num)` would then be whatever the caller wrote.
 
