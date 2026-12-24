@@ -410,7 +410,8 @@ a PEM file. The exception is an event for bytes that an asked reload refused
   socket until a restart;
 - in the single-IP layout, a literal carrier or carrier source covers the IP of
   a node that would be retiring (`Server.checkRetiringCarriers`,
-  `switchreload.go`);
+  `switchreload.go`); the error names each such entry by its key and prints no
+  address, since a `${VAR}` value could come from a config that is gone;
 - the new carrier view cannot be built (`newCarrierView`, `carrierdns.go`; it
   loads every tls carrier's files).
 
