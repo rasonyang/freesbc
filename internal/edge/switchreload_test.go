@@ -939,15 +939,20 @@ func TestSwitchReloadRefusesPrivateMove(t *testing.T) {
 }
 
 // retiringRefusal is the whole error of a reload refused because of the
-// carrier entries keys, one line each, in order.
-func retiringRefusal(keys ...string) string {
+// carrier entries keys, one line each, in order. removedNow is set when the
+// refused reload is the one that removes the nodes.
+func retiringRefusal(removedNow bool, keys ...string) string {
+	why := " a switch node that a reload removed and that is still trusted by its source IP while it retires; the reload passes once /api/switch-nodes no longer lists any such node"
+	if removedNow {
+		why = " a switch node that this same reload removes; save the removal without this entry first, then add it once /api/switch-nodes no longer lists the node"
+	}
 	var lines []string
 	for _, key := range keys {
 		covers := "is at the address of"
 		if strings.HasPrefix(key, "edge.carrier_sources[") {
 			covers = "covers"
 		}
-		lines = append(lines, key+": "+covers+" a switch node that a reload removed and that is still trusted by its source IP while it retires; the reload passes once /api/switch-nodes no longer lists any such node")
+		lines = append(lines, key+": "+covers+why)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1012,14 +1017,14 @@ func TestSharedSocketSwitchReloadRetiringCarrier(t *testing.T) {
 			if withSource == removed || withCarrier == removed {
 				t.Fatal("the harness config changed shape")
 			}
-			failed := func(yaml string, keys ...string) {
+			failed := func(yaml string, removedNow bool, keys ...string) {
 				t.Helper()
 				running, pool := h.store.Current(), h.srv.switches()
 				if w.reload(t, yaml) {
 					t.Fatalf("a carrier at a retiring node's IP was published (%v)", keys)
 				}
 				st := h.store.ReloadStatus()
-				if want := retiringRefusal(keys...); st.LastError != want {
+				if want := retiringRefusal(removedNow, keys...); st.LastError != want {
 					t.Errorf("reload error = %q, want %q", st.LastError, want)
 				}
 				if e := fmt.Sprint(st.LastError, st.Problems); strings.Contains(e, "127.0.0.") {
@@ -1030,14 +1035,14 @@ func TestSharedSocketSwitchReloadRetiringCarrier(t *testing.T) {
 				}
 			}
 
-			// In the save that removes the nodes.
-			failed(withSource, "edge.carrier_sources[1]")
-			failed(withCarrier, "edge.carriers.gw")
+			// In the save that removes the nodes: refused, so the nodes stay live.
+			failed(withSource, true, "edge.carrier_sources[1]")
+			failed(withCarrier, true, "edge.carriers.gw")
 			// In a later save, while the nodes retire.
 			w.mustReload(t, removed)
-			failed(withSource, "edge.carrier_sources[1]")
-			failed(withCarrier, "edge.carriers.gw")
-			failed(addCarrier(withSource), "edge.carrier_sources[1]", "edge.carriers.gw")
+			failed(withSource, false, "edge.carrier_sources[1]")
+			failed(withCarrier, false, "edge.carriers.gw")
+			failed(addCarrier(withSource), false, "edge.carrier_sources[1]", "edge.carriers.gw")
 
 			// Once the nodes are dropped, the same candidates pass.
 			past := time.Now().Add(switchRetireGrace)
