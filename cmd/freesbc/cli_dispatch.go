@@ -8,6 +8,8 @@ import (
 	"io"
 	"sort"
 	"strings"
+
+	"github.com/freesbc/freesbc/internal/app"
 )
 
 // command is one CLI command or nested verb. Each cli_<group>.go registers its
@@ -228,6 +230,18 @@ func splitFlagsAndPos(fs *flag.FlagSet, args []string) (flagArgs, posArgs []stri
 	return flagArgs, posArgs
 }
 
+// serviceHints answers the names people try for the service. They are not
+// commands, and the answer leaves out the usage page: its first line is
+// `freesbc run`, which beside an installed service holds the unit's ports.
+var serviceHints = map[string]string{
+	"start": "systemctl start freesbc; only on a host without a freesbc service: " +
+		"freesbc run -c FILE, which stays in the foreground",
+	"stop": "systemctl stop freesbc (ends the calls in progress); only on a host without a freesbc service: " +
+		"send SIGTERM to the freesbc run process, which ends them too",
+	"restart": "systemctl restart freesbc (ends the calls in progress); only on a host without a freesbc service: " +
+		"send SIGTERM to the freesbc run process, which ends them too, and start freesbc run again",
+}
+
 func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) < 1 {
 		fmt.Fprint(stderr, buildUsage())
@@ -245,18 +259,20 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	cmd := findCommand(registeredCommands, first)
 	if cmd == nil {
-		if wantsJSON(args) {
-			w := &cliWriter{command: "freesbc", json: true, stdout: stdout, stderr: stderr}
-			// The argument is not repeated: it can be a secret typed without
-			// its command.
-			msg := "unknown command: freesbc --help lists the commands"
-			if strings.HasPrefix(first, "-") {
-				msg = "missing command: it comes before every flag"
-			}
-			return w.usage(msg, "")
+		w := &cliWriter{command: "freesbc", json: wantsJSON(args), stdout: stdout, stderr: stderr}
+		if hint, ok := serviceHints[first]; ok {
+			msg := fmt.Sprintf("there is no %s command: FreeSBC does not control its own service", first)
+			return w.fail([]app.Error{{Code: app.CodeUsage, Message: msg, Hint: hint}}, nil, nil, func(_, stderr io.Writer) {
+				fmt.Fprintf(stderr, "freesbc: %s\n  hint: %s\n", msg, hint)
+			})
 		}
-		fmt.Fprint(stderr, buildUsage())
-		return ExitUsage
+		// The argument is not repeated: it can be a secret typed without its
+		// command.
+		msg := "unknown command: freesbc --help lists the commands"
+		if strings.HasPrefix(first, "-") {
+			msg = "missing command: it comes before every flag"
+		}
+		return w.usage(msg, fmt.Sprintf("freesbc: %s\n\n%s", msg, buildUsage()))
 	}
 
 	cmdName := cmd.Name
