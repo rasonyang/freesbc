@@ -11,14 +11,14 @@ Scope: FreeSBC does only what the edge alone can do, or the switch cannot do wel
 
 ## Rules
 
-- Change the config only with `freesbc config`, `carrier` and `switch`. Never write, copy, move or restore the YAML file yourself. The running process loads the file as soon as a command writes it.
+- Change the config only with `freesbc config`, `carrier` and `switch`. Never write, copy, move or restore the YAML file yourself. The running process loads the file as soon as a command writes it. `freesbc run` is the service itself: never run it by hand. If the service is stopped, ask the person, then `systemctl start freesbc`.
 - Always pass `-c` (packaged: `/etc/freesbc/freesbc.yaml`) and `--json`. Run as root; `status`, `reload` and `drain` also work as the `freesbc` user. After `sudo`, give the full path (`/usr/local/bin/freesbc`): not every `sudo` searches that directory.
 - If the config uses `${VAR}` (error `env_undefined`), add `--env-file /etc/freesbc/freesbc.env` to `check`, `config`, `carrier` and `switch`. Never open that file.
 - Read the config with `config get KEY`, `carrier list`, `carrier get NAME`, `carrier source list` and `switch list`. Ask the running process:
 
 ```sh
 freesbc status -c /etc/freesbc/freesbc.yaml --json   # version, ready, draining, calls, health
-freesbc reload -c /etc/freesbc/freesbc.yaml --json   # has it loaded the file? Loaded is not live: read restart_required
+freesbc reload -c /etc/freesbc/freesbc.yaml --json   # only asks, triggers no reload: has it loaded the file? Loaded is not live: read restart_required
 ```
 
 For a failed or dropped call read `journalctl -u freesbc`: a confirmed call ends with one `call ended` line (`reason`, `terminated_by`), a call that never connected has `invite failed`. Then use the symptom table in `troubleshooting.md`.
