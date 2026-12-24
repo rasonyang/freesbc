@@ -186,7 +186,9 @@ Ports to open from the internet, on `public.bind` (the provider's security group
 `freesbc check` prints the NAT forwards when `public.ip` differs from `public.bind`. On the single-IP layout, the sources to admit to the ports above depend on who connects; if the person has not said, ask:
 
 - carriers only: the carriers' addresses (SIP and media, often different hosts) and the switch's, nothing else ([single-ip-carrier.md](https://github.com/rasonyang/freesbc/blob/main/docs/single-ip-carrier.md#1-before-the-config-forwards-and-security-group));
-- phones (plain UDP ones too) or browsers: the same addresses plus the clients', which usually means any source. Tell the person that FreeSBC knows the switch by its source IP and does not defend against a forged one, so this relies on the provider to drop packets from the internet with a private source.
+- phones (plain UDP ones too) or browsers: the same addresses plus the clients', which usually means any source.
+
+In both cases tell the person that FreeSBC knows the switch by its source IP and does not defend against a forged one: the provider must drop packets from the internet with a private or CGNAT source.
 
 The private side is one UDP socket. In the two-address layout it is always `private.ip:5060`, whatever `--udp-port` or `FREESBC_UDP_PORT` sets (that moves only the public UDP listener); in the single-IP layout it is the shared socket on `edge.listen.udp`. The switch must send everything to it and accept SIP only from `private.ip`. The full list is [Switch-side requirements](https://github.com/rasonyang/freesbc/blob/main/docs/edge.md#switch-side-requirements), with verified FreeSWITCH and Asterisk configurations in [`examples/switch/`](https://github.com/rasonyang/freesbc/blob/main/examples/switch/README.md): point carrier gateways and registrations at FreeSBC as outbound proxy, make each `edge.carriers` entry equal the Request-URI host the switch uses, never trust a request by FreeSBC's address on the client port, and restrict the carrier port to `private.ip`. Give the person this list. Do not edit the switch.
 
