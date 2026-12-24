@@ -428,6 +428,7 @@ type RegistrationInfo struct {
 	Source    string // transport source "IP:port"
 	Client    string // client address a same-host proxy reported, or ""
 	ExpiresAt time.Time
+	flow      string // the binding's Call-ID, only to order equal entries
 }
 
 // maxRegistrationPage bounds one Registrations page.
@@ -435,10 +436,10 @@ const maxRegistrationPage = 1000
 
 // Registrations returns one page of the live bindings and the total number
 // matching. A non-empty user keeps the bindings whose user part contains it,
-// case-insensitively. The order is AoR, then source, then transport, so
-// pages are stable. limit is clamped to 1..maxRegistrationPage and a
-// negative offset is 0. Matches are copied under the read lock; sorting and
-// slicing happen after it. The page is never nil.
+// case-insensitively. The order is AoR, then source, then transport, then the
+// registration's Call-ID, so pages are stable. limit is clamped to
+// 1..maxRegistrationPage and a negative offset is 0. Matches are copied under
+// the read lock; sorting and slicing happen after it. The page is never nil.
 func (l *Location) Registrations(user string, limit, offset int) (page []RegistrationInfo, total int) {
 	limit = min(max(limit, 1), maxRegistrationPage)
 	offset = max(offset, 0)
@@ -451,7 +452,7 @@ func (l *Location) Registrations(user string, limit, offset int) (page []Registr
 			continue
 		}
 		all = append(all, RegistrationInfo{AOR: b.AOR, User: b.User, Transport: b.Transport,
-			Source: b.Source.String(), Client: clientString(b), ExpiresAt: b.ExpiresAt})
+			Source: b.Source.String(), Client: clientString(b), ExpiresAt: b.ExpiresAt, flow: b.CallID})
 	}
 	l.mu.RUnlock()
 	sort.Slice(all, func(i, j int) bool {
@@ -461,7 +462,10 @@ func (l *Location) Registrations(user string, limit, offset int) (page []Registr
 		if all[i].Source != all[j].Source {
 			return all[i].Source < all[j].Source
 		}
-		return all[i].Transport < all[j].Transport
+		if all[i].Transport != all[j].Transport {
+			return all[i].Transport < all[j].Transport
+		}
+		return all[i].flow < all[j].flow
 	})
 	total = len(all)
 	if offset >= total {
