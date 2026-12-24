@@ -58,7 +58,7 @@ func TestDiagCertificate(t *testing.T) {
 		t.Fatalf("no tls in %+v", res)
 	}
 	got := res.Runtime.TLS
-	if !got.Loaded || got.NotAfter == "" || *got.DaysToExpiry != 10 || *got.Expired || !*got.ExpiringSoon || *got.DiskDiffers {
+	if !got.Loaded || got.NotAfter == "" || *got.Expired || !*got.ExpiringSoon || *got.DiskDiffers {
 		t.Errorf("tls = %+v", got)
 	}
 	n := 0

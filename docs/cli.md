@@ -717,7 +717,7 @@ JSON `result` (`DiagResult`, `internal/app/diag.go`), `findings` first:
 | `events` | The last 5 of the health history, `{time, id, event, severity, message?}`. A `config_reload_failed` event has no message |
 | `switch_nodes` | The nodes cooling down |
 | `carriers` | The carriers whose DNS lookup is failing |
-| `tls` | `{loaded}`, and with a certificate `not_after`, `days_to_expiry`, `expired`, `expiring_soon`, `disk_differs`, `disk_error` |
+| `tls` | `{loaded}`, and with a certificate `not_after`, `expired`, `expiring_soon`, `disk_differs`, `disk_error` |
 | `counters` | Of a fixed list of `/metrics` counters (`diagCounters`), those that are not zero: `name` and the list of its 5 largest label sets, `{labels?, value}`. They count since the process started, so read them beside `uptime_seconds` |
 
 **Bounds.** The JSON line is at most 16 KiB. A list is

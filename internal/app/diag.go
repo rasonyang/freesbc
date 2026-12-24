@@ -187,7 +187,6 @@ type DiagCarrier struct {
 type DiagTLS struct {
 	Loaded       bool   `json:"loaded"`
 	NotAfter     string `json:"not_after,omitempty"`
-	DaysToExpiry *int   `json:"days_to_expiry,omitempty"`
 	Expired      *bool  `json:"expired,omitempty"`
 	ExpiringSoon *bool  `json:"expiring_soon,omitempty"`
 	DiskDiffers  *bool  `json:"disk_differs,omitempty"`
@@ -565,8 +564,7 @@ func (d *diagnosis) runtime(ctx context.Context, st admin.StatusResponse, sock s
 	if get("/api/tls", &tls) {
 		rt.TLS = &DiagTLS{Loaded: tls.Loaded}
 		if tls.Loaded {
-			rt.TLS = &DiagTLS{Loaded: true, NotAfter: clean(tls.NotAfter), DaysToExpiry: &tls.DaysToExpiry,
-				Expired: &tls.Expired, ExpiringSoon: &tls.ExpiringSoon, DiskDiffers: &tls.DiskDiffers,
+			rt.TLS = &DiagTLS{Loaded: true, NotAfter: clean(tls.NotAfter), Expired: &tls.Expired, ExpiringSoon: &tls.ExpiringSoon, DiskDiffers: &tls.DiskDiffers,
 				DiskError: d.free(tls.DiskError)}
 		}
 	}
