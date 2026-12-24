@@ -269,8 +269,10 @@ func Diag(ctx context.Context, o DiagOptions, binary string) (DiagResult, []Warn
 		inSync = answered && loaded(st.Reload, sum)
 	}
 	// The values text of the process may hold are those of the file only
-	// while it runs these bytes and none of them waits for a restart.
-	if inSync && len(st.Reload.RestartRequired) == 0 {
+	// while it runs these bytes and none of them waits for a restart. A
+	// reload it refused leaves that so; one it applied in part does not.
+	runs := answered && sum != "" && st.Reload.SHA256 == sum && !partlyApplied(st, binary)
+	if runs && len(st.Reload.RestartRequired) == 0 {
 		lookup, lerr := LoadEnvLookup(o.EnvFile)
 		if lerr != nil {
 			lookup = os.LookupEnv
@@ -298,7 +300,7 @@ func Diag(ctx context.Context, o DiagOptions, binary string) (DiagResult, []Warn
 	if answered && readable && !inSync && !invalid && !refused {
 		f := DiagFinding{Severity: string(admin.HealthDegraded), Code: CodeNotInSync,
 			Message: "the process has not loaded the file on disk",
-			Hint:    "freesbc reload with the same -c and --wait 5s waits for the watcher"}
+			Hint:    "freesbc reload with the same -c loads the file and says how that went"}
 		if !st.Reload.Watching {
 			f.Hint = "its file watcher is not running: only a restart loads the file"
 		}
@@ -497,7 +499,7 @@ func (d *diagnosis) runtime(ctx context.Context, st admin.StatusResponse, sock, 
 			case condReloadFailed:
 				// Its message is free text that can quote the file.
 				refused = sum != "" && st.Reload.FailedSHA256 == sum
-				msg = reloadFailedMessage(st.Reload, refused, d.res.Config.Problems.Total > 0)
+				msg = reloadFailedMessage(st.Reload, partlyApplied(st, binary), refused, d.res.Config.Problems.Total > 0)
 			case condRestartRequired:
 				// A restart is pending, so the message would be withheld.
 				msg = "the config file changes settings that need a restart; runtime.reload.restart_required names them"
@@ -591,17 +593,28 @@ func (d *diagnosis) runtime(ctx context.Context, st admin.StatusResponse, sock, 
 	return refused
 }
 
+// partlyApplied reports whether the process published a config and did not
+// apply all of it. A process of another version may not send partial: from
+// it, a failure on the bytes it runs means the same.
+func partlyApplied(st admin.StatusResponse, binary string) bool {
+	rl := st.Reload
+	return rl.Partial || st.Version != binary && rl.SHA256 != "" && rl.SHA256 == rl.FailedSHA256
+}
+
 // reloadFailedMessage is the finding for a failed reload. aboutFile says the
-// process refused the bytes now on disk, and checked that config.problems
+// failure is about the bytes now on disk, and checked that config.problems
 // names what is wrong with them.
-func reloadFailedMessage(rl admin.StatusReload, aboutFile, checked bool) string {
-	switch partial := rl.SHA256 != "" && rl.SHA256 == rl.FailedSHA256; {
+func reloadFailedMessage(rl admin.StatusReload, partial, aboutFile, checked bool) string {
+	switch {
 	case partial && aboutFile:
 		return "the process loaded the config file but did not apply all of it; a restart applies it"
 	case partial:
 		return "the process did not apply all of an earlier version of the config file; a restart applies what it loaded"
 	case !aboutFile:
 		return "the last reload failed on an earlier state of the config file, not on what is on disk now; the previous configuration still runs"
+	case rl.SHA256 == rl.FailedSHA256:
+		// The bytes it runs, refused over a file they name.
+		return "the process could not load the config file again and keeps what it runs; runtime.reload.problems says why"
 	case checked:
 		return "the process refused the config file and keeps the previous configuration; config.problems says why"
 	default:

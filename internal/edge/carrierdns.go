@@ -50,7 +50,7 @@ const (
 
 // carrierView is the edge's compiled reading of edge.carriers and
 // edge.carrier_sources, built in New and again by every reload that changes
-// them (Server.PrepareReload), and never written after.
+// them or has to reread the files (Server.PrepareReload), and never written after.
 type carrierView struct {
 	// carriers are the edge.carriers entries sorted by name, each with its
 	// transport filled in; byName holds the same entries by name.

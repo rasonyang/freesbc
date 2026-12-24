@@ -697,7 +697,7 @@ edge:
 		t.Fatalf("carrierDest = %q, %v before the reload", dest, ok)
 	}
 
-	apply, err := srv.PrepareReload(parse("10.77.0.10:5060, 198.51.100.20:5060"))
+	apply, err := srv.PrepareReload(parse("10.77.0.10:5060, 198.51.100.20:5060"), false)
 	if err != nil || apply == nil {
 		t.Fatalf("PrepareReload = %v, %v", apply != nil, err)
 	}
@@ -736,7 +736,7 @@ edge:
 		isSwitch := srv.isSwitchIP(ip)
 		if reloaded.CompareAndSwap(false, true) {
 			// The lookup's own clamp has asked: the reload lands now.
-			apply, err := srv.PrepareReload(parse("10.77.0.10:5060, 198.51.100.20:5060"))
+			apply, err := srv.PrepareReload(parse("10.77.0.10:5060, 198.51.100.20:5060"), false)
 			if err != nil || apply == nil {
 				t.Fatalf("PrepareReload = %v, %v", apply != nil, err)
 			}

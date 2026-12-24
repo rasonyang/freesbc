@@ -245,11 +245,11 @@ Many stock Linux hosts cap socket buffers at 212992 bytes, far below what every 
 
 ### Tuning and reload
 
-There is no `ExecReload`: FreeSBC watches the config file (see [Reload and signals](#reload-and-signals)). A bad config or a bind error exits 1 and systemd retries every 5 s, so run `freesbc check` before a restart. The unit's comments cover `LimitNOFILE`, an optional `MemoryMax` with `GOMEMLIMIT`, and dropping the capability when no port is below 1024.
+There is no `ExecReload`: FreeSBC watches the config file, and `freesbc reload` asks for a load (see [Reload and signals](#reload-and-signals)). A bad config or a bind error exits 1 and systemd retries every 5 s, so run `freesbc check` before a restart. The unit's comments cover `LimitNOFILE`, an optional `MemoryMax` with `GOMEMLIMIT`, and dropping the capability when no port is below 1024.
 
 ## Reload and signals
 
-The config file is watched; there is no SIGHUP handler. A `shield`, `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` or `edge.carrier_sources` edit is validated and applied when the file is saved; a bad edit never takes down the process, because the previous config stays active and the error is logged. Every other key is read once at startup: an edit is logged as a warning and needs `systemctl restart freesbc`. `freesbc reload -c /etc/freesbc/freesbc.yaml --wait 5s` says whether the running process took the file. See [Reload classes](config.md#reload-classes).
+The config file is watched; there is no SIGHUP handler. A `shield`, `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` or `edge.carrier_sources` edit is validated and applied when the file is saved; a bad edit never takes down the process, because the previous config stays active and the error is logged. Every other key is read once at startup: an edit is logged as a warning and needs `systemctl restart freesbc`. `freesbc reload -c /etc/freesbc/freesbc.yaml` makes the running process load the file again, carrier certificates included, and says whether it took it: run it after replacing a carrier's `ca_file` or client pair, which FreeSBC does not watch. See [Reload classes](config.md#reload-classes).
 
 On SIGINT or SIGTERM FreeSBC refuses new calls (`503` + `Retry-After: 30`), sends a BYE to both ends of every call still up, waits at most 2 s for the answers, then closes its sockets and releases the media. A call still ringing gets no CANCEL; it is dropped. A second SIGINT or SIGTERM exits at once, also during that wait (the BYEs have gone out by then, but a lost one is not retransmitted). To let calls finish first, [drain the node](#restart-and-upgrade-on-one-node).
 

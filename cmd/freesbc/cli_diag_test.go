@@ -471,11 +471,12 @@ func TestDiagLeavesTextOut(t *testing.T) {
 		body    string
 		loaded  bool
 		restart []string
+		partial bool
 	}{
 		"the reference was edited away":  {body: edgeConfig},
 		"edited, and no longer decodes":  {body: edgeConfig + "nosuchkey: 1\n"},
 		"loaded, a restart is pending":   {body: edgeConfig, loaded: true, restart: []string{"public.ip"}},
-		"loaded, but not wholly applied": {body: edgeConfig, loaded: true},
+		"loaded, but not wholly applied": {body: edgeConfig, loaded: true, partial: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := diagFile(t, tc.body)
@@ -484,8 +485,8 @@ func TestDiagLeavesTextOut(t *testing.T) {
 				Problems: []config.Problem{{Code: config.CodeInvalidConfig, Key: "tls", Line: 4, Message: text}}}
 			if tc.loaded {
 				reload.SHA256 = sumOf(t, cfg)
-				if tc.restart == nil {
-					reload.FailedSHA256 = reload.SHA256
+				if tc.partial {
+					reload.FailedSHA256, reload.Partial = reload.SHA256, true
 				}
 			}
 			sock := serveDiag(t, cfg, diagStub{
@@ -511,6 +512,31 @@ func TestDiagLeavesTextOut(t *testing.T) {
 	}
 }
 
+// A reload the process refused over a file the config names leaves it running
+// the bytes on disk, so their ${VAR} values are known.
+func TestDiagReloadRefusedAgain(t *testing.T) {
+	t.Setenv("DIAG_CARRIER", "sip.zzqx.example")
+	cfg := diagFile(t, edgeConfig+"  carriers:\n    acme: \"${DIAG_CARRIER}\"\n")
+	const text = "carrier sip.zzqx.example: ca_file cannot be read"
+	sum := sumOf(t, cfg)
+	sock := serveDiag(t, cfg, diagStub{
+		reload: config.ReloadStatus{SHA256: sum, FailedSHA256: sum, Watching: true, LastError: text, LastErrorAt: time.Now(),
+			Problems: []config.Problem{{Code: config.CodeInvalidConfig, Key: "edge.carriers.acme", Message: text}}},
+		health: []admin.HealthCondition{{ID: "config_reload_failed", Severity: admin.HealthDegraded, Message: text}},
+	})
+	res, _, out := runDiag(t, "-c", cfg, "--socket", sock)
+	wantFindings(t, res, "degraded config_reload_failed")
+	if msg := res.Findings.Items[0].Message; !strings.Contains(msg, "could not load the config file again") {
+		t.Errorf("message = %q", msg)
+	}
+	if p := res.Runtime.Reload.Problems.Items; len(p) != 1 || p[0].Message != "carrier ${DIAG_CARRIER}: ca_file cannot be read" {
+		t.Errorf("reload problems = %+v", p)
+	}
+	if strings.Contains(out, "zzqx") {
+		t.Errorf("the value is shown: %s", out)
+	}
+}
+
 // A reload that failed on other bytes than those on disk does not stand for
 // the file: what is wrong with it now is reported too.
 func TestDiagEarlierReloadFailure(t *testing.T) {
@@ -522,9 +548,9 @@ func TestDiagEarlierReloadFailure(t *testing.T) {
 		also     []string
 		hint     string
 	}{
-		"other bytes, watched":     {edgeConfig, "other", true, false, []string{"degraded not_in_sync"}, "--wait"},
+		"other bytes, watched":     {edgeConfig, "other", true, false, []string{"degraded not_in_sync"}, "loads the file"},
 		"other bytes, not watched": {edgeConfig, "other", false, false, []string{"degraded not_in_sync"}, "restart"},
-		"no hash, watched":         {edgeConfig, "", true, false, []string{"degraded not_in_sync"}, "--wait"},
+		"no hash, watched":         {edgeConfig, "", true, false, []string{"degraded not_in_sync"}, "loads the file"},
 		"no hash, not watched":     {edgeConfig, "", false, false, []string{"degraded not_in_sync"}, "restart"},
 		"no hash, in sync":         {edgeConfig, "", true, true, nil, ""},
 		"the file is bad too":      {edgeConfig + "nosuchkey: 1\n", "other", true, false, []string{"degraded unknown_key"}, ""},

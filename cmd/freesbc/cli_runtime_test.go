@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,22 @@ type stubProcess struct {
 	calls    int
 	health   []admin.HealthCondition
 	slow     time.Duration // how long /api/registrations takes
+	onAsk    func()        // the load an asked reload makes, run under mu
+}
+
+// askReload is the watcher: it "loads" at once and gives the state left.
+func (p *stubProcess) askReload(context.Context) (<-chan config.ReloadStatus, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.reload.Watching {
+		return nil, config.ErrNotWatching
+	}
+	if p.onAsk != nil {
+		p.onAsk()
+	}
+	ch := make(chan config.ReloadStatus, 1)
+	ch <- p.reload
+	return ch, nil
 }
 
 // set changes the stub's state.
@@ -80,10 +97,11 @@ func startStub(t *testing.T) *stubProcess {
 	p.reload = config.ReloadStatus{SHA256: sumOf(t, p.cfg), Watching: true}
 	store := config.NewStore(&config.Config{})
 	serveControl(t, p.cfg, p.sock, store, admin.Deps{
-		Version: version,
-		Ready:   func() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.ready },
-		Reload:  func() config.ReloadStatus { p.mu.Lock(); defer p.mu.Unlock(); return p.reload },
-		Ports:   func() (int, int) { return 2, 100 },
+		Version:   version,
+		AskReload: p.askReload,
+		Ready:     func() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.ready },
+		Reload:    func() config.ReloadStatus { p.mu.Lock(); defer p.mu.Unlock(); return p.reload },
+		Ports:     func() (int, int) { return 2, 100 },
 		ActiveCalls: func() int {
 			p.mu.Lock()
 			defer p.mu.Unlock()
@@ -270,7 +288,7 @@ func TestRuntimeCommandsWithNoProcess(t *testing.T) {
 	sock := shortSocket(t)
 	cfg := writeFile(t, t.TempDir(), "freesbc.yaml", "x: 1\n")
 	for _, args := range [][]string{
-		{"status"}, {"status", "--wait", "400ms"}, {"reload"}, {"reload", "--wait", "400ms"},
+		{"status"}, {"status", "--wait", "400ms"}, {"reload", "--wait", "400ms"},
 		{"drain"}, {"drain", "on"}, {"drain", "on", "--wait", "400ms"}, {"drain", "off"},
 	} {
 		code, env := runRuntime(t, sock, cfg, args...)
@@ -376,44 +394,143 @@ func TestReload(t *testing.T) {
 		t.Errorf("text: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 
-	// Published but not fully applied: the file is both loaded and failed.
+	// The bytes it runs, refused: never "a restart applies it".
 	p.set(func() { p.reload.SHA256 = bad })
 	code, env = p.run(t, "reload")
 	wantError(t, code, env, ExitNotApplied, "reload_failed")
+	if m := env.Errors[0].Message; strings.Contains(m, "restart") || !strings.Contains(m, "keeps what it runs") {
+		t.Errorf("refusal of the running bytes: %q", m)
+	}
+	// Published but not fully applied: the file is both loaded and failed.
+	p.set(func() { p.reload.Partial = true })
 	code, env = p.run(t, "reload", "--wait", "1s")
 	wantError(t, code, env, ExitNotApplied, "reload_failed")
+	if m := env.Errors[0].Message; !strings.Contains(m, "a restart applies it") {
+		t.Errorf("partial apply: %q", m)
+	}
 	_, env = p.run(t, "status")
 	if r := resultMap(t, env)["reload"].(map[string]any); r["in_sync"] != false {
 		t.Errorf("status of a partly applied file = %v", r)
 	}
 }
 
-func TestReloadNotInSync(t *testing.T) {
+// reload asks for a load and answers for that one, not for what the process
+// said before.
+func TestReloadAsks(t *testing.T) {
 	p := startStub(t)
 	writeFile(t, filepath.Dir(p.cfg), "freesbc.yaml", "public: {}\n")
 	next := sumOf(t, p.cfg)
+	p.set(func() {
+		p.reload.FailedSHA256, p.reload.LastError = next, "a file was missing"
+		p.onAsk = func() { p.reload = config.ReloadStatus{SHA256: next, Watching: true} }
+	})
+	if code, env := p.run(t, "reload"); code != ExitOK {
+		t.Errorf("exit %d, %+v", code, env.Errors)
+	}
 
+	// The file changed after the process read it.
+	p.set(func() { p.onAsk = nil })
+	writeFile(t, filepath.Dir(p.cfg), "freesbc.yaml", "public: {}\nrtp: 1-2\n")
 	code, env := p.run(t, "reload")
 	wantError(t, code, env, ExitNotApplied, "not_in_sync")
 	if strings.Contains(env.Errors[0].Hint, "restart") {
 		t.Errorf("hint = %q with a running watcher", env.Errors[0].Hint)
 	}
 
+	// No watcher: at once, with the restart hint.
 	p.set(func() { p.reload.Watching = false })
+	start := time.Now()
 	code, env = p.run(t, "reload")
 	wantError(t, code, env, ExitNotApplied, "not_in_sync")
 	if !strings.Contains(env.Errors[0].Hint, "restart") {
 		t.Errorf("hint = %q, want it to say only a restart loads the file", env.Errors[0].Hint)
 	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %s without a watcher", d)
+	}
 
-	p.set(func() { p.reload.Watching = true })
-	code, env = p.run(t, "reload", "--wait", "500ms")
-	wantError(t, code, env, ExitNotApplied, "not_in_sync")
+	for _, wait := range []string{"0s", "-1s"} {
+		code, env = p.run(t, "reload", "--wait", wait)
+		wantError(t, code, env, ExitUsage, "usage")
+	}
+}
 
-	time.AfterFunc(500*time.Millisecond, func() { p.set(func() { p.reload.SHA256 = next }) })
-	code, env = p.run(t, "reload", "--wait", "10s")
-	if code != ExitOK {
-		t.Errorf("exit %d, %+v", code, env.Errors)
+// A process that starts after the command is found, and is asked once.
+func TestReloadFindsLateProcess(t *testing.T) {
+	sock := shortSocket(t)
+	cfg := writeFile(t, t.TempDir(), "freesbc.yaml", "x: 1\n")
+	sum := sumOf(t, cfg)
+	var asked atomic.Int32
+	started := make(chan struct{})
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		status := config.ReloadStatus{SHA256: sum, Watching: true}
+		serveControl(t, cfg, sock, config.NewStore(&config.Config{}), admin.Deps{
+			Reload: func() config.ReloadStatus { return status },
+			AskReload: func(context.Context) (<-chan config.ReloadStatus, error) {
+				asked.Add(1)
+				ch := make(chan config.ReloadStatus, 1)
+				ch <- status
+				return ch, nil
+			},
+		})
+		close(started)
+	}()
+	code, env := runRuntime(t, sock, cfg, "reload", "--wait", "10s")
+	<-started
+	if code != ExitOK || asked.Load() != 1 {
+		t.Errorf("exit %d, asked %d times, %+v", code, asked.Load(), env.Errors)
+	}
+}
+
+// A process from before this command answers 404; one that takes the request
+// and gives no answer is not asked again.
+func TestReloadOldAndSilentProcess(t *testing.T) {
+	cfg := writeFile(t, t.TempDir(), "freesbc.yaml", "x: 1\n")
+	for _, silent := range []bool{false, true} {
+		sock := shortSocket(t)
+		l, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var posts atomic.Int32
+		end := make(chan struct{})
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/api/status":
+				_ = json.NewEncoder(w).Encode(map[string]any{"config_path": cfg, "version": "v0.9.8", "reload": map[string]any{}})
+			case silent:
+				posts.Add(1)
+				<-end
+			default:
+				posts.Add(1)
+				http.NotFound(w, r)
+			}
+		})}
+		go func() { _ = srv.Serve(l) }()
+		t.Cleanup(func() { close(end); _ = srv.Close() })
+
+		start := time.Now()
+		code, env := runRuntime(t, sock, cfg, "reload", "--wait", "1s")
+		if silent {
+			wantError(t, code, env, ExitNotApplied, "not_in_sync")
+			if !strings.Contains(env.Errors[0].Message, "may still load") {
+				t.Errorf("message = %q", env.Errors[0].Message)
+			}
+			// in_sync is true before a load that only renews a certificate.
+			if !strings.Contains(env.Errors[0].Hint, "longer --wait") {
+				t.Errorf("hint = %q", env.Errors[0].Hint)
+			}
+		} else {
+			wantError(t, code, env, ExitFailed, "failed")
+			m := env.Errors[0].Message
+			if !strings.Contains(m, "v0.9.8") || !strings.Contains(m, "nothing was loaded") || strings.Contains(m, "404") {
+				t.Errorf("message = %q", m)
+			}
+		}
+		if d := time.Since(start); posts.Load() != 1 || d > 5*time.Second {
+			t.Errorf("silent=%v: %d requests in %s, want one", silent, posts.Load(), d)
+		}
 	}
 }
 
@@ -546,6 +663,7 @@ func TestRuntimeShowsNoPasswordHash(t *testing.T) {
 		Version:       version,
 		Ready:         func() bool { return true },
 		Reload:        store.ReloadStatus,
+		AskReload:     store.AskReload,
 		DrainState:    func() (bool, time.Time) { return false, time.Time{} },
 		SetDraining:   func(bool) bool { return false },
 		Registrations: func(string, int, int) ([]admin.Registration, int) { return nil, 0 },
@@ -807,6 +925,9 @@ func TestApplyReloadFailed(t *testing.T) {
 	code, env := p.run(t, "config", "set", "shield.ban=2h", "--apply")
 	wantApply(t, code, env, ExitNotApplied, "reload_failed", true, false)
 	check(env)
+	if h := env.Errors[0].Hint; !strings.Contains(h, "outside the YAML") || !strings.Contains(h, "freesbc reload") {
+		t.Errorf("hint = %q", h)
+	}
 
 	code, env = p.run(t, "config", "set", "shield.ban=2h", "--apply")
 	if m := wantApply(t, code, env, ExitNotApplied, "reload_failed", false, false); m["changed"] != false {
@@ -962,4 +1083,24 @@ func TestSwitchAddApply(t *testing.T) {
 	onWrite(t, p.cfg, func(sum string) { p.set(func() { p.reload.SHA256 = sum }) })
 	code, env := p.run(t, "switch", "add", "10.77.0.11:5060", "--apply")
 	wantApply(t, code, env, ExitOK, "", true, true)
+}
+
+// A --timeout longer than the default --wait is not cut to it; a --wait that
+// is given still bounds the command.
+func TestReloadLongTimeoutRaisesDefaultWait(t *testing.T) {
+	p := startStub(t)
+	writeFile(t, filepath.Dir(p.cfg), "freesbc.yaml", "public: {}\n")
+	sum := sumOf(t, p.cfg)
+	var load time.Duration
+	p.set(func() {
+		p.reload = config.ReloadStatus{SHA256: sum, Watching: true}
+		p.onAsk = func() { time.Sleep(load) }
+	})
+	p.set(func() { load = 5300 * time.Millisecond })
+	if code, env := p.run(t, "reload", "--timeout", "8s"); code != ExitOK {
+		t.Errorf("exit %d, %+v", code, env.Errors)
+	}
+	p.set(func() { load = time.Second })
+	code, env := p.run(t, "reload", "--timeout", "8s", "--wait", "300ms")
+	wantError(t, code, env, ExitNotApplied, "not_in_sync")
 }

@@ -246,7 +246,11 @@ to the design:
 - A positional argument on `run`, `check` or `init` is a usage error: an
   operator means a config path by it, and running the default `freesbc.yaml`
   instead could serve the wrong config.
-- **There is no SIGHUP handler.** Reload is fsnotify-driven only.
+- `reload` asks the running process, over the control socket, to load its
+  config file again, and reports that load (§4.4). It sends no path, config or
+  option.
+- **There is no SIGHUP handler.** A reload comes from a file event or from
+  `freesbc reload`.
 - The logger is a `slog.TextHandler` on stderr at the default level; there is
   no log-level flag.
 
@@ -321,7 +325,8 @@ which those helpers cannot take.
 
 ### 4.4 Reload
 
-Reload is driven only by `config.Watch` (`internal/config/reload.go`):
+Every reload runs in `config.Watch` (`internal/config/reload.go`), started by
+a file event or asked for:
 
 - `fsnotify` watches **the parent directory**, not the file, so atomic-rename
   edits are seen.
@@ -335,6 +340,16 @@ Reload is driven only by `config.Watch` (`internal/config/reload.go`):
   SHA-256 with the store's and schedules a reload when they differ, so a write
   between startup's load and the watch is loaded.
 - Events are debounced by 200 ms (`reloadDebounce`).
+- **On request:** `Store.AskReload` (`store.go`), which `POST /api/reload` on
+  the control socket calls, hands the watcher goroutine a request. It loads
+  the file whether or not it changed and answers with the `ReloadStatus` that
+  load left, so the answer is never that of an earlier load of the same bytes.
+  A request made before the watch is in place waits for it; once `Watch` has
+  returned it is answered at once (`ErrNotWatching`).
+- **A refusal stays.** `Watch` keeps the SHA-256 of the bytes an asked load
+  refused until a load is published. A file event for such bytes, such as one
+  still pending when the request was made, calls the hook as an asked load does,
+  so it cannot publish what the request refused. Other bytes load as any edit.
 - One reload runs at a time, on the watcher goroutine: `LoadSnapshot`, then the
   pre-publish hook `Server.PrepareReload` (`edge.go`), which `app.Run` passes
   in because `config` imports nothing from this module, then `store.Replace`,
@@ -346,7 +361,7 @@ Reload is driven only by `config.Watch` (`internal/config/reload.go`):
   edit. Their `err` carries no excerpt of the file and no password hash.
 - If `Watch` fails before its loop starts (`fsnotify.NewWatcher`, watching the
   directory), the error is logged and reload stays off for the process's life
-  (`watching: false` in `/api/status`).
+  (`watching: false` in `/api/status`), asked for or not.
 
 `Store.Current()` is lock-free and never nil. A `*Config` handed to a `Store`
 is never mutated; its compiled fields are filled during `validate`, before
@@ -379,7 +394,11 @@ step.
 | `hep` | every key, and whether the section exists: the sender and the process-wide sipgo tracer are set up once (§7.1b) |
 
 `Server.PrepareReload` does nothing when neither the switch nodes nor the
-carrier view changed. Otherwise it fails the reload when:
+carrier view changed and nobody asked. A reload that was asked for builds the
+carrier view again in any case, because a tls carrier's files can change while
+the YAML does not; a file event does not, so a `shield` edit never fails over
+a PEM file. The exception is an event for bytes that an asked reload refused
+(above). Otherwise it fails the reload when:
 
 - the candidate's four `edge` keys do not validate against `boot`
   (`config.ValidateReload`, `restart.go`): a node must not be the private
@@ -407,8 +426,9 @@ and the admin server holds its startup config.
 `Watch` is the only writer of `config.ReloadStatus`, one whole outcome per
 lock, so a reader never sees one reload's hash with another's result. A failed
 reload leaves `SHA256` and the restart-only list as they were, because the
-snapshot did not change; one published but not fully applied has `SHA256` equal
-to `FailedSHA256`. It is exposed as `reload` in `GET /api/status`
+snapshot did not change. One published but not fully applied sets `Partial`,
+and has `SHA256` equal to `FailedSHA256`; so does a refused reload of the bytes
+already running, which only a request can make. It is exposed as `reload` in `GET /api/status`
 (`docs/config.md`, "Reload classes").
 
 ### 4.5 Shutdown
@@ -616,7 +636,7 @@ A `tcp` or `tls` carrier is the one stream peer FreeSBC dials (a client's flow i
 - `newCarrierConns` builds the tcp and the tls `dialListener` at startup, so the first stream carrier a reload brings needs no new goroutine.
 - sipgo's own TLS config trusts nothing, so a dial sipgo makes itself in a race with a closing connection fails closed.
 - A lost connection leaves the pool and the next request dials again, unless a reload removed or moved the carrier: then nothing is dialed and the request fails, and the old connection is no longer a carrier source, so the idle timeout closes it once no dialog uses it. Dials to one address are serialised.
-- Certificates are loaded with the carrier view (§6.4), so a bad file fails startup or the reload; an open connection keeps its handshake.
+- Certificates are loaded with the carrier view (§6.4), so a bad file fails startup or the reload; a reload that was asked for loads them again (§4.4). An open connection keeps its handshake.
 - The leg's `side` is the listener's of that transport or, with no listener, a synthetic side at the default port marked `outbound` (§7.2), whose Via carries `;alias` (RFC 5923).
 - Limits: a TLS 1.3 server that rejects FreeSBC's client certificate after the client handshake has completed is noticed only when the connection fails, so the call times out (408) rather than being refused at once. A request toward a carrier that connected to a listener itself and has since disconnected has no address to dial and fails.
 
@@ -2553,6 +2573,10 @@ Only the locks with an ordering rule or a scope wider than their own struct.
   blocks on it unconditionally.
 - `WebRTCLeg.verified` is set only once the peer certificate matched the
   signalled fingerprint; the relay refuses media for a leg without it.
+- `config.Store` hands an asked reload to the watcher goroutine over an
+  unbuffered channel, so a request is either taken, and then answered, or not
+  made. Another channel, closed when `Watch` returns, releases the waiting
+  ones.
 - The config snapshot, the carrier snapshot, the switch pool, the public side
   set and the TLS certificate are atomic pointers to values that are replaced
   whole, so readers take no lock.
@@ -2685,8 +2709,9 @@ certificate is never verified as a chain: the browser's identity is its
 10 minutes (`tlsHolder.run`), and `tlsHolder.check` swaps the pair when the
 full chain differs. Open connections are untouched, and any load error keeps
 the previous certificate. The paths themselves are restart-only. Carrier TLS
-files are read in `edge.New` and in each reload that changes `edge.carriers`
-or `edge.carrier_sources` (§6.4); editing a `ca_file` alone reloads nothing.
+files are read in `edge.New`, in each reload that changes `edge.carriers`
+or `edge.carrier_sources` (§6.4) and in each reload that is asked for (§4.4);
+editing a `ca_file` alone loads nothing until then.
 HEP TLS files are read at startup only. On Linux Go loads the system roots
 once per process, so a change there needs a restart.
 
@@ -2837,7 +2862,7 @@ array, never `null`.
 | `/api/login` (**no auth**; POST) | takes JSON `{"password"}`, at most 4 KiB. **204** with `Set-Cookie: freesbc_session`; 401 with no `WWW-Authenticate` for a wrong password; 429 over the limiter's budget; 400 for a malformed or oversized body, which is not counted as a failure |
 | `/api/logout` (**no auth**; POST) | idempotent: deletes the session the cookie names, if any, and clears the cookie; always **204** |
 | `/metrics` (any method) | Prometheus text |
-| `/api/status` (any method) | `{"pid","config_path","version","started","ready","uptime_seconds","active_calls","ports":{"in_use","total"},"listeners":[…],"listener_info":[{"transport","bind","advertised","private","shared"}],"reload":{…}}`. `config_path` is absolute, symlinks not resolved; `ready` is true once the edge serves every socket (§4.3); the listeners are the sockets the edge bound, not the reloaded config's. In the single-IP layout the udp listener has `shared: true` and there is no private entry. `reload` is `{"last_ok","restart_required","last_error","last_error_at","sha256","failed_sha256","problems":[{"code","key","message","line"}],"watching"}` (§4.4): the times and `last_error` are null until they apply, and `sha256`, `failed_sha256` and a problem's `key` and `line` are left out without a value |
+| `/api/status` (any method) | `{"pid","config_path","version","started","ready","uptime_seconds","active_calls","ports":{"in_use","total"},"listeners":[…],"listener_info":[{"transport","bind","advertised","private","shared"}],"reload":{…}}`. `config_path` is absolute, symlinks not resolved; `ready` is true once the edge serves every socket (§4.3); the listeners are the sockets the edge bound, not the reloaded config's. In the single-IP layout the udp listener has `shared: true` and there is no private entry. `reload` is `{"last_ok","restart_required","last_error","last_error_at","sha256","failed_sha256","problems":[{"code","key","message","line"}],"watching","partial"}` (§4.4): the times and `last_error` are null until they apply, `sha256`, `failed_sha256` and a problem's `key` and `line` are left out without a value, and `partial` is there only, as `true`, when the failure is of a reload that was published and not fully applied |
 | `/api/calls` (any method) | array of `{"id","call_id","from","to","started","duration_seconds"}` (`CallItem`, `api.go`), unpaged and unsorted, `started` in the process's zone: the confirmed dialogs `active_calls` counts. `from`/`to`, caller first, are `edge:public` / `edge:private` for a client call and `carrier:<name>` / `switch:<ip:port>` for a carrier call |
 | `/api/tls` | `{"loaded": false}` when no listener loaded the `tls` pair; else `{"loaded": true,"subject","sans","issuer","not_before","not_after","key_type","key_size","key_curve","fingerprint_sha256","cert_file","key_file","loaded_at","listeners" (`tls`, `wss`, `admin`),"days_to_expiry" (truncated toward zero, negative once expired),"expired","expiring_soon" (under 30 days, not expired),"disk_differs","disk_error"}`. The two disk fields are the cached outcome of the edge's 10-minute check. Never the key or PEM |
 | `/api/registrations` | `?user=&limit=&offset=`: `{"items":[{"aor","user","transport","source","client"?,"expires_in" (seconds)}],"total","limit","offset"}`, sorted by AoR, source, transport, then the registration's Call-ID. `client` is present only for a client address a same-host proxy reported. `user` is a case-insensitive substring of the user part (at most 256 bytes); `limit` defaults to 100 and is clamped to 1000; a bad value is 400; `total` counts the matches. No Contact, token or Call-ID |
@@ -2928,7 +2953,7 @@ make a browser forget cached Basic credentials; closing it does.
 
 ### 13.5 Admin audit log
 
-Auth and drain events go to an in-memory ring (`audit.go`, 256 entries,
+Auth, drain and reload events go to an in-memory ring (`audit.go`, 256 entries,
 oldest dropped, lost on restart) and to one `admin audit` log line at Info
 with `type`, `source`, `result` and `at`.
 
@@ -2939,6 +2964,7 @@ with `type`, `source`, `result` and `at`.
 | `login_failed` | `bad_credentials` | credentials were presented and did not verify; a request with none is not an event |
 | `login_limited` | `rate_limited` | the limiter answered 429, **once per source and window**, so a locked-out source cannot flush the ring or flood the log |
 | `drain_on` / `drain_off` | `ok` | a `/api/drain` request that actually changed the mode |
+| `reload` | `ok` | a `POST /api/reload` the config watcher took, whatever the load gave; the reload log line has the outcome |
 
 `source` is the TCP peer's address (behind a reverse proxy, the proxy's) or
 `unix:uid=<n>` on the control socket. An event never carries the username,
@@ -2960,7 +2986,7 @@ polling.
 |---|---|---|
 | `switch_cooldown:<ip:port>` | `degraded`; `critical` when every `edge.switch` node is cooling (a retiring node is not counted, and its own condition stays `degraded`) | the node is in the cooldown table (30 s after it answered nothing) |
 | `carrier_dns:<name>` | `degraded` serving the last good set; `critical` with no address | the carrier's last lookup failed; `detail` is the DNS error. Literal-IP carriers never fail |
-| `config_reload_failed` | `degraded` | the file on disk was rejected and the previous snapshot keeps running |
+| `config_reload_failed` | `degraded` | the last reload was refused, over the file or a file it names, and the previous snapshot keeps running |
 | `config_restart_required` | `degraded` | `detail` lists the restart-only keys whose file value the process does not use. Cleared by a restart or by reverting the file |
 | `rtp_ports` | `degraded` from 90 % of the pairs in use, cleared only below 80 %; `critical` at 100 %, back to `degraded` only below 95 % | `edge.Server.PortStats` |
 | `shield_ban_cap` | `degraded` | a ban was refused at a table's cap; cleared after 60 s without another (`banCapQuiet`) |
@@ -3001,14 +3027,22 @@ local Unix stream socket carrying HTTP (`Server.controlHandler`, `server.go`;
 `controlsocket.go`). It runs behind `recoverMW` and `controlAuthMW`; the Host
 and Origin checks and the password do not apply on this door.
 
-**Routes.** Only the 16 read-only and drain routes; every other path answers
-**404**, including `/api/config/raw`, `/api/config/validate` and
+**Routes.** Only these 17, the read-only views, drain and reload; every other
+path answers **404**, including `/api/config/raw`, `/api/config/validate` and
 `/debug/pprof/`:
 
 - `/api/status`, `/api/calls`, `/api/registrations`, `/api/carrier-registrations`
 - `/api/shield/bans`, `/api/shield/offenders`, `/api/switch-nodes`, `/api/carriers`
 - `/api/tls`, `/api/audit`, `/api/health`, `/api/health/history`, `/api/config` (redacted), `/api/drain`
+- `/api/reload`
 - `/metrics`, `/healthz`
+
+`/api/reload` (`Server.handleReload`, `api.go`) is on this door only: the TCP
+listener answers it 404. It takes `POST` alone (405 otherwise), reads nothing
+from the request, and answers, when the load has ended, with the `reload`
+object of `/api/status` as that load left it. It lifts the server's 30 s write
+deadline, so a slow load is still answered. A process whose watcher has
+stopped answers at once with `watching: false`.
 
 **Peer credential check.** `credListener` reads the peer's effective uid once
 at accept (`readPeerCred`: `SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS;
@@ -3046,8 +3080,13 @@ the running instance to `ControlClient`. In the packaged layout
 `reload`, `drain`, `diag`, `calls`, `registrations` and `bans`. The response types
 it decodes are the ones the handlers encode; it reads at most 64 MiB of one
 answer (`maxControlResponseBytes`), and the lists page the two paged routes
-themselves (`readPages`, `app/runtimelist.go`). Every call re-evaluates the
-candidates and uses a process only when its `config_path` is the same file as `-c`
+themselves (`readPages`, `app/runtimelist.go`).
+`ControlClient.Reload` gives the answer the caller's
+time, not `--timeout`, and a request that may have reached the process is not
+sent again. It gives each candidate at most an equal share of what is left of
+that time to be identified in, so one that never answers does not hide the
+next. Every call re-evaluates the candidates and uses a
+process only when its `config_path` is the same file as `-c`
 (`os.SameFile`; a missing `-c` matches nothing). Across several failing
 candidates the error precedence is `instance_mismatch` > `permission_denied`
 > `no_response` > `not_running`.
@@ -3474,7 +3513,7 @@ Rows marked (config) are config keys; every other timer is a code constant.
 | `adminShutdownTimeout` (`controlsocket.go`) | 5 s | in-flight HTTP requests at shutdown, on both doors |
 | `controlProbeTimeout` (`controlsocket.go`) | 500 ms | liveness dial when checking whether an existing control socket file is stale |
 | `controlClientTimeout` (`controlclient.go`) | 5 s | default per-request timeout in `ControlClient` (`DialControl`) |
-| `runtimePoll` (`app/runtimectl.go`) | 200 ms | how often `--wait` of `status`, `reload` and `drain on`, and `--apply`, ask again |
+| `runtimePoll` (`app/runtimectl.go`) | 200 ms | how often `--wait` of `status` and `drain on`, and `--apply`, ask again, and `reload` tries to reach a process again |
 | admin auth-failure window | 1 min | 10 failures per source |
 | admin verified-credential memory | 1 h after last use | at most 16 entries |
 | `sessionIdleTimeout` (`admin/session.go`) | 30 min after the last request | an admin session cookie (§13.4) |
@@ -3486,7 +3525,8 @@ Rows marked (config) are config keys; every other timer is a code constant.
 A fatal error from the edge server or the admin server ends the process with
 exit code 1 (§4.2). The config watcher is **never** fatal: a dead one is
 logged and shows only as `"watching": false` in `reload` of `/api/status`, and
-reload stays off for the rest of the process. Panics are contained by the
+reload stays off for the rest of the process: `freesbc reload` answers
+`not_in_sync`. Panics are contained by the
 umbrellas in §11.5.
 
 ### 15.4 Specific convergence cases
@@ -3553,9 +3593,10 @@ dialog and immediately tears it down with `Server.ackThenBye`
 
 **Process and operations**
 
-- **No SIGHUP.** Reload is fsnotify-only.
-- **No listener rebinding on reload**, and no hot rotation of carrier or HEP
-  certificates (§12.5).
+- **No SIGHUP.** A reload is a file event or `freesbc reload` (§4.4).
+- **No listener rebinding on reload.** No certificate file is watched: a
+  renewed carrier file loads on `freesbc reload` or a carrier edit, a HEP one
+  only at startup (§12.5).
 - **No hot reload of the admin section**, including its password hash.
 - **No persistence and no clustering.** A restart drops every call, dialog,
   binding and ban; the shared state the switch pool depends on lives outside
