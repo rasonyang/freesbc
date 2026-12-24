@@ -599,7 +599,7 @@ hash its bytes to compare them with what the process loaded.
   is found. It bounds the whole command, also when the process accepts the
   connection and never answers; only `status`, once it has seen `ready`, reads
   the rest under `--timeout` alone. Without it `status` and `drain on` ask
-  once; `reload` always waits, 5 s by default.
+  once; `reload` always waits ([its rule](#freesbc-reload)).
 - A member a process does not send is never good news: without `ready` it is
   not ready, without `sha256` not in sync.
 
@@ -657,10 +657,16 @@ has its own check, and the `hep` files are read at startup only.
 | The load was refused, or published and not fully applied: `reload_failed` first, then the process's problems with their own codes, keys and lines. A refused load leaves the running configuration as it is, also when the YAML is the one it runs, and the health condition `config_reload_failed` stays until a reload succeeds | 6 |
 | `not_in_sync`: the process does not watch its file, so only a restart loads it; or it took the request and gave no answer in time, and may still load the file; or the file changed while it was being loaded | 6 |
 
-`--wait` bounds the whole command, 5 s by default; zero or less is a usage
-error. A process that cannot be reached is tried again until then. A request
-that may have reached the process is not sent again. `--timeout` bounds the
-status request that finds the process, not the load.
+`--wait` bounds the whole command, 5 s by default, or `--timeout` when that is
+longer and `--wait` is not given; zero or less is a usage error. A process that
+cannot be reached is tried again until then. A request that may have reached
+the process is not sent again. `--timeout` bounds the status request that finds
+the process, not the load. Each candidate socket has at most an equal share of
+`--wait` for that request.
+
+A refused load stays refused: a file event for the same bytes, such as one from
+a save just before the command, checks the carrier files the same way, until a
+reload succeeds.
 
 ### `freesbc drain`
 

@@ -37,17 +37,21 @@ const reloadDebounce = 200 * time.Millisecond
 // it changed, on this goroutine like any other, and answers with its outcome.
 // Once Watch has returned, AskReload answers ErrNotWatching.
 //
+// An asked reload that is refused stays refused: a later file event for the
+// same bytes, such as one still pending when the request was made, checks them
+// as the request did, until another reload is published.
+//
 // prepare, when not nil, is the pre-publish hook of the planes that apply a
 // reload themselves rather than reading the store (app passes the edge's).
 // It is called with a config that parsed and validated, before anything is
 // published, and must change nothing: an error fails the reload like a bad
-// file. asked says that AskReload wants this load, so that prepare reads
-// again what the file only names, also when no byte of it changed. On success
+// file. reread says to read again what the file only names, also when no byte
+// of it changed: AskReload wants this load, or refused these bytes. On success
 // the config is published and then apply, when not nil, is called from this
 // goroutine, one reload at a time. A panic in prepare fails the reload. After
 // a panic in apply the reload is recorded as published and then as failed,
 // because the plane may hold only part of the change until a restart.
-func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, prepare func(next *Config, asked bool) (apply func(), err error)) error {
+func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, prepare func(next *Config, reread bool) (apply func(), err error)) error {
 	// Also on an early return: a request must not wait for a loop that never
 	// starts.
 	defer store.stop()
@@ -95,14 +99,21 @@ func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, pre
 		}
 	}
 
+	// The sums of the bytes that an asked load refused since the last
+	// publish.
+	refused := map[string]bool{}
+
 	load := func(asked bool) {
 		cfg, sum, err := LoadSnapshot(abs)
 		var apply func()
 		if err == nil && prepare != nil {
 			err = noPanic("the config reload hook", func() (err error) {
-				apply, err = prepare(cfg, asked)
+				apply, err = prepare(cfg, asked || refused[sum])
 				return err
 			})
+			if err != nil && asked {
+				refused[sum] = true
+			}
 		}
 		if err != nil {
 			text, problems := reloadFailure(err)
@@ -116,6 +127,7 @@ func Watch(ctx context.Context, path string, store *Store, log *slog.Logger, pre
 				"settings", changed)
 		}
 		store.Replace(cfg)
+		clear(refused)
 		if apply != nil {
 			err = noPanic("applying the reload", func() error { apply(); return nil })
 		}

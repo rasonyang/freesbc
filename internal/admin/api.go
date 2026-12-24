@@ -269,6 +269,8 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// The answer comes when the load ends, however long that takes.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	result, err := s.deps.AskReload(r.Context())
 	if errors.Is(err, config.ErrNotWatching) {
 		st := s.deps.Reload()

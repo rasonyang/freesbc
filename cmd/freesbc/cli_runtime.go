@@ -121,12 +121,18 @@ func statusCmd(ctx *cliCtx) int {
 func reloadCmd(ctx *cliCtx) int {
 	fs := ctx.newFlagSet()
 	o := runtimeFlags(fs)
-	fs.DurationVar(&o.Wait, "wait", 5*time.Second, "time the whole command may take")
+	fs.DurationVar(&o.Wait, "wait", 5*time.Second, "time the whole command may take; a longer --timeout raises the default")
 	if exit, ok := ctx.parseRuntime(fs, o); !ok {
 		return exit
 	}
 	if o.Wait <= 0 {
 		return ctx.usageError("--wait must be positive", "")
+	}
+	// The default --wait does not cut a longer --timeout.
+	waitGiven := false
+	fs.Visit(func(f *flag.Flag) { waitGiven = waitGiven || f.Name == "wait" })
+	if !waitGiven {
+		o.Wait = max(o.Wait, o.Timeout)
 	}
 	res, warnings, err := app.Reload(context.Background(), *o)
 	if err != nil {

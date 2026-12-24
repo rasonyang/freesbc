@@ -340,6 +340,10 @@ a file event or asked for:
   load left, so the answer is never that of an earlier load of the same bytes.
   A request made before the watch is in place waits for it; once `Watch` has
   returned it is answered at once (`ErrNotWatching`).
+- **A refusal stays.** `Watch` keeps the SHA-256 of the bytes an asked load
+  refused until a load is published. A file event for such bytes, such as one
+  still pending when the request was made, calls the hook as an asked load does,
+  so it cannot publish what the request refused. Other bytes load as any edit.
 - One reload runs at a time, on the watcher goroutine: `LoadSnapshot`, then the
   pre-publish hook `Server.PrepareReload` (`edge.go`), which `app.Run` passes
   in because `config` imports nothing from this module, then `store.Replace`,
@@ -387,7 +391,8 @@ step.
 carrier view changed and nobody asked. A reload that was asked for builds the
 carrier view again in any case, because a tls carrier's files can change while
 the YAML does not; a file event does not, so a `shield` edit never fails over
-a PEM file. Otherwise it fails the reload when:
+a PEM file. The exception is an event for bytes that an asked reload refused
+(above). Otherwise it fails the reload when:
 
 - the candidate's four `edge` keys do not validate against `boot`
   (`config.ValidateReload`, `restart.go`): a node must not be the private
@@ -3029,7 +3034,8 @@ path answers **404**, including `/api/config/raw`, `/api/config/validate` and
 `/api/reload` (`Server.handleReload`, `api.go`) is on this door only: the TCP
 listener answers it 404. It takes `POST` alone (405 otherwise), reads nothing
 from the request, and answers, when the load has ended, with the `reload`
-object of `/api/status` as that load left it. A process whose watcher has
+object of `/api/status` as that load left it. It lifts the server's 30 s write
+deadline, so a slow load is still answered. A process whose watcher has
 stopped answers at once with `watching: false`.
 
 **Peer credential check.** `credListener` reads the peer's effective uid once
@@ -3070,7 +3076,9 @@ of one answer (`maxControlResponseBytes`), and the lists page the two paged
 routes themselves (`readPages`, `app/runtimelist.go`).
 `ControlClient.Reload` gives the answer the caller's
 time, not `--timeout`, and a request that may have reached the process is not
-sent again. Every call re-evaluates the candidates and uses a
+sent again. It gives each candidate at most an equal share of what is left of
+that time to be identified in, so one that never answers does not hide the
+next. Every call re-evaluates the candidates and uses a
 process only when its `config_path` is the same file as `-c`
 (`os.SameFile`; a missing `-c` matches nothing). Across several failing
 candidates the error precedence is `instance_mismatch` > `permission_denied`

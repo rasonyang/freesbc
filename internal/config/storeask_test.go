@@ -184,3 +184,62 @@ func TestAskReloadWithoutWatcher(t *testing.T) {
 		gone(t, s)
 	})
 }
+
+// A refused request is not undone by the event for the same bytes that is
+// still pending when it is made: that event checks them as the request did.
+// Other bytes load as any edit does, and so do these once the cause is gone.
+func TestAskReloadRefusalOutlivesFileEvent(t *testing.T) {
+	var gone atomic.Bool
+	gone.Store(true)
+	checks := make(chan bool, 16) // whether each load had to check
+	r := startReloadRig(t, minimalYAML, nil, func(_ *Config, check bool) (func(), error) {
+		checks <- check
+		if check && gone.Load() {
+			return nil, errors.New("a file it names is gone")
+		}
+		return nil, nil
+	})
+	running := r.store.Current()
+	edited := minimalYAML + "shield: { ban: 99m }\n"
+
+	// Asked inside the debounce.
+	r.write(t, edited)
+	first := askReload(t, r.store)
+	if first.LastError == "" || first.FailedSHA256 != Sum([]byte(edited)) || !<-checks {
+		t.Fatalf("status = %+v", first)
+	}
+	// The event is handled next. It leaves the state as the answer gave it.
+	if !<-checks {
+		t.Error("the pending event loaded the refused bytes unchecked")
+	}
+	st := r.wait(t, func(st ReloadStatus) bool { return st.LastError == "" || st.LastErrorAt.After(first.LastErrorAt) })
+	if st.LastError == "" || st.SHA256 != first.SHA256 || r.store.Current() != running {
+		t.Fatalf("the pending event published the refused bytes: %+v", st)
+	}
+
+	// The cause is gone: the same bytes, written again, load.
+	gone.Store(false)
+	r.write(t, edited)
+	r.wait(t, func(st ReloadStatus) bool { return st.LastError == "" && st.SHA256 == Sum([]byte(edited)) })
+
+	// The running bytes refused stay refused over a touch.
+	gone.Store(true)
+	for len(checks) > 0 {
+		<-checks
+	}
+	second := askReload(t, r.store)
+	<-checks
+	r.write(t, edited)
+	if !<-checks {
+		t.Error("a touch loaded the refused bytes unchecked")
+	}
+	r.wait(t, func(st ReloadStatus) bool { return st.LastError != "" && st.LastErrorAt.After(second.LastErrorAt) })
+
+	// Other bytes are an edit like any other.
+	other := minimalYAML + "shield: { ban: 98m }\n"
+	r.write(t, other)
+	r.wait(t, func(st ReloadStatus) bool { return st.LastError == "" && st.SHA256 == Sum([]byte(other)) })
+	if <-checks {
+		t.Error("an event for other bytes had to check")
+	}
+}

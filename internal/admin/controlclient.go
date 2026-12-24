@@ -121,7 +121,9 @@ func (c *ControlClient) Delete(ctx context.Context, path string, out any) error 
 // Reload asks the process to load its config file again and returns the
 // reload state that load left, or one with Watching false when the process
 // does not watch its file. Timeout bounds finding the process; the answer,
-// which comes when the load has ended, is bounded by ctx alone.
+// which comes when the load has ended, is bounded by ctx alone. Under a
+// deadline each candidate socket has at most an equal share of what is left to
+// be found in, so one that never answers does not hide the next.
 func (c *ControlClient) Reload(ctx context.Context) (StatusReload, error) {
 	var out StatusReload
 	err := c.send(ctx, http.MethodPost, "/api/reload", &out, true)
@@ -154,8 +156,12 @@ func (c *ControlClient) send(ctx context.Context, method, path string, out any, 
 	}
 
 	var bestErr *ControlError
-	for _, sock := range candidates {
-		attemptCtx, cancel := context.WithTimeout(ctx, c.timeout())
+	for i, sock := range candidates {
+		limit := c.timeout()
+		if deadline, ok := ctx.Deadline(); ok && long {
+			limit = min(limit, time.Until(deadline)/time.Duration(len(candidates)-i))
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, limit)
 		reqCtx := attemptCtx
 		if long {
 			reqCtx = ctx

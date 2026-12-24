@@ -1080,3 +1080,23 @@ func TestSwitchAddApply(t *testing.T) {
 	code, env := p.run(t, "switch", "add", "10.77.0.11:5060", "--apply")
 	wantApply(t, code, env, ExitOK, "", true, true)
 }
+
+// A --timeout longer than the default --wait is not cut to it; a --wait that
+// is given still bounds the command.
+func TestReloadLongTimeoutRaisesDefaultWait(t *testing.T) {
+	p := startStub(t)
+	writeFile(t, filepath.Dir(p.cfg), "freesbc.yaml", "public: {}\n")
+	sum := sumOf(t, p.cfg)
+	var load time.Duration
+	p.set(func() {
+		p.reload = config.ReloadStatus{SHA256: sum, Watching: true}
+		p.onAsk = func() { time.Sleep(load) }
+	})
+	p.set(func() { load = 5300 * time.Millisecond })
+	if code, env := p.run(t, "reload", "--timeout", "8s"); code != ExitOK {
+		t.Errorf("exit %d, %+v", code, env.Errors)
+	}
+	p.set(func() { load = time.Second })
+	code, env := p.run(t, "reload", "--timeout", "8s", "--wait", "300ms")
+	wantError(t, code, env, ExitNotApplied, "not_in_sync")
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -169,5 +170,60 @@ func TestControlClientReloadBounds(t *testing.T) {
 	}
 	if n := f.asked.Load(); n != 2 {
 		t.Errorf("asked %d times for two requests", n)
+	}
+}
+
+// A candidate that accepts and never answers takes only its share of the time
+// that bounds the command, so the process behind the next one is still found.
+func TestControlClientReloadHungFirstCandidate(t *testing.T) {
+	t.Setenv("FREESBC_CONTROL_SOCKET", "")
+	dir := shortSockDir(t)
+	cfgPath := writeDummyConfig(t, dir, "freesbc.yaml")
+
+	hung := filepath.Join(dir, "hung.sock")
+	ln, err := net.Listen("unix", hung) // never accepts: the dial queues
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	orig := defaultControlSocket
+	defaultControlSocket = hung
+	t.Cleanup(func() { defaultControlSocket = orig })
+
+	f := &reloadStub{out: config.ReloadStatus{SHA256: "a", Watching: true}}
+	beside := besideConfigSocket(cfgPath)
+	s := New(nil, nil, config.NewStore(mustCfg(t)), f.deps(), slog.New(slog.NewTextHandler(io.Discard, nil)), cfgPath)
+	s.SetControlSocket(beside)
+	startServerRun(t, s)
+	waitUnixStatus(t, beside)
+
+	// Timeout is not below what is left for the whole request.
+	cli := DialControl(cfgPath, "")
+	cli.Timeout = time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if st, err := cli.Reload(ctx); err != nil || st.SHA256 != "a" {
+		t.Errorf("Reload = %+v, %v", st, err)
+	}
+}
+
+// The answer comes when the load ends, which may be after the server's write
+// timeout: this route lifts it.
+func TestControlReloadOutlivesWriteTimeout(t *testing.T) {
+	f := &reloadStub{delay: 400 * time.Millisecond, out: config.ReloadStatus{SHA256: "a", Watching: true}}
+	s := New(nil, nil, config.NewStore(mustCfg(t)), f.deps(), slog.New(slog.NewTextHandler(io.Discard, nil)), "")
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(s.handleReload))
+	srv.Config.WriteTimeout = 100 * time.Millisecond
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	resp, err := srv.Client().Post(srv.URL, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"sha256":"a"`) {
+		t.Errorf("answer = %d %q, %v", resp.StatusCode, body, err)
 	}
 }

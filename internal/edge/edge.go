@@ -349,9 +349,10 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 // PrepareReload is config.Watch's pre-publish hook, which app wires: it
 // readies the edge for a candidate config whose edge.switch,
 // edge.switch_carrier_port, edge.carriers or edge.carrier_sources differ from
-// the ones it runs. A reload that was asked for loads every tls carrier's
-// ca_file and client pair again also when none differs: the watcher does not
-// see those files. It checks them against the restart-only settings the
+// the ones it runs. With reread, which the watcher sets for a reload that was
+// asked for and for the bytes such a reload refused, it loads every tls
+// carrier's ca_file and client pair again also when none differs: the watcher
+// does not see those files. It checks them against the restart-only settings the
 // process started with. It changes nothing: an error fails the reload and the
 // edge keeps its switches and carriers. apply, called once the config is
 // published, makes new out-of-dialog requests follow the new switches and
@@ -359,10 +360,10 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 // routed by, a removed node retires while it is in use, a removed carrier's
 // connection and registrations end on their own, and an open connection keeps
 // the certificates of its handshake. apply is nil when none of the keys
-// changed and nobody asked.
-func (s *Server) PrepareReload(next *config.Config, asked bool) (apply func(), err error) {
+// changed and reread is false.
+func (s *Server) PrepareReload(next *config.Config, reread bool) (apply func(), err error) {
 	cur := s.carriers.snapshot()
-	carriers := asked || !slices.Equal(cur.carriers, next.CarrierList()) || !slices.Equal(cur.extra, next.CarrierSourceNets())
+	carriers := reread || !slices.Equal(cur.carriers, next.CarrierList()) || !slices.Equal(cur.extra, next.CarrierSourceNets())
 	nodes := switchEndpoints(next)
 	// Only the watcher changes the live nodes, so they cannot change
 	// between here and apply.
