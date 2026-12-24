@@ -5,15 +5,16 @@ description: Operate an installed FreeSBC edge SIP/WebRTC session border control
 
 # Operating FreeSBC
 
-FreeSBC is a stateful SIP proxy between the public internet and one SIP switch (FreeSWITCH or Asterisk) on a private LAN. This skill is for running an install that already exists; `freesbc skill` prints the version that matches the installed build. The doc names below are files in https://github.com/rasonyang/freesbc/blob/main/docs/ (`cli.md`: every command and flag; `config.md`: every key).
+FreeSBC is a stateful SIP proxy between the public internet and one SIP switch (FreeSWITCH or Asterisk) on a private LAN. `freesbc skill` prints the version that matches the installed build. Docs named below are in https://github.com/rasonyang/freesbc/blob/main/docs/ (`cli.md`: every command and flag; `config.md`: every key).
 
-Scope: FreeSBC does only what the edge alone can do, or the switch cannot do well behind it. What the switch already does well (per-carrier limits, call duration caps, toll-fraud rules, CDR, line failover) stays on the switch ("Scope rule" in `edge.md`): for such a request, say so and point at the switch.
+Scope: what the switch already does well (carrier accounts, per-carrier limits, duration caps, toll-fraud rules, CDR, line failover) stays on the switch ("Scope rule" in `edge.md`): for those, say so.
 
 ## Rules
 
 - Change the config only with `freesbc config`, `carrier` and `switch`. Never write, copy, move or restore the YAML file yourself. The running process loads the file as soon as a command writes it. `freesbc run` is the service itself: never run it by hand. If the service is stopped, ask the person, then `systemctl start freesbc`.
 - Always pass `-c` (packaged: `/etc/freesbc/freesbc.yaml`) and `--json`. Run as root; `diag`, `status`, `reload`, `drain`, `calls`, `registrations` and `bans` also work as the `freesbc` user. After `sudo`, give the full path (`/usr/local/bin/freesbc`): not every `sudo` searches that directory.
 - If the config uses `${VAR}` (error `env_undefined`), add `--env-file /etc/freesbc/freesbc.env` to `diag`, `check`, `config`, `carrier` and `switch`. Never open that file.
+- The switch must not trust FreeSBC's IP (`private.ip`) on the client port (`edge.switch`): client calls come from it too, so trust lets them bypass digest authentication. The switch's firewall must admit that IP. Only a separate carrier port (`edge.switch_carrier_port`) may skip authentication ("Switch-side requirements" in `edge.md`).
 - Read the config with `config get KEY`, `carrier list`, `carrier get NAME`, `carrier source list` and `switch list`. Ask the running process:
 
 ```sh
@@ -22,7 +23,7 @@ freesbc reload -c /etc/freesbc/freesbc.yaml --json   # loads the file again, car
 freesbc calls -c /etc/freesbc/freesbc.yaml --json --limit 100000 | jq -c 'if .ok then [.result.items[] | select(.from == "carrier:NAME" or .to == "carrier:NAME")] | {total: length, longest: .[:20]} else . end'   # one carrier. registrations, bans: 20 entries without --limit, read truncated
 ```
 
-**When something is wrong, run `freesbc diag -c /etc/freesbc/freesbc.yaml --json` first**, before any other look: read `result.findings`, then `config` and `runtime`. For a failed or dropped call then read `journalctl -u freesbc`: a confirmed call ends with one `call ended` line (`reason`, `terminated_by`), a call that never connected has `invite failed`. Then use the symptom table in `troubleshooting.md`.
+**When something is wrong, run `freesbc diag -c /etc/freesbc/freesbc.yaml --json` first**: read `result.findings`, then `config` and `runtime`. For a failed or dropped call then read `journalctl -u freesbc`: a confirmed call ends with one `call ended` line (`reason`, `terminated_by`), a call that never connected has `invite failed`. Then use the symptom table in `troubleshooting.md`.
 
 ## Change
 
@@ -59,7 +60,7 @@ freesbc config set 'shield.rate_limit=10/s per_ip' -c /etc/freesbc/freesbc.yaml 
 freesbc config set 'shield.rate_limit=10/s per_ip' -c /etc/freesbc/freesbc.yaml --apply --json
 ```
 
-Exit 0 and `result.reload.applied` true: the change is live. To undo the rate limit, set the old `value` again, or `config unset shield.rate_limit` if `set` was false. The switch side of a carrier is the person's to change: it uses FreeSBC as outbound proxy and does not trust FreeSBC's IP on the client port ("Switch-side requirements" in `edge.md`; single-IP host: `single-ip-carrier.md`). Carrier accounts and failover live on the switch.
+Exit 0 and `result.reload.applied` true: the change is live. To undo the rate limit, set the old `value` again, or `config unset shield.rate_limit` if `set` was false. The switch side of a carrier is the person's: FreeSBC is its outbound proxy (`edge.md`; single-IP host: `single-ip-carrier.md`).
 
 ## Restart
 
