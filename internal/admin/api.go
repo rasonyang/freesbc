@@ -139,20 +139,32 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// CallItem is one entry of the /api/calls array, also decoded by
+// ControlClient. Started is in the zone of the process. The fields are in the
+// order of their members, as a map would write them.
+type CallItem struct {
+	CallID          string `json:"call_id"`
+	DurationSeconds int    `json:"duration_seconds"`
+	From            string `json:"from"`
+	ID              string `json:"id"`
+	Started         string `json:"started"`
+	To              string `json:"to"`
+}
+
 // handleCalls always writes a JSON array, never null.
 func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
-	out := []map[string]any{}
+	out := []CallItem{}
 	if s.deps.Calls != nil {
 		for _, c := range s.deps.Calls() {
 			start := time.Unix(0, c.StartUnixNano)
-			out = append(out, map[string]any{
-				"id":               c.ID,
-				"call_id":          c.CallID,
-				"from":             c.FromPeer,
-				"to":               c.ToPeer,
-				"started":          start.Format(time.RFC3339),
-				"duration_seconds": int(now.Sub(start).Seconds()),
+			out = append(out, CallItem{
+				CallID:          c.CallID,
+				DurationSeconds: int(now.Sub(start).Seconds()),
+				From:            c.FromPeer,
+				ID:              c.ID,
+				Started:         start.Format(time.RFC3339),
+				To:              c.ToPeer,
 			})
 		}
 	}
