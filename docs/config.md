@@ -214,7 +214,7 @@ An entry must equal the `host[:port]` the switch puts in the Request-URI (FreeSW
 - A changed `host`, `transport` or `srtp` applies to new calls. A changed file set applies to the next connection FreeSBC dials to that carrier; an open one is kept. An unchanged DNS-named carrier keeps its cached addresses.
 - Nothing live is torn down. A call through a removed or changed carrier keeps the route, carrier name and SRTP policy it was set up with until it ends. A removed or moved carrier's `tcp` or `tls` connection is not dialed again and closes once idle, and its carrier registrations expire on their own.
 - An address the file no longer makes a carrier source (a removed or moved carrier's, a removed `carrier_sources` entry) is an ordinary public source at once: `shield.rate_limit`, strikes, bans and admission apply to it, so its new INVITEs are dropped as `invite_not_admitted`. Each such drop is an admission strike, so a removed carrier that keeps sending new requests is banned once it passes `shield.admission_ban`. Every read from a banned address is dropped before parsing, so the signaling of its calls still up (a BYE, a re-INVITE, its responses to the switch) is lost too, and a stream connection from it is closed. Stop the carrier's traffic, or let its calls drain, before removing it. An address a reload adds is a carrier source at once, and an existing IP ban no longer applies to it.
-- Editing a PEM file, or saving the file with these two keys unchanged, loads nothing. To apply a renewed `ca_file` or client pair without a restart, write it under a new path and point the key at it.
+- FreeSBC watches no certificate file, and saving the config with these two keys unchanged reads none. After replacing a `ca_file` or a client pair, or putting a missing one in place, run [`freesbc reload`](cli.md#freesbc-reload): it loads the files of every `tls` carrier again, so one bad file refuses the whole reload, with a message naming its carrier. The next connection FreeSBC dials uses the new files; an open one is kept.
 
 #### `edge.srtp`
 
@@ -275,7 +275,7 @@ A UDP scanner verdict bans only the exact source socket for at most one minute, 
 
 ### `admin`
 
-Optional. The section being present enables the HTTP API, `/metrics` and the WebUI. Without it the local control socket still serves the read-only views and `/api/drain` ([`design.md` §13.8](design.md#138-control-socket)).
+Optional. The section being present enables the HTTP API, `/metrics` and the WebUI. Without it the local control socket still serves the read-only views, `/api/drain` and `/api/reload`, which is on that socket alone ([`design.md` §13.8](design.md#138-control-socket)).
 
 | Key | Default | Rules |
 |---|---|---|
@@ -395,7 +395,7 @@ There is no password key: HOMER 11 ignores the HEP auth key. The sender dials on
 
 ## Reload classes
 
-`config.Watch` watches the file's parent directory (200 ms debounce, symlink-aware) and publishes each valid file as an immutable snapshot. An invalid file, or one whose switch nodes or carriers the running edge cannot take (see [`edge.switch`](#edgeswitch) and [`edge.carriers`](#edgecarriers)), is logged and the previous snapshot stays. The running process never writes the file. Edit it with `freesbc config`, `freesbc carrier` and `freesbc switch` ([cli.md](cli.md#editing-the-config-file)) or by hand (run `freesbc check` first), and the watcher does the reload.
+`config.Watch` watches the file's parent directory (200 ms debounce, symlink-aware) and publishes each valid file as an immutable snapshot. An invalid file, or one whose switch nodes or carriers the running edge cannot take (see [`edge.switch`](#edgeswitch) and [`edge.carriers`](#edgecarriers)), is logged and the previous snapshot stays. The running process never writes the file. Edit it with `freesbc config`, `freesbc carrier` and `freesbc switch` ([cli.md](cli.md#editing-the-config-file)) or by hand (run `freesbc check` first), and the watcher does the reload. `freesbc reload` asks for one without an edit.
 
 | Setting | Class |
 |---|---|
@@ -409,7 +409,7 @@ There is no password key: HOMER 11 ignores the HEP auth key. The sender dials on
 
 A reload that edits a restart-only setting is still published, so its hot settings apply, and logs a warning listing the changed keys. The running process keeps its startup values for the restart-only settings until it restarts.
 
-To change a hot key and know that it is live, add `--apply`: `freesbc config set shield.ban=2h --apply` exits 0 only when the running process has loaded the change, and refuses a restart-only key before it writes anything ([cli.md](cli.md#--apply-is-the-change-live)). After an edit by hand, `freesbc reload` says whether the process has loaded the file on disk ([cli.md](cli.md#freesbc-reload)). The same state is the `reload` object of `GET /api/status` ([fields](design.md#133-admin-http-api)), banners on every WebUI tab, the health conditions `config_reload_failed` and `config_restart_required`, and the metrics `freesbc_config_reload_failed` (0 or 1) and `freesbc_config_restart_required` (count of pending keys).
+To change a hot key and know that it is live, add `--apply`: `freesbc config set shield.ban=2h --apply` exits 0 only when the running process has loaded the change, and refuses a restart-only key before it writes anything ([cli.md](cli.md#--apply-is-the-change-live)). `freesbc reload` makes the process load the file again, carrier certificates included, and says how that went ([cli.md](cli.md#freesbc-reload)); `freesbc status` asks without loading. The same state is the `reload` object of `GET /api/status` ([fields](design.md#133-admin-http-api)), banners on every WebUI tab, the health conditions `config_reload_failed` and `config_restart_required`, and the metrics `freesbc_config_reload_failed` (0 or 1) and `freesbc_config_restart_required` (count of pending keys).
 
 ## Constants
 
