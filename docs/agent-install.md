@@ -65,7 +65,7 @@ The test: one non-loopback interface address and a public address that is not on
 
 Pick the path by the preflight result. Use the confirmed values; the examples use `10.77.0.10:5060` for the switch, `10.77.0.2` for `private.ip`, `203.0.113.7` for `public.ip` and `172.31.5.10` for `public.bind`.
 
-**Path A: service path (Linux, systemd running, root).** Setting all three of `FREESBC_SWITCH`, `FREESBC_PRIVATE_IP` and `FREESBC_PUBLIC_IP` makes the script write `/etc/freesbc/freesbc.yaml` with `freesbc init`, set it to `root:freesbc` mode 0640 and run `freesbc check` on it. `FREESBC_PUBLIC_BIND`, `FREESBC_UDP_PORT` and `FREESBC_RTP` (`FIRST-LAST`) are read by that `init` as well; always set `FREESBC_PUBLIC_BIND`. If the default `rtp` range does not fit the window the firewall admits, pass a range inside that window as `FREESBC_RTP` now instead of editing the YAML later.
+**Path A: service path (Linux, systemd running, root).** Setting all three of `FREESBC_SWITCH`, `FREESBC_PRIVATE_IP` and `FREESBC_PUBLIC_IP` makes the script write `/etc/freesbc/freesbc.yaml` with `freesbc init`, set it to `root:freesbc` mode 0640 and run `freesbc check` on it. `FREESBC_PUBLIC_BIND`, `FREESBC_UDP_PORT` and `FREESBC_RTP` (`FIRST-LAST`) are read by that `init` as well; always set `FREESBC_PUBLIC_BIND`. If the default `rtp` range does not fit the window the firewall admits, pass a range inside that window as `FREESBC_RTP` now instead of changing it later.
 
 ```sh
 curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install.sh |
@@ -89,36 +89,54 @@ Add `FREESBC_VERSION=vX.Y.Z` to pin a release. With `cosign` installed the scrip
 
 ## WSS and TLS
 
-`init` has no flags for WSS, TLS, `edge.listen.ws`, `edge.switch_carrier_port` or carriers: add what the deployment needs by hand to the file `init` wrote, following [config.md](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#tls) and [edge.listen](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#edgelisten), then run `check` again:
+`init` has no flags for WSS, TLS, `edge.listen.ws` or carriers. Add what the deployment needs to the file `init` wrote with `freesbc config set`, never by hand. Nothing runs yet, so the commands on this page take no `--apply`: the first start reads the file. On a host where FreeSBC already runs, do not use these commands as written; follow the skill (`freesbc skill`). Each command validates the whole file and writes nothing on an error; `--dry-run` shows the person the diff first. Use the `-c` path of the file you wrote.
 
-- add `wss: 443` (or another port) and/or `tls: 5061` under `edge.listen`; add `ws: <port>` only when a TLS-terminating reverse proxy on this host forwards to it (see [Behind a reverse proxy on the same host](https://github.com/rasonyang/freesbc/blob/main/docs/edge.md#behind-a-reverse-proxy-on-the-same-host));
-- add the top-level `tls` section with `cert` and `key` paths, for example under `/etc/freesbc/`.
+The listeners and the certificate go in one command, because one without the other does not validate:
 
-A port below 1024 works: the unit grants `CAP_NET_BIND_SERVICE`. The person places the certificate and key files, and they must be readable by the `freesbc` group (`root:freesbc`, mode 0640). Do not change the owner or mode of the person's files yourself: tell the person the command, or ask and run it only after a yes. The key never passes through the conversation: do not ask for it, do not `cat` it, and refer to it by path only. Then run `freesbc check -c /etc/freesbc/freesbc.yaml`; `check --deploy` in the next step opens the files.
+```sh
+sudo freesbc config set edge.listen.wss=443 \
+  tls.cert=/etc/freesbc/tls.crt tls.key=/etc/freesbc/tls.key \
+  -c /etc/freesbc/freesbc.yaml
+```
+
+For TLS phones set `edge.listen.tls=5061` in the same way. Set `edge.listen.ws` only when a TLS-terminating reverse proxy on this host forwards to it (see [Behind a reverse proxy on the same host](https://github.com/rasonyang/freesbc/blob/main/docs/edge.md#behind-a-reverse-proxy-on-the-same-host)). The keys are in [config.md](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#tls) and [edge.listen](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#edgelisten).
+
+A port below 1024 works: the unit grants `CAP_NET_BIND_SERVICE`. The person places the certificate and key files, and they must be readable by the `freesbc` group (`root:freesbc`, mode 0640). Do not change the owner or mode of the person's files yourself: tell the person the command, or ask and run it only after a yes. The key never passes through the conversation: do not ask for it, do not `cat` it, and refer to it by path only. `check --deploy` in [Verify and start](#verify-and-start) opens the files.
 
 ## Carrier trunk
 
-For a trunk that authenticates by the sender's IP address and has no registration, add one literal entry to `edge.carriers` in the file `init` wrote (`198.51.100.20:5060` is an example value):
+For a trunk that authenticates by the sender's IP address and has no registration, add one carrier (`carrier-a` and `198.51.100.20:5060` are example values):
 
-```yaml
-edge:
-  carriers:
-    carrier-a: 198.51.100.20:5060
-  switch_carrier_port: 5080   # only if the switch takes carrier traffic on a port other than its edge.switch port
+```sh
+sudo freesbc carrier add carrier-a --host 198.51.100.20:5060 -c /etc/freesbc/freesbc.yaml
 ```
 
-- The switch's gateway for this carrier uses FreeSBC's private side as its outbound proxy, and the Request-URI host and port it writes must equal the `edge.carriers` entry byte for byte (`198.51.100.20:5060` here). That equality is what routes the request to a carrier; anything else from the switch is 404. The gateway is the switch's configuration: you print what is needed and the person applies it (see [Ports and the switch](#ports-and-the-switch)).
-- Carrier traffic to the switch arrives on `edge.switch_carrier_port` of each `edge.switch` node. Unset, it is that node's own `edge.switch` port, and client traffic uses that port too. FreeSWITCH's usual split is the authenticated `internal` profile (5060) for clients and the `external` profile (5080) for carriers; then set `switch_carrier_port: 5080`. Ask the person which port the switch's carrier profile listens on.
-- A literal entry makes that IP a carrier source on that entry's transport, and FreeSBC answers the carrier's own OPTIONS itself (`200`, or `503` with `Retry-After: 30` while draining), so the carrier's health check needs nothing from the switch.
+Only if the switch takes carrier traffic on a port other than its `edge.switch` port:
+
+```sh
+sudo freesbc switch update --carrier-port 5080 -c /etc/freesbc/freesbc.yaml
+```
+
+Exit 4 with code `risk` means nothing was written: tell the person the risk, and add `--confirm-risk` with the code only if they agree.
+
+- The switch's gateway for this carrier uses FreeSBC's private side as its outbound proxy, and the Request-URI host and port it writes must equal the `--host` value byte for byte (`198.51.100.20:5060` here). That equality is what routes the request to a carrier; anything else from the switch is 404. The gateway is the switch's configuration: you print what is needed and the person applies it (see [Ports and the switch](#ports-and-the-switch)).
+- Carrier traffic to the switch arrives on `edge.switch_carrier_port` of each `edge.switch` node. Unset, it is that node's own `edge.switch` port, and client traffic uses that port too. FreeSWITCH's usual split is the authenticated `internal` profile (5060) for clients and the `external` profile (5080) for carriers; then use `--carrier-port 5080`. Ask the person which port the switch's carrier profile listens on.
+- A literal address makes that IP a carrier source on that carrier's transport, and FreeSBC answers the carrier's own OPTIONS itself (`200`, or `503` with `Retry-After: 30` while draining), so the carrier's health check needs nothing from the switch.
 - Ask the carrier to send to `public.ip` and the SIP port, and the person to open that port and the `rtp` range to the carrier's addresses.
 
-Details: [`edge.carriers`](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#edgecarriers), [`edge.switch_carrier_port`](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#edgeswitch_carrier_port) and [Switch-side requirements](https://github.com/rasonyang/freesbc/blob/main/docs/edge.md#switch-side-requirements). A DNS-named carrier, a registering carrier and tcp or tls carriers add rules in those pages. For the single-IP layout, follow [single-ip-carrier.md](https://github.com/rasonyang/freesbc/blob/main/docs/single-ip-carrier.md) instead. Then run `freesbc check` again and continue with [Verify and start](#verify-and-start).
+Details: [`edge.carriers`](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#edgecarriers), [`edge.switch_carrier_port`](https://github.com/rasonyang/freesbc/blob/main/docs/config.md#edgeswitch_carrier_port), [`freesbc carrier`](https://github.com/rasonyang/freesbc/blob/main/docs/cli.md#freesbc-carrier) and [Switch-side requirements](https://github.com/rasonyang/freesbc/blob/main/docs/edge.md#switch-side-requirements). A DNS-named carrier, a registering carrier and tcp or tls carriers add rules in those pages. For the single-IP layout, follow [single-ip-carrier.md](https://github.com/rasonyang/freesbc/blob/main/docs/single-ip-carrier.md) instead. Then continue with [Verify and start](#verify-and-start).
 
 ## Secrets
 
 - `admin.password_hash`, TLS private keys and any password never appear in the conversation, in a command you write or in a log. `freesbc check --env-file /etc/freesbc/freesbc.env` reads the file without printing any value.
 - A config written by `install.sh` or by `init` without a terminal has no `admin:` section. The WebUI and `/metrics` need it; `freesbc status`, `reload` and `drain` do not.
-- To add it, the person runs `freesbc hash-password` themselves (it prompts twice without echo) and puts the result in `/etc/freesbc/freesbc.env` as a `KEY=value` line (`root:freesbc`, mode 0640; see [Environment file](https://github.com/rasonyang/freesbc/blob/main/docs/install.md#environment-file)). You add to the YAML only the reference, for example `password_hash: "${FREESBC_ADMIN_HASH}"` under `admin` with `listen: 127.0.0.1:8080`, and check it with `--env-file /etc/freesbc/freesbc.env`.
+- To add it, the person runs `freesbc hash-password` themselves (it prompts twice without echo) and puts the result in `/etc/freesbc/freesbc.env` as a `KEY=value` line (`root:freesbc`, mode 0640; see [Environment file](https://github.com/rasonyang/freesbc/blob/main/docs/install.md#environment-file)). You write only the reference, in single quotes so that the shell does not expand it:
+
+  ```sh
+  sudo freesbc config set admin.listen=127.0.0.1:8080 'admin.password_hash=${FREESBC_ADMIN_HASH}' \
+    --env-file /etc/freesbc/freesbc.env -c /etc/freesbc/freesbc.yaml
+  ```
+
 - `admin` is restart-only. On a host with live calls that is a restart the person decides on; on a fresh install it takes effect at the first start.
 
 ## Verify and start
@@ -126,7 +144,14 @@ Details: [`edge.carriers`](https://github.com/rasonyang/freesbc/blob/main/docs/c
 1. `sudo -u freesbc /usr/local/bin/freesbc check --deploy --local-addresses -c /etc/freesbc/freesbc.yaml` (use the binary path the script printed; add `--env-file /etc/freesbc/freesbc.env` when the config uses `${VAR}`). Running as the `freesbc` user proves the service can read the config and the TLS files. The check opens the TLS pair, carrier CA files and HEP files, prints each certificate's subject, SANs, issuer and not-after (expired is an error, under 30 days a warning), confirms `public.bind` and `private.ip` are on this host, and binds no configured port. It exits 1 on any failure.
 2. Read the NAT section of its output. `NAT mode ... REQUIRED forwards` lists the ports the provider's NAT must forward. It also prints a note, which is not an error, for each UDP socket buffer cap below the request; see [Failures](#failures).
 3. Report the result to the person: the check output, the ports ([Ports and the switch](#ports-and-the-switch)), and what is left. Ask: "May I enable and start FreeSBC now?"
-4. Only after a yes: `systemctl enable --now freesbc`, then `journalctl -u freesbc -n 50 --no-pager`. A healthy start logs `media planes ready`, `freesbc started` and then `edge proxy listening` (with `advertised` and `bind` lists). Only `edge proxy listening` proves the sockets are bound: a start that fails logs the first two as well, then `edge proxy exited` at Error with the cause, and exits 1. systemd retries every 5 s: read the error in the journal and report it, do not wait for a retry to succeed.
+4. Only after a yes, start it and ask the process whether it is up:
+
+   ```sh
+   sudo systemctl enable --now freesbc
+   sudo freesbc status -c /etc/freesbc/freesbc.yaml --wait 60s
+   ```
+
+   Exit 0 means every SIP socket is bound; read the `health` and `config` lines too. On any other exit read `journalctl -u freesbc -n 50 --no-pager`. A healthy start logs `media planes ready`, `freesbc started` and then `edge proxy listening` (with `advertised` and `bind` lists). Only `edge proxy listening` proves the sockets are bound: a start that fails logs the first two as well, then `edge proxy exited` at Error with the cause, and exits 1. systemd retries every 5 s: read the error in the journal and report it, do not wait for a retry to succeed.
 5. First registration. When a phone registers, the log has `registration accepted aor=... transport=... public_remote=...` at Info. A challenge is Debug only. A failure is `registration rejected` with `status=`. See [Troubleshooting](https://github.com/rasonyang/freesbc/blob/main/docs/troubleshooting.md) for calls that connect and then drop.
 6. First call. A call from a client to the switch logs `proxying INVITE upstream` (`direction=public->private`); from the switch to a client, `proxying INVITE to client`; from the switch to a carrier, `proxying INVITE to carrier`. A browser call adds `webrtc media established`. One `call ended` line with `reason` and `terminated_by` closes each confirmed call, and a call that never connected writes `invite failed` instead. The person places the calls; you read the log.
 
@@ -182,7 +207,7 @@ The steps, each optional after the first, are in [Uninstall](https://github.com/
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| `freesbc-install: keeping the existing /etc/freesbc/freesbc.yaml`, or `freesbc: <path> already exists; refusing to overwrite` | A config is already there; neither the script nor `init` replaces one. | Keep it. Run `check` on it and report; edit it only if the person asks. |
+| `freesbc-install: keeping the existing /etc/freesbc/freesbc.yaml`, or `freesbc: <path> already exists; refusing to overwrite` | A config is already there; neither the script nor `init` replaces one. | Keep it. Run `check` on it and report; change it only if the person asks, with the commands of the skill (`freesbc skill`). |
 | `freesbc-install: systemd is not running; skipping the service setup` or `not root; skipping the service setup` | The service step did not run, and `FREESBC_SWITCH` and the others were ignored. | Tell the person what was skipped. Run `freesbc init` with flags (Path B), or have the person re-run the script with `sudo`. |
 | `proxy: public.bind <ip> is not assigned to any local interface` (same for `private.ip`; from `check --deploy --local-addresses` and `run`) | The address is not on this host. Behind a NAT `public.bind` is the host's own private address, not `public.ip`. | Compare with `ip -br addr`; correct the key with the person. |
 | `private.ip: "<ip>" must differ from public.bind; the two sides need separate sockets`, or `init: private.ip and public.bind are both <ip>: FreeSBC needs two addresses ...` | One address on both sides with no NAT (`public.ip` equals `public.bind`). | Add a second IP or NIC (a VLAN or loopback alias works for the private side), or confirm whether the host is behind a 1:1 NAT. |
