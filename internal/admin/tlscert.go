@@ -29,8 +29,9 @@ type tlsRecord struct {
 	diskError   string
 }
 
-// tlsBody is the /api/tls response when a leaf is loaded.
-type tlsBody struct {
+// TLSResponse is the /api/tls response when a leaf is loaded. Without one the
+// route sends loaded alone, which decodes into it too.
+type TLSResponse struct {
 	Loaded bool `json:"loaded"`
 
 	Subject     string   `json:"subject,omitempty"`
@@ -93,9 +94,9 @@ func expiry(c *x509.Certificate, now time.Time) (days int, expired, soon bool) {
 }
 
 // body uses cached state only; it reads no file.
-func (r *tlsRecord) body(now time.Time) tlsBody {
+func (r *tlsRecord) body(now time.Time) TLSResponse {
 	c := r.leaf
-	b := tlsBody{
+	b := TLSResponse{
 		Loaded:      true,
 		Subject:     c.Subject.CommonName,
 		Issuer:      c.Issuer.String(),

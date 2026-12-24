@@ -226,7 +226,7 @@ func TestControlSocketNoAdminSection(t *testing.T) {
 		t.Fatalf("unexpected health: %+v", h)
 	}
 
-	var tlsResp tlsBody
+	var tlsResp TLSResponse
 	if err := cli.Get(ctx, "/api/tls", &tlsResp); err != nil {
 		t.Fatalf("GET /api/tls: %v", err)
 	}

@@ -58,7 +58,7 @@ lists what that covers and where each lives).
 | SDP codec intersection and body construction | SDP parsing: `pion/sdp/v3` |
 | In-memory ban table, rate limiting, scanner signatures | (there is no kernel-level ban enforcement) |
 | Config schema, validation, atomic hot-swap | YAML parsing: `goccy/go-yaml`; file-change notification: `fsnotify` |
-| Admin HTTP API, WebUI, metric collection | Metric exposition: `prometheus/client_golang` |
+| Admin HTTP API, WebUI, metric collection | Metric exposition: `prometheus/client_golang`; its parsing for `diag`: `prometheus/common/expfmt` |
 
 ### 1.3 Explicit structural properties
 
@@ -233,6 +233,13 @@ to the design:
   before the write and then, with the file unlocked,
   until it reports the hash of the written bytes (`applier`,
   `internal/app/runtimectl.go`).
+- `diag` (`app.Diag`, `internal/app/diag.go`) reads the file and, over the
+  control socket, the process. It asks each socket path once for the status,
+  talks to the first that runs the file, and after a request that gets no
+  answer asks nothing more. A path that does not answer is a finding also when
+  another one answers or runs another file. It exits 0 with what it could not read as findings,
+  and cuts its lists until the JSON line is at most 16 KiB. `/metrics` is the
+  one route it reads as text (`ControlClient.GetText`).
 - `calls`, `registrations` and `bans` (`app.Calls`, `app.Registrations`,
   `app.Bans`, `internal/app/runtimelist.go`) read the tables over the control
   socket; the order, the `--limit` cut and the conversion of `started` to UTC
@@ -3071,9 +3078,10 @@ the running instance to `ControlClient`. In the packaged layout
 `/run/freesbc` is owned by the service under root-only `/run`.
 
 **Client.** `ControlClient` (`controlclient.go`) serves `freesbc status`,
-`reload`, `drain`, `calls`, `registrations` and `bans`; it reads at most 64 MiB
-of one answer (`maxControlResponseBytes`), and the lists page the two paged
-routes themselves (`readPages`, `app/runtimelist.go`).
+`reload`, `drain`, `diag`, `calls`, `registrations` and `bans`. The response types
+it decodes are the ones the handlers encode; it reads at most 64 MiB of one
+answer (`maxControlResponseBytes`), and the lists page the two paged routes
+themselves (`readPages`, `app/runtimelist.go`).
 `ControlClient.Reload` gives the answer the caller's
 time, not `--timeout`, and a request that may have reached the process is not
 sent again. It gives each candidate at most an equal share of what is left of

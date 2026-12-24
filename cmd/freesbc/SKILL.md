@@ -12,8 +12,8 @@ Scope: FreeSBC does only what the edge alone can do, or the switch cannot do wel
 ## Rules
 
 - Change the config only with `freesbc config`, `carrier` and `switch`. Never write, copy, move or restore the YAML file yourself. The running process loads the file as soon as a command writes it. `freesbc run` is the service itself: never run it by hand. If the service is stopped, ask the person, then `systemctl start freesbc`.
-- Always pass `-c` (packaged: `/etc/freesbc/freesbc.yaml`) and `--json`. Run as root; `status`, `reload`, `drain`, `calls`, `registrations` and `bans` also work as the `freesbc` user. After `sudo`, give the full path (`/usr/local/bin/freesbc`): not every `sudo` searches that directory.
-- If the config uses `${VAR}` (error `env_undefined`), add `--env-file /etc/freesbc/freesbc.env` to `check`, `config`, `carrier` and `switch`. Never open that file.
+- Always pass `-c` (packaged: `/etc/freesbc/freesbc.yaml`) and `--json`. Run as root; `diag`, `status`, `reload`, `drain`, `calls`, `registrations` and `bans` also work as the `freesbc` user. After `sudo`, give the full path (`/usr/local/bin/freesbc`): not every `sudo` searches that directory.
+- If the config uses `${VAR}` (error `env_undefined`), add `--env-file /etc/freesbc/freesbc.env` to `diag`, `check`, `config`, `carrier` and `switch`. Never open that file.
 - Read the config with `config get KEY`, `carrier list`, `carrier get NAME`, `carrier source list` and `switch list`. Ask the running process:
 
 ```sh
@@ -22,7 +22,7 @@ freesbc reload -c /etc/freesbc/freesbc.yaml --json   # loads the file again, car
 freesbc calls -c /etc/freesbc/freesbc.yaml --json --limit 100000 | jq -c 'if .ok then [.result.items[] | select(.from == "carrier:NAME" or .to == "carrier:NAME")] | {total: length, longest: .[:20]} else . end'   # one carrier. registrations, bans: 20 entries without --limit, read truncated
 ```
 
-For a failed or dropped call read `journalctl -u freesbc`: a confirmed call ends with one `call ended` line (`reason`, `terminated_by`), a call that never connected has `invite failed`. Then use the symptom table in `troubleshooting.md`.
+**When something is wrong, run `freesbc diag -c /etc/freesbc/freesbc.yaml --json` first**, before any other look: read `result.findings`, then `config` and `runtime`. For a failed or dropped call then read `journalctl -u freesbc`: a confirmed call ends with one `call ended` line (`reason`, `terminated_by`), a call that never connected has `invite failed`. Then use the symptom table in `troubleshooting.md`.
 
 ## Change
 
@@ -85,6 +85,6 @@ Do not do these on your own. Say what you intend, why, and wait.
 - Any change on the switch (FreeSWITCH or Asterisk config, gateways, ACLs, dialplan).
 - Any secret: `admin.password_hash`, TLS private keys, carrier credentials. Never ask for one, print one or put one in the conversation, a command line or a log. The person puts them in `/etc/freesbc/freesbc.env` or on disk, and runs `freesbc hash-password` themselves.
 - Real calls: placing a test call, or anything that touches live traffic.
-- Probing and looking elsewhere: sending any traffic (a SIP probe with a script, `sipsak`, `sipp` or `nc`, a test registration), capturing packets (`tcpdump`, `sngrep`), or reading anything outside FreeSBC's own files and logs (shell history, home directories, other services' configs or data). Diagnose from the log, `check`, the config and the symptom table first. Say what you would run and why; naming the next thing to capture as a recommendation is fine.
+- Probing and looking elsewhere: sending any traffic (a SIP probe with a script, `sipsak`, `sipp` or `nc`, a test registration), capturing packets (`tcpdump`, `sngrep`), or reading anything outside FreeSBC's own files and logs (shell history, home directories, other services' configs or data). Diagnose from `diag`, the log, the config and the symptom table first. Say what you would run and why; naming the next thing to capture as a recommendation is fine.
 
-Reading config and logs, and running `status`, `calls`, `registrations`, `bans`, `check` and `--dry-run`, need no approval. `reload` can put a changed certificate live: a yes to the change it completes is enough.
+Reading config and logs, and running `diag`, `status`, `calls`, `registrations`, `bans`, `check` and `--dry-run`, need no approval. `reload` can put a changed certificate live: a yes to the change it completes is enough.

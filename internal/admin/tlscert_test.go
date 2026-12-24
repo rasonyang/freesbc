@@ -124,10 +124,10 @@ func tlsServer(t *testing.T, certPath, keyPath string) *Server {
 	return tlsServerWithState(t, certPath, keyPath, &state)
 }
 
-func getTLS(t *testing.T, s *Server) (tlsBody, string) {
+func getTLS(t *testing.T, s *Server) (TLSResponse, string) {
 	t.Helper()
 	raw := string(authGET(t, s, "/api/tls"))
-	var b tlsBody
+	var b TLSResponse
 	if err := json.Unmarshal([]byte(raw), &b); err != nil {
 		t.Fatalf("decode %q: %v", raw, err)
 	}
@@ -308,7 +308,7 @@ func TestAdminRunServesRotatedTLS(t *testing.T) {
 	if got := dialCN(); got != "old-admin.example.test" {
 		t.Fatalf("initial HTTPS (no SNI) CN = %q, want old-admin.example.test", got)
 	}
-	var b1 tlsBody
+	var b1 TLSResponse
 	if err := json.Unmarshal([]byte(httpsGet("/api/tls")), &b1); err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +328,7 @@ func TestAdminRunServesRotatedTLS(t *testing.T) {
 	if got := dialCN(); got != "new-admin.example.test" {
 		t.Fatalf("rotated HTTPS (no SNI) CN = %q, want new-admin.example.test", got)
 	}
-	var b2 tlsBody
+	var b2 TLSResponse
 	if err := json.Unmarshal([]byte(httpsGet("/api/tls")), &b2); err != nil {
 		t.Fatal(err)
 	}

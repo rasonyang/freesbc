@@ -280,18 +280,50 @@ func (s *Server) handleOffenders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"items": items, "total": total, "limit": limit})
 }
 
+// SwitchNodeItem is one entry of /api/switch-nodes. The fields of this and
+// the carrier types are in the order of their names, which is the order the
+// routes have always written them in.
+type SwitchNodeItem struct {
+	Address           string  `json:"address"`
+	CooldownRemaining int     `json:"cooldown_remaining"`
+	LastFailure       *string `json:"last_failure"`
+	Retiring          bool    `json:"retiring"`
+	State             string  `json:"state"`
+}
+
+// CarrierItem is one entry of /api/carriers. The times and the age are null
+// for a literal or never-resolved carrier.
+type CarrierItem struct {
+	Addresses       []CarrierAddressItem `json:"addresses"`
+	CacheAgeSeconds *int                 `json:"cache_age_seconds"`
+	ExpiresAt       *string              `json:"expires_at"`
+	Failing         bool                 `json:"failing"`
+	Host            string               `json:"host"`
+	LastError       string               `json:"last_error"`
+	Mode            string               `json:"mode"`
+	Name            string               `json:"name"`
+	ResolvedAt      *string              `json:"resolved_at"`
+	Transport       string               `json:"transport"`
+}
+
+// CarrierAddressItem is one resolved destination of a CarrierItem.
+type CarrierAddressItem struct {
+	Address string `json:"address"`
+	InUse   bool   `json:"in_use"`
+}
+
 func (s *Server) handleSwitchNodes(w http.ResponseWriter, r *http.Request) {
 	if !stateGET(w, r, s.deps.SwitchNodes != nil) {
 		return
 	}
-	out := []map[string]any{}
+	out := []SwitchNodeItem{}
 	for _, n := range s.deps.SwitchNodes() {
-		out = append(out, map[string]any{
-			"address":            n.Address,
-			"state":              n.State,
-			"cooldown_remaining": int(n.CooldownRemaining.Seconds()),
-			"last_failure":       rfc3339(n.LastFailure),
-			"retiring":           n.Retiring,
+		out = append(out, SwitchNodeItem{
+			Address:           n.Address,
+			State:             n.State,
+			CooldownRemaining: int(n.CooldownRemaining.Seconds()),
+			LastFailure:       rfc3339(n.LastFailure),
+			Retiring:          n.Retiring,
 		})
 	}
 	writeJSON(w, out)
@@ -302,27 +334,28 @@ func (s *Server) handleCarriers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	out := []map[string]any{}
+	out := []CarrierItem{}
 	for _, c := range s.deps.Carriers() {
-		addrs := make([]map[string]any, 0, len(c.Addresses))
+		addrs := make([]CarrierAddressItem, 0, len(c.Addresses))
 		for _, a := range c.Addresses {
-			addrs = append(addrs, map[string]any{"address": a.Address, "in_use": a.InUse})
+			addrs = append(addrs, CarrierAddressItem{Address: a.Address, InUse: a.InUse})
 		}
-		var age any // null for a literal or never-resolved carrier
+		var age *int
 		if !c.ResolvedAt.IsZero() {
-			age = max(int(now.Sub(c.ResolvedAt).Seconds()), 0)
+			v := max(int(now.Sub(c.ResolvedAt).Seconds()), 0)
+			age = &v
 		}
-		out = append(out, map[string]any{
-			"name":              c.Name,
-			"host":              c.Host,
-			"transport":         c.Transport,
-			"mode":              c.Mode,
-			"addresses":         addrs,
-			"resolved_at":       rfc3339(c.ResolvedAt),
-			"expires_at":        rfc3339(c.ExpiresAt),
-			"cache_age_seconds": age,
-			"failing":           c.Failing,
-			"last_error":        c.LastError,
+		out = append(out, CarrierItem{
+			Name:            c.Name,
+			Host:            c.Host,
+			Transport:       c.Transport,
+			Mode:            c.Mode,
+			Addresses:       addrs,
+			ResolvedAt:      rfc3339(c.ResolvedAt),
+			ExpiresAt:       rfc3339(c.ExpiresAt),
+			CacheAgeSeconds: age,
+			Failing:         c.Failing,
+			LastError:       c.LastError,
 		})
 	}
 	writeJSON(w, out)
