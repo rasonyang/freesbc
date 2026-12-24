@@ -287,7 +287,9 @@ func findKey(name string) (config.SchemaKey, error) {
 	}
 	name, _, _ = strings.Cut(name, "=")
 	hint := "docs/config.md lists every key"
-	if strings.HasPrefix(name, "edge.carriers.") {
+	if _, ok := config.FindSchemaKey(name); ok {
+		hint = "pass the key alone, without =VALUE"
+	} else if strings.HasPrefix(name, "edge.carriers.") {
 		hint = "freesbc carrier get NAME shows one carrier"
 	} else if keys := closeKeys(name); len(keys) > 0 {
 		hint = "did you mean " + strings.Join(keys, " or ") + "?"

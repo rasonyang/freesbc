@@ -338,6 +338,21 @@ func TestConfigUnknownKeyHint(t *testing.T) {
 			}
 		}
 	}
+	// A real key with a value: the key is right, the =VALUE is not.
+	for _, name := range []string{"shield.ban", "public.ip", "edge.switch", "admin.password_hash"} {
+		for _, verb := range []string{"get", "unset"} {
+			args := []string{"config", verb, name + "=s3cret", "-c", path}
+			msg, hint := fmt.Sprintf("%q is not a key of the config", name), "pass the key alone, without =VALUE"
+			env, _ := runJSON(t, 2, "", args...)
+			if e := env.Errors[0]; e.Code != app.CodeUsage || e.Key != "" || e.Message != msg || e.Hint != hint {
+				t.Errorf("%q: %+v, want the hint %q", args, e, hint)
+			}
+			code, out, errOut := runCLI(args...)
+			if code != 2 || out != "" || !strings.Contains(errOut, msg+"\n  hint: "+hint+"\n") || strings.Contains(errOut, "s3cret") {
+				t.Errorf("%q in text: exit %d, %s%s", args, code, out, errOut)
+			}
+		}
+	}
 	if fileText(t, path) != body {
 		t.Error("an unknown key changed the file")
 	}
