@@ -75,7 +75,7 @@ curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install
 
 The script creates the `freesbc` user, `/etc/freesbc` and `/etc/systemd/system/freesbc.service`, and never enables or starts the service.
 
-**Path B: every other path.** On any other path (not root, no systemd, macOS, or `--no-service`) the script ignores `FREESBC_SWITCH`, `FREESBC_PRIVATE_IP` and `FREESBC_PUBLIC_IP` and does not warn. Install first, then run `freesbc init` with flags yourself:
+**Path B: every other path.** On any other path (not root, no systemd, macOS, or `--no-service`) the script writes no config. When any of `FREESBC_SWITCH`, `FREESBC_PRIVATE_IP` and `FREESBC_PUBLIC_IP` is set, it prints `no config was written:` with the reason, and the `freesbc init` command that writes it (beside an `/etc/freesbc/freesbc.yaml` it can see, it prints `keeping the existing` and no `init`): the values you set are its flags, and `<SWITCH_IP>`, `<PRIVATE_IP>` or `<PUBLIC_IP>` stands for an address you did not set. Run that command with each `<...>` replaced, or install first and run `freesbc init` with flags yourself:
 
 ```sh
 curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install.sh | sh
@@ -208,7 +208,7 @@ The steps, each optional after the first, are in [Uninstall](https://github.com/
 | Symptom | Cause | What to do |
 |---|---|---|
 | `freesbc-install: keeping the existing /etc/freesbc/freesbc.yaml`, or `freesbc: <path> already exists; refusing to overwrite` | A config is already there; neither the script nor `init` replaces one. | Keep it. Run `check` on it and report; change it only if the person asks, with the commands of the skill (`freesbc skill`). |
-| `freesbc-install: systemd is not running; skipping the service setup` or `not root; skipping the service setup` | The service step did not run, and `FREESBC_SWITCH` and the others were ignored. | Tell the person what was skipped. Run `freesbc init` with flags (Path B), or have the person re-run the script with `sudo`. |
+| `freesbc-install: systemd is not running; skipping the service setup`, `not root; skipping the service setup` or `no config was written: ...` | The service step did not run, so the script wrote no config, whatever `FREESBC_SWITCH` and the others say. | Tell the person what was skipped. Run the `init` command the script printed, or `freesbc init` with flags (Path B), or have the person re-run the script with `sudo`. |
 | `proxy: public.bind <ip> is not assigned to any local interface` (same for `private.ip`; from `check --deploy --local-addresses` and `run`) | The address is not on this host. Behind a NAT `public.bind` is the host's own private address, not `public.ip`. | Compare with `ip -br addr`; correct the key with the person. |
 | `private.ip: "<ip>" must differ from public.bind; the two sides need separate sockets`, or `init: private.ip and public.bind are both <ip>: FreeSBC needs two addresses ...` | One address on both sides with no NAT (`public.ip` equals `public.bind`). | Add a second IP or NIC (a VLAN or loopback alias works for the private side), or confirm whether the host is behind a 1:1 NAT. |
 | `private.ip: "<ip>" is shared with public.bind but is not a private or CGNAT address ...`, or an `edge.switch` error naming "private or CGNAT" | The single-IP layout needs private addresses for the shared address and the switch. | Read [Single-IP host behind a 1:1 NAT](https://github.com/rasonyang/freesbc/blob/main/docs/edge.md#single-ip-host-behind-a-11-nat); use the two-address layout if it does not apply. |

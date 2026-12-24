@@ -65,7 +65,11 @@ Environment:
                     script writes /etc/freesbc/freesbc.yaml with
                     `freesbc init` (FREESBC_PUBLIC_BIND, FREESBC_UDP_PORT and
                     FREESBC_RTP are read by init too), unless the file already exists.
-                    An existing config is never overwritten.
+                    An existing config is never overwritten. When any of
+                    the three is set and the service step does not run, no
+                    config is written: the script says why and prints the
+                    `freesbc init` command that writes it, or says that it
+                    keeps the existing config.
 
 Re-running is safe: it replaces the binary and the unit file and keeps the
 config. Put local unit changes in a drop-in (systemctl edit freesbc).
@@ -276,16 +280,24 @@ install_binary() {
 	SUDO=
 }
 
-# service_wanted succeeds when the systemd step applies, and says why not
-# otherwise.
+# service_wanted succeeds when the systemd step applies. Otherwise it sets
+# NO_SERVICE_WHY and, without systemd or root, says so at once.
 service_wanted() {
-	[ "$NO_SERVICE" = 0 ] || return 1
-	[ "$OS" = linux ] || return 1
+	if [ "$NO_SERVICE" != 0 ]; then
+		NO_SERVICE_WHY='--no-service was given'
+		return 1
+	fi
+	if [ "$OS" != linux ]; then
+		NO_SERVICE_WHY='this is not Linux'
+		return 1
+	fi
 	if [ ! -d /run/systemd/system ]; then
+		NO_SERVICE_WHY='systemd is not running'
 		say "systemd is not running; skipping the service setup"
 		return 1
 	fi
 	if [ "$(id -u)" != 0 ]; then
+		NO_SERVICE_WHY='not root'
 		say "not root; skipping the service setup (re-run with sudo to prepare it)"
 		return 1
 	fi
@@ -374,6 +386,52 @@ sysctl_steps() {
 	fi
 }
 
+# shq prints $1 as one shell word.
+shq() {
+	case $1 in
+	'' | *[!A-Za-z0-9_./:=-]*) printf "'%s'" "$(printf '%s\n' "$1" | sed "s/'/'\\\\''/g")" ;;
+	*) printf '%s' "$1" ;;
+	esac
+}
+
+# init_command prints the init, run with the binary $1, that writes the config.
+# The variables go in as flags, because after `curl ... | FREESBC_SWITCH=... sh`
+# the shell does not have them. --public-ip is always there: without it init
+# asks an outside service for the address.
+init_command() {
+	printf '%s init -c freesbc.yaml' "$(shq "$1")"
+	printf ' --switch %s' "$(shq "${FREESBC_SWITCH:-<SWITCH_IP>}")"
+	printf ' --private-ip %s' "$(shq "${FREESBC_PRIVATE_IP:-<PRIVATE_IP>}")"
+	printf ' --public-ip %s' "$(shq "${FREESBC_PUBLIC_IP:-<PUBLIC_IP>}")"
+	[ -z "${FREESBC_PUBLIC_BIND:-}" ] || printf ' --public-bind %s' "$(shq "$FREESBC_PUBLIC_BIND")"
+	[ -z "${FREESBC_UDP_PORT:-}" ] || printf ' --udp-port %s' "$(shq "$FREESBC_UDP_PORT")"
+	[ -z "${FREESBC_RTP:-}" ] || printf ' --rtp %s' "$(shq "$FREESBC_RTP")"
+}
+
+# plain_steps is next_steps without the service step, where the script writes
+# no config. Someone who set the addresses for it is told so. $1 is the binary.
+plain_steps() {
+	conf=freesbc.yaml
+	init="$1 init -c $conf"
+	if [ -n "${FREESBC_SWITCH:-}${FREESBC_PRIVATE_IP:-}${FREESBC_PUBLIC_IP:-}" ]; then
+		if [ -e "$CONF_PATH" ]; then
+			say "keeping the existing $CONF_PATH"
+			conf=$CONF_PATH
+			init=
+		else
+			fill=
+			if [ -z "${FREESBC_SWITCH:-}" ] || [ -z "${FREESBC_PRIVATE_IP:-}" ] || [ -z "${FREESBC_PUBLIC_IP:-}" ]; then
+				fill=', after you replace each <...> in it'
+			fi
+			say "no config was written: $NO_SERVICE_WHY. Write it with the init command below$fill."
+			init=$(init_command "$1")
+		fi
+	fi
+	printf '\nNext steps:\n' >&2
+	[ -z "$init" ] || printf '  %s\n' "$init" >&2
+	printf '  %s check -c %s\n  %s run -c %s\n' "$1" "$conf" "$1" "$conf" >&2
+}
+
 next_steps() {
 	cmd=freesbc
 	if [ "$(command -v freesbc 2>/dev/null || true)" != "$BIN_DIR/freesbc" ]; then
@@ -403,15 +461,7 @@ Or set FREESBC_SWITCH, FREESBC_PRIVATE_IP and FREESBC_PUBLIC_IP and re-run
 this script to write the config non-interactively.
 EOF
 		;;
-	plain)
-		cat >&2 <<EOF
-
-Next steps:
-  $cmd init -c freesbc.yaml
-  $cmd check -c freesbc.yaml
-  $cmd run -c freesbc.yaml
-EOF
-		;;
+	plain) plain_steps "$cmd" ;;
 	esac
 	printf '\nMore: %s\n' "$DOCS_URL" >&2
 }
