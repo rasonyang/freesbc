@@ -12,7 +12,7 @@ Scope: FreeSBC does only what the edge alone can do, or the switch cannot do wel
 ## Rules
 
 - Change the config only with `freesbc config`, `carrier` and `switch`. Never write, copy, move or restore the YAML file yourself. The running process loads the file as soon as a command writes it.
-- Always pass `-c` (packaged: `/etc/freesbc/freesbc.yaml`) and `--json`. Run as root (`sudo`); `status`, `reload` and `drain` also work as the `freesbc` user.
+- Always pass `-c` (packaged: `/etc/freesbc/freesbc.yaml`) and `--json`. Run as root; `status`, `reload` and `drain` also work as the `freesbc` user. After `sudo`, give the full path (`/usr/local/bin/freesbc`): not every `sudo` searches that directory.
 - If the config uses `${VAR}` (error `env_undefined`), add `--env-file /etc/freesbc/freesbc.env` to `check`, `config`, `carrier` and `switch`. Never open that file.
 - Read the config with `config get KEY`, `carrier list`, `carrier get NAME`, `carrier source list` and `switch list`. Ask the running process:
 
@@ -29,7 +29,7 @@ For a failed or dropped call read `journalctl -u freesbc`: a confirmed call ends
 2. Run the command with `--dry-run`. Show the person `result.diff`, `result.reload.class` and `warnings`. Wait for a yes.
 3. Go by `class`, never guess it. `hot`: live once written; run the command with `--apply` in place of `--dry-run`. `restart`: write it only during a restart the person agreed to (see Restart), because any later restart applies it. `unknown`: the file was already invalid; tell the person.
 
-Commands that change: `config set KEY=VALUE` and `config unset KEY`; `carrier add`, `update` or `delete NAME`, and `carrier source add` or `delete PREFIX`; `switch add` or `delete IP:PORT`, and `switch update` (swap nodes, `--carrier-port`).
+Commands that change: `config set KEY=VALUE` and `config unset KEY`; `carrier add`, `update` or `delete NAME`, and `carrier source add` or `delete PREFIX`; `switch add` or `delete IP:PORT`, and `switch update` (swap nodes, `--carrier-port`). A renewed carrier `ca_file` or client pair loads only under a new path (`carrier update NAME --ca-file NEW-PATH`): overwriting the old file loads nothing, although `--apply` still succeeds.
 
 ## Exit codes
 
@@ -38,12 +38,12 @@ Commands that change: `config set KEY=VALUE` and `config unset KEY`; `carrier ad
 | 0 | none | Done, or nothing to change. |
 | 1 | `read_failed`, `yaml_syntax`, `unknown_key`, `env_undefined`, `env_malformed`, `invalid_config`, `unsupported_yaml`, `write_failed`, `file_exists`, `check_failed`, `failed` | Read `errors` and fix the input. `unsupported_yaml`: give the person the error and stop. |
 | 2 | `usage` | Fix the command line. |
-| 3 | `already_exists`, `not_found`, `file_changed`, `lock_timeout` | `already_exists`: use `update`. `not_found`: check the name. Otherwise start again at `--dry-run`. |
+| 3 | `already_exists`, `not_found`, `file_changed`, `lock_timeout` | `already_exists`: the entry is there; read it, and change it (`carrier update`) only if the person wants that. `not_found`: check the name. Otherwise start again at `--dry-run`. |
 | 4 | `risk`, `apply_needs_restart` | Nothing was written. `risk`: tell the person; only if they agree, add `--confirm-risk` with the code in `errors[].confirm`. `apply_needs_restart`: see Restart. |
 | 5 | `not_running`, `no_response`, `permission_denied`, `instance_mismatch` | No process answered for this file, and nothing was written. Run as root, check `-c`, or tell the person it is not running. |
-| 6 | `reload_failed`, `not_in_sync`, `wait_timeout` | The process has not done it. After a change, read below. |
+| 6 | `reload_failed`, `not_in_sync`, `wait_timeout` | The process has not confirmed it. After a change, read below. |
 
-Exit 6 after a change with `result.written` true: the file HAS changed and nothing rolls it back. While it stays, later changes fail too, `shield` ones included. Read `errors`, tell the person, and before anything else undo it with a command and `--apply` (`carrier delete` after `carrier add`; `config set` the old value). If the undo says `apply_needs_restart`, run it without `--apply`, then `freesbc reload`.
+Exit 6 after a change with `result.written` true: the file HAS changed and nothing rolls it back. Go by `errors[0].code`. `not_in_sync`: the process may only be slow, so run `freesbc reload --wait 5s` first. Exit 0: it loaded the file, do not undo, read `restart_required`. `not_in_sync` again, or exit 5: tell the person; to take the change back, undo it without `--apply`. `reload_failed`, from the change or from that `reload`: the file was refused, and later changes fail too, `shield` ones included. Tell the person, and before anything else undo it with a command and `--apply` (`carrier delete` after `carrier add`; `config set` the old value). An undo that exits 4 (`apply_needs_restart`) or 5 (process gone) wrote nothing: run it without `--apply`, then `freesbc reload --wait 5s`.
 
 ## Worked examples
 
@@ -66,14 +66,15 @@ Exit 0 and `result.reload.applied` true: the change is live. To undo the rate li
 A restart ends every call and drops registrations and bans. Draining refuses new carrier calls (503). Do neither until the person agrees. Upgrades: "Restart and upgrade on one node" in `install.md`; with a standby node, `two-node.md`.
 
 ```sh
+sudo -u freesbc /usr/local/bin/freesbc check --deploy --local-addresses -c /etc/freesbc/freesbc.yaml --json
 freesbc drain on -c /etc/freesbc/freesbc.yaml --wait 5m --json
 # a restart-class change: run its command now, without --dry-run and --apply
-sudo -u freesbc freesbc check --deploy --local-addresses -c /etc/freesbc/freesbc.yaml --json
+sudo -u freesbc /usr/local/bin/freesbc check --deploy --local-addresses -c /etc/freesbc/freesbc.yaml --json
 systemctl restart freesbc
 freesbc status -c /etc/freesbc/freesbc.yaml --wait 60s --json
 ```
 
-On `wait_timeout` from `drain on` the drain stays on: ask whether to restart anyway or `freesbc drain off`. If `check` fails, do not restart: undo the change, then `drain off`.
+On `wait_timeout` from `drain on` the drain stays on: ask whether to restart anyway or `freesbc drain off`. If the first `check` fails, stop: do not drain. If the second fails, do not restart: undo the change, then `drain off`.
 
 ## Stop and ask a person
 

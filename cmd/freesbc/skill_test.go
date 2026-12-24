@@ -211,6 +211,9 @@ func TestSkillExitCodesMatchTable(t *testing.T) {
 			continue
 		}
 		for _, m := range code.FindAllStringSubmatch(cells[2], -1) {
+			if _, seen := got[m[1]]; seen {
+				t.Errorf("SKILL.md exit table lists %s twice", m[1])
+			}
 			got[m[1]] = exit
 		}
 	}

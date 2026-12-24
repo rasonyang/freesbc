@@ -89,12 +89,12 @@ Add `FREESBC_VERSION=vX.Y.Z` to pin a release. With `cosign` installed the scrip
 
 ## WSS and TLS
 
-`init` has no flags for WSS, TLS, `edge.listen.ws` or carriers. Add what the deployment needs to the file `init` wrote with `freesbc config set`, never by hand. Nothing runs yet, so the commands on this page take no `--apply`: the first start reads the file. On a host where FreeSBC already runs, do not use these commands as written; follow the skill (`freesbc skill`). Each command validates the whole file and writes nothing on an error; `--dry-run` shows the person the diff first. Use the `-c` path of the file you wrote.
+`init` has no flags for WSS, TLS, `edge.listen.ws` or carriers. Add what the deployment needs to the file `init` wrote with `freesbc config set`, never by hand. Nothing runs yet, so the commands on this page take no `--apply`: the first start reads the file. On a host where FreeSBC already runs, do not use these commands as written; follow the skill (`freesbc skill`). Each command validates the whole file and writes nothing on an error; `--dry-run` shows the person the diff first. Use the `-c` path of the file you wrote. After `sudo`, give the full path of the binary (the one the script printed, `/usr/local/bin/freesbc` by default): `sudo` on the RHEL family does not search `/usr/local/bin`.
 
 The listeners and the certificate go in one command, because one without the other does not validate:
 
 ```sh
-sudo freesbc config set edge.listen.wss=443 \
+sudo /usr/local/bin/freesbc config set edge.listen.wss=443 \
   tls.cert=/etc/freesbc/tls.crt tls.key=/etc/freesbc/tls.key \
   -c /etc/freesbc/freesbc.yaml
 ```
@@ -108,13 +108,13 @@ A port below 1024 works: the unit grants `CAP_NET_BIND_SERVICE`. The person plac
 For a trunk that authenticates by the sender's IP address and has no registration, add one carrier (`carrier-a` and `198.51.100.20:5060` are example values):
 
 ```sh
-sudo freesbc carrier add carrier-a --host 198.51.100.20:5060 -c /etc/freesbc/freesbc.yaml
+sudo /usr/local/bin/freesbc carrier add carrier-a --host 198.51.100.20:5060 -c /etc/freesbc/freesbc.yaml
 ```
 
 Only if the switch takes carrier traffic on a port other than its `edge.switch` port:
 
 ```sh
-sudo freesbc switch update --carrier-port 5080 -c /etc/freesbc/freesbc.yaml
+sudo /usr/local/bin/freesbc switch update --carrier-port 5080 -c /etc/freesbc/freesbc.yaml
 ```
 
 Exit 4 with code `risk` means nothing was written: tell the person the risk, and add `--confirm-risk` with the code only if they agree.
@@ -133,7 +133,7 @@ Details: [`edge.carriers`](https://github.com/rasonyang/freesbc/blob/main/docs/c
 - To add it, the person runs `freesbc hash-password` themselves (it prompts twice without echo) and puts the result in `/etc/freesbc/freesbc.env` as a `KEY=value` line (`root:freesbc`, mode 0640; see [Environment file](https://github.com/rasonyang/freesbc/blob/main/docs/install.md#environment-file)). You write only the reference, in single quotes so that the shell does not expand it:
 
   ```sh
-  sudo freesbc config set admin.listen=127.0.0.1:8080 'admin.password_hash=${FREESBC_ADMIN_HASH}' \
+  sudo /usr/local/bin/freesbc config set admin.listen=127.0.0.1:8080 'admin.password_hash=${FREESBC_ADMIN_HASH}' \
     --env-file /etc/freesbc/freesbc.env -c /etc/freesbc/freesbc.yaml
   ```
 
@@ -148,7 +148,7 @@ Details: [`edge.carriers`](https://github.com/rasonyang/freesbc/blob/main/docs/c
 
    ```sh
    sudo systemctl enable --now freesbc
-   sudo freesbc status -c /etc/freesbc/freesbc.yaml --wait 60s
+   sudo /usr/local/bin/freesbc status -c /etc/freesbc/freesbc.yaml --wait 60s
    ```
 
    Exit 0 means every SIP socket is bound; read the `health` and `config` lines too. On any other exit read `journalctl -u freesbc -n 50 --no-pager`. A healthy start logs `media planes ready`, `freesbc started` and then `edge proxy listening` (with `advertised` and `bind` lists). Only `edge proxy listening` proves the sockets are bound: a start that fails logs the first two as well, then `edge proxy exited` at Error with the cause, and exits 1. systemd retries every 5 s: read the error in the journal and report it, do not wait for a retry to succeed.
