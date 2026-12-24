@@ -194,16 +194,19 @@ func EnvRedactor(data []byte, lookup func(string) (string, bool)) (redact func(s
 // in any case. It replaces in one pass, so a replacement is not replaced
 // again.
 func (r envRedaction) anySpelling() func(string) string {
-	forms := map[string]string{} // lower-case spelling -> what the file says
-	for value, name := range r.values {
+	forms := map[string]string{} // spelling -> what the file says
+	add := func(value, what string) {
 		for _, f := range spellings(value) {
-			forms[strings.ToLower(f)] = "${" + name + "}"
+			// Both: ToLower turns some letters into one that (?i) does
+			// not match with them (U+0130).
+			forms[f], forms[strings.ToLower(f)] = what, what
 		}
 	}
+	for value, name := range r.values {
+		add(value, "${"+name+"}")
+	}
 	for value, template := range r.fields {
-		for _, f := range spellings(value) {
-			forms[strings.ToLower(f)] = template
-		}
+		add(value, template)
 	}
 	if len(forms) == 0 {
 		return func(s string) string { return s }
@@ -227,15 +230,18 @@ func (r envRedaction) anySpelling() func(string) string {
 	}
 }
 
-// spellings are the ways a process may write the config value v: a host
-// without its port and its trailing dot (finishCarrierHost lower-cases it
-// too), an address or a prefix in its canonical form, and each of them quoted.
+// spellings are the ways a process may write the config value v: without the
+// space around it (ParseCarrierHost), a host without its port and its trailing
+// dot (finishCarrierHost lower-cases it too), an address or a prefix in its
+// canonical form, and each of them quoted.
 func spellings(v string) []string {
+	forms := []string{v}
+	v = strings.TrimSpace(v)
 	host := v
 	if h, _, err := net.SplitHostPort(v); err == nil {
 		host = h
 	}
-	forms := []string{v, host, strings.TrimSuffix(host, ".")}
+	forms = append(forms, v, host, strings.TrimSuffix(host, "."))
 	if a, err := netip.ParseAddr(host); err == nil {
 		forms = append(forms, a.String(), a.Unmap().String())
 	}

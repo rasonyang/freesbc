@@ -236,7 +236,8 @@ to the design:
 - `diag` (`app.Diag`, `internal/app/diag.go`) reads the file and, over the
   control socket, the process. It asks each socket path once for the status,
   talks to the first that runs the file, and after a request that gets no
-  answer asks nothing more. It exits 0 with what it could not read as findings,
+  answer asks nothing more. A path that does not answer is a finding also when
+  another one answers or runs another file. It exits 0 with what it could not read as findings,
   and cuts its lists until the JSON line is at most 16 KiB. `/metrics` is the
   one route it reads as text (`ControlClient.GetText`).
 - `calls`, `registrations` and `bans` (`app.Calls`, `app.Registrations`,

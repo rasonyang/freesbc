@@ -715,12 +715,12 @@ UDP socket buffer.
 | Finding | Severity |
 |---|---|
 | Each active health condition, under its id | its own |
-| `not_running`, `no_response` | `critical` |
+| `not_running`, `no_response`. A path that did not answer is `no_response` whatever the other paths say, also beside a process that answers | `critical` |
 | `permission_denied`, `instance_mismatch` | `degraded` |
 | The file does not validate or cannot be read, under its first problem's code. When the process refused these very bytes (`reload.failed_sha256`), `config_reload_failed` stands for it instead | `critical`, or `degraded` while a process still runs the previous config |
 | `env_undefined`: this command has no value for a `${VAR}`, so it did not validate the file (pass `--env-file`). The runtime part runs all the same | `degraded` |
 | `--env-file` was not read (`read_failed`, `env_malformed`) | `degraded` |
-| `not_in_sync`: the process has not loaded the file on disk. A `config_reload_failed` about other bytes, or a file that could not be read, says it was an earlier state and does not replace it | `degraded` |
+| `not_in_sync`: the process has not loaded the file on disk. A `config_reload_failed` about other bytes says it was an earlier state; one without `reload.failed_sha256` says the process could not read the file (check its owner and mode). Neither replaces it | `degraded` |
 | `failed`: the process is not ready | `critical` |
 | `failed`: one route could not be read | `degraded` |
 
@@ -760,7 +760,7 @@ health conditions, events and reload problems, `detail`, `last_error`,
 which `${VAR}` values it may hold: the process runs the file as it is on disk
 (a reload it refused leaves that so, one it applied only in part does not),
 `reload.restart_required` is empty, the file decodes and every `${VAR}` has a
-value here (pass `--env-file`). The values are then replaced by the references,
+value here (pass `--env-file`; one that was given and not read leaves none). The values are then replaced by the references,
 also where the process writes a host without its port, in lower case or without
 a trailing dot, or an address in its canonical form. Otherwise that text is left
 out; codes, ids and addresses of switch nodes stay. One case cannot be told
@@ -768,9 +768,10 @@ from here: a variable whose value changed, in the env file or the environment,
 since the process started. The process still holds the old value, and it is
 shown as it is.
 
-The message of `config_reload_failed` is never repeated. For a file the process
-refused, `config.problems` says why, and `runtime.reload.problems` has the
-codes, keys and lines.
+The message of `config_reload_failed` is never repeated.
+`runtime.reload.problems` has the codes, keys and lines of what the process
+found, and `config.problems` says why when this command could validate the
+file.
 
 ### `freesbc calls`, `registrations` and `bans`
 

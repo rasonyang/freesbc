@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/tls"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -98,5 +99,47 @@ func TestDiagCountersAreExported(t *testing.T) {
 	}
 	if !slices.Equal(got, diagCounters) {
 		t.Errorf("read %v, want %v", got, diagCounters)
+	}
+}
+
+// A path that does not answer is reported whatever the other path says; a
+// mismatch beside a path nothing listens on stays one.
+func TestDiagHungBesideAnotherPath(t *testing.T) {
+	other, mismatch := serveDiagStub(t, nil, admin.Deps{})
+	cfg, answers := serveDiagStub(t, nil, admin.Deps{})
+	dir := filepath.Dir(other)
+	hung, absent := filepath.Join(dir, "hung.sock"), filepath.Join(dir, "absent.sock")
+	ln, err := net.Listen("unix", hung) // never accepts, so never answers
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	orig := socketCandidates
+	t.Cleanup(func() { socketCandidates = orig })
+
+	for name, tc := range map[string]struct {
+		paths    []string
+		want     []string
+		answered bool
+	}{
+		"another instance, then a hung one": {[]string{mismatch, hung}, []string{"critical no_response"}, false},
+		"a hung one, then another instance": {[]string{hung, mismatch}, []string{"critical no_response"}, false},
+		"a hung one, then one that answers": {[]string{hung, answers}, []string{"critical no_response"}, true},
+		"another instance, nothing else":    {[]string{mismatch, absent}, []string{"degraded instance_mismatch"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			socketCandidates = func(string, string) []string { return tc.paths }
+			res, _ := Diag(context.Background(), DiagOptions{RuntimeOptions: RuntimeOptions{ConfigPath: cfg, Timeout: 500 * time.Millisecond}}, "")
+			var got []string
+			for _, f := range res.Findings.Items {
+				// The stubs' file is not a config that validates.
+				if f.Code == CodeNoResponse || f.Code == CodeInstanceMismatch || f.Code == CodeNotRunning {
+					got = append(got, f.Severity+" "+f.Code)
+				}
+			}
+			if !slices.Equal(got, tc.want) || (res.Runtime != nil) != tc.answered {
+				t.Errorf("findings = %v, runtime = %v", res.Findings.Items, res.Runtime != nil)
+			}
+		})
 	}
 }

@@ -512,6 +512,41 @@ func TestDiagLeavesTextOut(t *testing.T) {
 	}
 }
 
+// An --env-file that was given and not read leaves no ${VAR} value known: the
+// shell's need not be the process's.
+func TestDiagEnvFileNotRead(t *testing.T) {
+	bad := writeFile(t, t.TempDir(), "env", "not a line\n")
+	for name, envFile := range map[string]string{"missing": bad + ".absent", "malformed": bad} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("DIAG_CARRIER", "stale.zzqx.example")
+			cfg := diagFile(t, edgeConfig+"  carriers:\n    acme: \"${DIAG_CARRIER}\"\n")
+			const real = "real.zzqx.example"
+			sock := serveDiag(t, cfg, diagStub{carriers: []admin.Carrier{{Name: "acme", Host: real, Failing: true, LastError: "lookup " + real}}})
+			_, _, out := runDiag(t, "-c", cfg, "--socket", sock, "--env-file", envFile)
+			if strings.Contains(out, "zzqx") {
+				t.Errorf("a value is shown: %s", out)
+			}
+		})
+	}
+}
+
+// config.problems is named as the reason only when the file was validated.
+func TestDiagRefusedFileNotValidated(t *testing.T) {
+	cfg := diagFile(t, edgeConfig+"  carriers:\n    acme: \"${DIAG_UNSET_HOST}\"\n")
+	sum := sumOf(t, cfg)
+	sock := serveDiag(t, cfg, diagStub{
+		reload: config.ReloadStatus{SHA256: "previous", FailedSHA256: sum, Watching: true, LastError: "x", LastErrorAt: time.Now(),
+			Problems: []config.Problem{{Code: config.CodeInvalidConfig, Key: "edge.carriers.acme", Message: "x"}}},
+		health: []admin.HealthCondition{{ID: "config_reload_failed", Severity: admin.HealthDegraded, Message: "x"}},
+	})
+	res, _, _ := runDiag(t, "-c", cfg, "--socket", sock)
+	wantFindings(t, res, "degraded config_reload_failed", "degraded env_undefined")
+	msg := res.Findings.Items[0].Message
+	if strings.Contains(msg, "config.problems") || !strings.Contains(msg, "runtime.reload.problems") {
+		t.Errorf("message = %q", msg)
+	}
+}
+
 // A reload the process refused over a file the config names leaves it running
 // the bytes on disk, so their ${VAR} values are known.
 func TestDiagReloadRefusedAgain(t *testing.T) {
@@ -546,14 +581,15 @@ func TestDiagEarlierReloadFailure(t *testing.T) {
 		watching bool
 		inSync   bool
 		also     []string
+		says     string
 		hint     string
 	}{
-		"other bytes, watched":     {edgeConfig, "other", true, false, []string{"degraded not_in_sync"}, "loads the file"},
-		"other bytes, not watched": {edgeConfig, "other", false, false, []string{"degraded not_in_sync"}, "restart"},
-		"no hash, watched":         {edgeConfig, "", true, false, []string{"degraded not_in_sync"}, "loads the file"},
-		"no hash, not watched":     {edgeConfig, "", false, false, []string{"degraded not_in_sync"}, "restart"},
-		"no hash, in sync":         {edgeConfig, "", true, true, nil, ""},
-		"the file is bad too":      {edgeConfig + "nosuchkey: 1\n", "other", true, false, []string{"degraded unknown_key"}, ""},
+		"other bytes, watched":     {edgeConfig, "other", true, false, []string{"degraded not_in_sync"}, "earlier", "loads the file"},
+		"other bytes, not watched": {edgeConfig, "other", false, false, []string{"degraded not_in_sync"}, "earlier", "restart"},
+		"no hash, watched":         {edgeConfig, "", true, false, []string{"degraded not_in_sync"}, "could not read", "loads the file"},
+		"no hash, not watched":     {edgeConfig, "", false, false, []string{"degraded not_in_sync"}, "could not read", "restart"},
+		"no hash, in sync":         {edgeConfig, "", true, true, nil, "could not read", "owner and mode"},
+		"the file is bad too":      {edgeConfig + "nosuchkey: 1\n", "other", true, false, []string{"degraded unknown_key"}, "earlier", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := diagFile(t, tc.body)
@@ -566,8 +602,12 @@ func TestDiagEarlierReloadFailure(t *testing.T) {
 				health: []admin.HealthCondition{{ID: "config_reload_failed", Severity: admin.HealthDegraded, Message: "x"}}})
 			res, _, _ := runDiag(t, "-c", cfg, "--socket", sock)
 			wantFindings(t, res, append([]string{"degraded config_reload_failed"}, tc.also...)...)
-			if f := res.Findings.Items; !strings.Contains(f[0].Message, "earlier") || !strings.Contains(f[len(f)-1].Hint, tc.hint) {
+			f := res.Findings.Items
+			if !strings.Contains(f[0].Message, tc.says) || !strings.Contains(f[len(f)-1].Hint, tc.hint) {
 				t.Errorf("findings = %+v", f)
+			}
+			if got := strings.Contains(f[0].Hint, "owner and mode"); got != (tc.failed == "") {
+				t.Errorf("hint = %q", f[0].Hint)
 			}
 		})
 	}

@@ -141,6 +141,9 @@ func TestEnvRedactorSpellings(t *testing.T) {
 		{"2001:DB8::5/64", "covers 2001:db8::/64", "covers ${V}"},
 		{`C:\certs`, `open "C:\\certs": denied`, `open "${V}": denied`},
 		{"", "nothing to hide", "nothing to hide"},
+		{" \tsip.example.com:5061 ", "lookup sip.example.com", "lookup ${V}"},
+		{"S\u0130P.example.com", "dial S\u0130P.example.com", "dial ${V}"},
+		{"S\u0130P.example.com", "lookup sip.example.com", "lookup ${V}"},
 	} {
 		redact, ok := EnvRedactor([]byte(file), func(string) (string, bool) { return tc.value, true })
 		if !ok {

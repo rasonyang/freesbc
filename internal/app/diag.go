@@ -275,19 +275,22 @@ func Diag(ctx context.Context, o DiagOptions, binary string) (DiagResult, []Warn
 	if runs && len(st.Reload.RestartRequired) == 0 {
 		lookup, lerr := LoadEnvLookup(o.EnvFile)
 		if lerr != nil {
-			lookup = os.LookupEnv
+			// What the shell has need not be what the process has.
+			lookup = func(string) (string, bool) { return "", false }
 		}
 		if redact, ok := config.EnvRedactor(data, lookup); ok {
 			d.redact = redact
 		}
 	}
 
+	// env_undefined alone means the file was not validated.
+	invalid := len(problems) > 0 && !allEnvUndefined(problems)
+
 	d.res.RuntimePart = DiagRuntimeMissing
 	if answered {
-		refused = d.runtime(ctx, st, sock, sum, inSync, binary)
+		refused = d.runtime(ctx, st, sock, sum, inSync, invalid, binary)
 	}
 
-	invalid := len(problems) > 0 && !allEnvUndefined(problems)
 	switch {
 	case invalid && !refused:
 		// A refused file is the config_reload_failed finding already.
@@ -327,15 +330,20 @@ func (d *diagnosis) add(f DiagFinding) {
 	d.findings = append(d.findings, f)
 }
 
+// socketCandidates are the paths probe tries; a test sets it.
+var socketCandidates = admin.ControlSocketCandidates
+
 // probe asks each socket path once for the status, so a process that accepts
 // and never answers costs one timeout for each path. It returns the first
-// that answers for this config file.
+// that answers for this config file. A path that does not answer is a finding
+// even when another one does, or belongs to another instance: the process
+// behind it may be the one asked about.
 func (d *diagnosis) probe(ctx context.Context) (st admin.StatusResponse, sock string, ok bool) {
 	var (
-		tried []DiagSocket
-		best  *admin.ControlError
+		tried      []DiagSocket
+		best, hung *admin.ControlError
 	)
-	for _, path := range admin.ControlSocketCandidates(d.opts.Socket, d.opts.ConfigPath) {
+	for _, path := range socketCandidates(d.opts.Socket, d.opts.ConfigPath) {
 		o := d.opts.RuntimeOptions
 		o.Socket = path
 		err := o.client().Get(ctx, "/api/status", &st)
@@ -347,12 +355,21 @@ func (d *diagnosis) probe(ctx context.Context) (st admin.StatusResponse, sock st
 		ae := AsErrors(runtimeError(err))[0]
 		tried = append(tried, DiagSocket{Path: clean(path), Code: ae.Code, Message: clean(ae.Message)})
 		var ce *admin.ControlError
-		if errors.As(err, &ce) && (best == nil || admin.ControlErrorRank(ce.Code) > admin.ControlErrorRank(best.Code)) {
+		if !errors.As(err, &ce) {
+			continue
+		}
+		if ce.Code == admin.ControlErrNoResponse {
+			hung = ce
+		}
+		if best == nil || admin.ControlErrorRank(ce.Code) > admin.ControlErrorRank(best.Code) {
 			best = ce
 		}
 	}
 	d.res.Sockets = diagList(tried, diagMaxSockets)
-	if ok {
+	switch {
+	case hung != nil:
+		best = hung
+	case ok:
 		return st, sock, true
 	}
 
@@ -375,7 +392,7 @@ func (d *diagnosis) probe(ctx context.Context) (st admin.StatusResponse, sock st
 		f.Hint = "give -c the file the process runs"
 	}
 	d.add(f)
-	return st, "", false
+	return st, sock, ok
 }
 
 // check is `check` on the file: its problems, and whether --env-file itself
@@ -415,8 +432,9 @@ func (d *diagnosis) fileFinding(problems []Error, running bool) {
 
 // runtime adds what the process on sock says. After the first request that
 // gets no answer it asks nothing more. It reports whether the process says it
-// refused the file as it is now, the bytes hashing to sum.
-func (d *diagnosis) runtime(ctx context.Context, st admin.StatusResponse, sock, sum string, inSync bool, binary string) (refused bool) {
+// refused the file as it is now, the bytes hashing to sum. invalid says that
+// config.problems names what is wrong with the file.
+func (d *diagnosis) runtime(ctx context.Context, st admin.StatusResponse, sock, sum string, inSync, invalid bool, binary string) (refused bool) {
 	o := d.opts.RuntimeOptions
 	o.Socket = sock
 	cli := o.client()
@@ -495,11 +513,15 @@ func (d *diagnosis) runtime(ctx context.Context, st admin.StatusResponse, sock, 
 		var conds []DiagCondition
 		for _, c := range health.Conditions {
 			msg := d.free(c.Message)
+			var hint string
 			switch c.ID {
 			case condReloadFailed:
 				// Its message is free text that can quote the file.
 				refused = sum != "" && st.Reload.FailedSHA256 == sum
-				msg = reloadFailedMessage(st.Reload, partlyApplied(st, binary), refused, d.res.Config.Problems.Total > 0)
+				msg = reloadFailedMessage(st.Reload, partlyApplied(st, binary), refused, invalid)
+				if st.Reload.FailedSHA256 == "" {
+					hint = "the service user has to read the config file: check its owner and mode"
+				}
 			case condRestartRequired:
 				// A restart is pending, so the message would be withheld.
 				msg = "the config file changes settings that need a restart; runtime.reload.restart_required names them"
@@ -508,7 +530,7 @@ func (d *diagnosis) runtime(ctx context.Context, st admin.StatusResponse, sock, 
 			if c.Severity == admin.HealthCritical {
 				severity = admin.HealthCritical
 			}
-			d.add(DiagFinding{Severity: string(severity), Code: c.ID, Message: msg})
+			d.add(DiagFinding{Severity: string(severity), Code: c.ID, Message: msg, Hint: hint})
 			conds = append(conds, DiagCondition{ID: clean(c.ID), Severity: string(severity),
 				Since: c.Since.UTC().Format(time.RFC3339), Detail: d.free(c.Detail)})
 		}
@@ -610,6 +632,9 @@ func reloadFailedMessage(rl admin.StatusReload, partial, aboutFile, checked bool
 		return "the process loaded the config file but did not apply all of it; a restart applies it"
 	case partial:
 		return "the process did not apply all of an earlier version of the config file; a restart applies what it loaded"
+	case rl.FailedSHA256 == "":
+		// No hash says which state of the file that was.
+		return "the process could not read the config file when it last tried to load it; the previous configuration still runs"
 	case !aboutFile:
 		return "the last reload failed on an earlier state of the config file, not on what is on disk now; the previous configuration still runs"
 	case rl.SHA256 == rl.FailedSHA256:
@@ -618,7 +643,7 @@ func reloadFailedMessage(rl admin.StatusReload, partial, aboutFile, checked bool
 	case checked:
 		return "the process refused the config file and keeps the previous configuration; config.problems says why"
 	default:
-		return "the process refused the config file and keeps the previous configuration; the service log says why"
+		return "the process refused the config file and keeps the previous configuration; runtime.reload.problems has the code and key"
 	}
 }
 
