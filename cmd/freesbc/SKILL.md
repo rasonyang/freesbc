@@ -19,7 +19,7 @@ Scope: FreeSBC does only what the edge alone can do, or the switch cannot do wel
 ```sh
 freesbc status -c /etc/freesbc/freesbc.yaml --json   # version, ready, draining, calls, health
 freesbc reload -c /etc/freesbc/freesbc.yaml --json   # only asks, triggers no reload: has it loaded the file? Loaded is not live: read restart_required
-freesbc calls -c /etc/freesbc/freesbc.yaml --json --limit 100000 | jq '[.result.items[] | select(.from == "carrier:NAME" or .to == "carrier:NAME")]'   # one carrier; registrations and bans list likewise, 20 entries without --limit (read truncated)
+freesbc calls -c /etc/freesbc/freesbc.yaml --json --limit 100000 | jq -c 'if .ok then [.result.items[] | select(.from == "carrier:NAME" or .to == "carrier:NAME")] | {total: length, longest: .[:20]} else . end'   # one carrier. registrations, bans: 20 entries without --limit, read truncated
 ```
 
 For a failed or dropped call read `journalctl -u freesbc`: a confirmed call ends with one `call ended` line (`reason`, `terminated_by`), a call that never connected has `invite failed`. Then use the symptom table in `troubleshooting.md`.
@@ -87,4 +87,4 @@ Do not do these on your own. Say what you intend, why, and wait.
 - Real calls: placing a test call, or anything that touches live traffic.
 - Probing and looking elsewhere: sending any traffic (a SIP probe with a script, `sipsak`, `sipp` or `nc`, a test registration), capturing packets (`tcpdump`, `sngrep`), or reading anything outside FreeSBC's own files and logs (shell history, home directories, other services' configs or data). Diagnose from the log, `check`, the config and the symptom table first. Say what you would run and why; naming the next thing to capture as a recommendation is fine.
 
-Reading config and logs, and running `status`, `reload`, `check` and `--dry-run`, need no approval.
+Reading config and logs, and running `status`, `reload`, `calls`, `registrations`, `bans`, `check` and `--dry-run`, need no approval.

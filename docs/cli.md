@@ -689,20 +689,27 @@ size of the table prints all of it. The JSON `result`:
 | `registrations` | By AoR, source, transport | `aor`, `user`, `transport`, `source`, `client` (only when a same-host proxy reported it), `expires_in_seconds` |
 | `bans` | Newest first | `source`, `kind`, `reason`, `since`, `remaining_seconds` |
 
-`registrations` and `bans` are read 1000 entries at a time, so a long list is not
-a snapshot: an entry added or removed while it is read can be missed, and `total`
-is what the process said last, so it can differ from `returned` without
-`truncated`. No entry is printed twice, except a binding that is refreshed while
-it moves from one page to the next (nothing on the route names a binding). A
-failure on a later page fails the command. `calls` is one answer of at most 64 MiB, which
-holds the calls of the widest `rtp` range (about 32000) with Call-IDs of up to
-about 800 bytes each; a larger answer is `no_response`.
+`registrations` and `bans` are read at most 1000 entries at a time, so a long
+list is not a snapshot: an entry added while it is read can be missed, one
+removed can still be listed, and `total` is what the process said last, so it can
+differ from `returned` without `truncated`. An entry that is in the table from
+the first page to the last is not missed, and none is printed twice. One
+exception: nothing on the route names a binding, so when two share AoR, source
+and transport and one leaves while the list is read, the other can be taken for
+it. A failure on a later page fails the command, and so does a table that changes
+faster than it can be read (`failed`).
+
+`calls` is one answer of at most 64 MiB, which holds the calls of the widest
+`rtp` range (about 32000) with Call-IDs of up to about 800 bytes each, counted
+for Call-IDs without `<`, `>` and `&` (the answer writes each as six bytes); a
+larger answer is `no_response`.
 
 There is no filter and no count of its own: use `jq`, with a `--limit` above the
-table. The calls of the carrier `mobile`, both directions:
+table. The number of calls of the carrier `mobile`, both directions, and the 20
+longest; on a failure it prints the error envelope as it is:
 
 ```sh
-freesbc calls --json --limit 100000 | jq '[.result.items[] | select(.from == "carrier:mobile" or .to == "carrier:mobile")] | length'
+freesbc calls --json --limit 100000 | jq -c 'if .ok then [.result.items[] | select(.from == "carrier:mobile" or .to == "carrier:mobile")] | {total: length, longest: .[:20]} else . end'
 ```
 
 In text output the entries are a table, and a character a terminal could act on
