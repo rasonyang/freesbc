@@ -789,6 +789,8 @@ Usage:
   freesbc drain [status|on|off] [-c freesbc.yaml]   refuse new carrier calls, or stop refusing
         [--wait DURATION]   with on: wait until no call is active
         status, reload and drain also take [--socket PATH] [--timeout DURATION]
+  freesbc diag [-c freesbc.yaml] [--env-file FILE] [--socket PATH] [--timeout DURATION]
+        what is wrong: one bounded report of the file, the host and the running process
   freesbc version                   print the version and exit
   freesbc hash-password             print a bcrypt hash for admin.password_hash
                                     (prompts on a terminal, else reads one line of stdin)

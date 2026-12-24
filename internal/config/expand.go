@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"reflect"
@@ -159,6 +160,28 @@ func (r envRedaction) apply(msg string) string {
 // RedactEnv is envRedaction.apply for text built outside this package from c's
 // values, such as an error naming a file c points at.
 func (c *Config) RedactEnv(msg string) string { return c.envRedact.apply(msg) }
+
+// EnvRedactor returns RedactEnv for the file data, also when it does not
+// validate. ok is false when what its ${VAR} references stand for is not all
+// known: the file does not decode, or a reference does not expand. Text that
+// may hold such a value cannot be redacted then.
+func EnvRedactor(data []byte, lookup func(string) (string, bool)) (redact func(string) string, ok bool) {
+	var c Config
+	err := noPanic("config parser", func() error {
+		if err := unmarshalStrict(data, &c); err != nil {
+			return err
+		}
+		return expandEnv(&c, lookup)
+	})
+	if err != nil {
+		// Without a reference there is no value to hide.
+		if !bytes.Contains(data, []byte("${")) {
+			return func(s string) string { return s }, true
+		}
+		return nil, false
+	}
+	return c.RedactEnv, true
+}
 
 func replaceLongestFirst(msg string, m map[string]string, repl func(string) string) string {
 	keys := make([]string, 0, len(m))

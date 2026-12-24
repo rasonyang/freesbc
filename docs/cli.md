@@ -73,7 +73,8 @@ Rules:
 | 6 | `not_applied` | The process has not loaded the file, or a wait timed out. After an edit, `result.written` says whether the file was replaced | Inspect reload state and errors |
 
 Only `config`, `carrier` and `switch` commands exit `3` or `4`; only `status`, `reload`,
-`drain` and an edit with `--apply` exit `5` or `6`.
+`drain` and an edit with `--apply` exit `5` or `6`. `diag` reports the same codes
+as [findings](#freesbc-diag) and exits `0`.
 
 ### Error codes
 
@@ -97,7 +98,7 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 | `restart_pending` | The edit changes restart-only keys, or the loaded file does (`reload`, `--apply`); a running process keeps its startup values until it restarts |
 | `reload_rejected` | With `restart_pending`: the edit changes switch or carrier keys together with a restart-only key they depend on, such as `private.ip`. A process that started with the previous file refuses the new one as a whole, so neither this edit nor a later one takes effect, `shield` keys included, until it restarts or the edit is undone |
 | `base_invalid` | The file does not validate. An edit: it did not before the edit, so the reload class is `unknown`. `config get`: the default of a key the file does not have is unknown |
-| `version_mismatch` | `status`: the process runs another version than the binary asking |
+| `version_mismatch` | `status`, `diag`: the process runs another version than the binary asking |
 | `switch_pool_rehash` | The edit changes the set of switch nodes, so the users of a removed node and those an added node takes over move to another node ([Multiple switches](edge.md#multiple-switches-edgeswitch)). Not raised when the file did not validate before the edit |
 | `carrier_source_dropped` | The edit stops something from being a carrier source, so its new requests are dropped and struck. A literal `edge.carriers` address is a source on its carrier's transport, an `edge.carrier_sources` prefix on all of them: a removed or moved carrier, a carrier moved from `udp` to `tls`, and a removed or narrowed prefix raise it, unless what remains still covers the addresses. The addresses of a DNS-named carrier are not in the config and raise nothing. Not raised when the file did not validate before the edit |
 | `fields_removed` | `carrier set` removes fields it does not name, so their values change to the defaults; the message lists them. A written default such as `transport: udp` is not listed |
@@ -109,12 +110,12 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 |---|---|---|
 | `-h`, `--help` | all commands | Print usage and exit `0` |
 | `--json` | all commands except `run`, `skill`, `hash-password` | Emit one compact JSON line on `stdout`; unknown flag (text exit `2`) on `run`, `skill`, `hash-password` |
-| `-c FILE` | `run`, `check`, `init`, `config`, `carrier`, `switch`, `status`, `reload`, `drain` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
-| `--socket PATH` | `status`, `reload`, `drain`; an edit with `--apply` | The control socket of the process ([below](#commands-that-ask-the-running-process)) |
-| `--timeout DURATION` | `status`, `reload`, `drain`; an edit with `--apply` | Time one request may take (default `5s`) |
+| `-c FILE` | `run`, `check`, `init`, `config`, `carrier`, `switch`, `status`, `reload`, `drain`, `diag` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
+| `--socket PATH` | `status`, `reload`, `drain`, `diag`; an edit with `--apply` | The control socket of the process ([below](#commands-that-ask-the-running-process)) |
+| `--timeout DURATION` | `status`, `reload`, `drain`, `diag`; an edit with `--apply` | Time one request may take (default `5s`) |
 | `--wait DURATION` | `status`, `reload`, `drain on` | Poll, and bound the whole command (default: ask once) |
 | `--control-socket PATH\|off` | `run` | Local control socket path, or `off` to disable (also `FREESBC_CONTROL_SOCKET`) |
-| `--env-file FILE` | `check`, `config`, `carrier`, `switch` | Load `KEY=VALUE` variables for `${VAR}` expansion without exporting them into the process environment |
+| `--env-file FILE` | `check`, `config`, `carrier`, `switch`, `diag` | Load `KEY=VALUE` variables for `${VAR}` expansion without exporting them into the process environment |
 | `--dry-run` | `init`, and every `config`, `carrier` and `switch` command that edits the file | Do everything but the write; an edit shows its diff |
 | `--confirm-risk CODE[,CODE]` | every `config`, `carrier` and `switch` command that edits the file | Let the named risks through as warnings |
 | `--apply` | every `config`, `carrier` and `switch` command that edits the file | Exit `0` only when the change is live ([below](#--apply-is-the-change-live)); not with `--dry-run` |
@@ -586,6 +587,8 @@ hash its bytes to compare them with what the process loaded.
   (`admin.ControlSocketCandidates`, `internal/admin/controlsocket.go`).
 - **Instance:** a process is used only when the `config_path` it reports and
   `-c` are the same file. A `-c` file that does not exist matches nothing.
+- [`diag`](#freesbc-diag) asks over the same socket, by the same two rules,
+  and reports what follows as findings instead.
 - **Exit 5** for all of them: `not_running`, `no_response`, `permission_denied`
   (run as root or as the service user) and `instance_mismatch` (the message
   names the file the process runs).
@@ -658,6 +661,77 @@ it is `wait_timeout` (exit 6) and **the drain stays on**; `drain off` leaves it.
 It is `failed` (exit 1) if drain is left while it waits. `active_calls` counts
 confirmed calls only, and calls of registered clients are still admitted while
 draining. Nothing stops or restarts the process.
+
+### `freesbc diag`
+
+```sh
+freesbc diag [-c freesbc.yaml] [--env-file FILE] [--socket PATH] [--timeout DURATION] [--json]
+```
+
+One bounded report of what is wrong, or that FreeSBC sees nothing wrong, from
+the config file, the host and, when one answers, the running process
+(`app.Diag`, `internal/app/diag.go`). It sends nothing on the network, DNS
+lookups included, opens no TLS file and writes nothing.
+
+**Exit 0 whenever the report was produced**, whatever it says. A missing or
+unreadable file, no process, `permission_denied`, `instance_mismatch`,
+`no_response` and a process that goes away halfway are findings. A bad flag is
+exit `2`.
+
+A **finding** is something wrong now, `{severity, code, message, key?, hint?}`:
+`severity` is `critical` or `degraded`, critical first, and `code` is an [error
+code](#error-codes) or the id of a health condition ([design.md
+§13.6](design.md#136-health-view)). One fact is one finding: the other members
+hold its detail. A counter is evidence, never a finding, and so is a capped
+UDP socket buffer.
+
+| Finding | Severity |
+|---|---|
+| Each active health condition, under its id | its own |
+| `not_running`, `no_response` | `critical` |
+| `permission_denied`, `instance_mismatch` | `degraded` |
+| The file does not validate or cannot be read, under its first problem's code. A file the process refused is `config_reload_failed` instead | `critical`, or `degraded` while a process still runs the previous config |
+| `env_undefined`: this command has no value for a `${VAR}`, so it did not validate the file (pass `--env-file`). The runtime part runs all the same | `degraded` |
+| `--env-file` was not read (`read_failed`, `env_malformed`) | `degraded` |
+| `not_in_sync`: the process has not loaded the file on disk | `degraded` |
+| `failed`: the process is not ready | `critical` |
+| `failed`: one route could not be read | `degraded` |
+
+JSON `result` (`DiagResult`, `internal/app/diag.go`), `findings` first:
+
+| Member | Meaning |
+|---|---|
+| `findings` | A list, as below |
+| `version` | The version of this binary (the process's differs: warning `version_mismatch`) |
+| `runtime_part` | `complete`, `incomplete` (the process stopped answering, or a route failed) or `missing` (no process) |
+| `config` | `path` and `problems`, the list of what [`check`](#freesbc-check) says |
+| `sockets` | The [socket paths](#commands-that-ask-the-running-process) tried, `{path, code?, message?}`; the one that answers has no `code` |
+| `udp_buffers` | On Linux, the `rmem_max` and `wmem_max` caps of `check --deploy` |
+| `runtime` | Left out without a process. `version`, `pid`, `started`, `uptime_seconds`, `config_path`, `ready`, `active_calls`, `ports`, `draining`, `registrations`, `health` and `reload` as in [`status`](#freesbc-status), where `reload` has `in_sync`, `watching`, `last_ok`, and the lists `restart_required` and `problems` |
+
+`runtime` also has, each left out when it was not read:
+
+| Member | Meaning |
+|---|---|
+| `conditions` | The active health conditions, `{id, severity, since, detail?}`; the message is the finding's |
+| `events` | The last 5 of the health history, `{time, id, event, severity, message?}`. A `config_reload_failed` event has no message |
+| `switch_nodes` | The nodes cooling down |
+| `carriers` | The carriers whose DNS lookup is failing |
+| `tls` | `{loaded}`, and with a certificate `not_after`, `days_to_expiry`, `expired`, `expiring_soon`, `disk_differs`, `disk_error` |
+| `counters` | Of a fixed list of `/metrics` counters (`diagCounters`), those that are not zero: `name` and the list of its 5 largest label sets, `{labels?, value}`. They count since the process started, so read them beside `uptime_seconds` |
+
+**Bounds.** The JSON line is at most 16 KiB. A list is
+`{"total":N,"returned":N,"truncated":bool,"items":[...]}` with a fixed cap, cut
+further when the line would be too long, and every text is cut at 200 bytes.
+A process that accepts the connection and never answers costs `--timeout` once
+for each socket path; after a request that gets no answer nothing more is
+asked.
+
+**Secrets.** Password hashes are masked, and text of the process has the
+file's `${VAR}` values replaced by the references. When this command cannot
+tell those values (the file does not decode, or a `${VAR}` has no value here),
+that text is left out: pass `--env-file`. The message of
+`config_reload_failed` is never repeated; `runtime.reload.problems` says why.
 
 ### `freesbc version`
 

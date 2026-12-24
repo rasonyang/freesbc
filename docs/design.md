@@ -58,7 +58,7 @@ lists what that covers and where each lives).
 | SDP codec intersection and body construction | SDP parsing: `pion/sdp/v3` |
 | In-memory ban table, rate limiting, scanner signatures | (there is no kernel-level ban enforcement) |
 | Config schema, validation, atomic hot-swap | YAML parsing: `goccy/go-yaml`; file-change notification: `fsnotify` |
-| Admin HTTP API, WebUI, metric collection | Metric exposition: `prometheus/client_golang` |
+| Admin HTTP API, WebUI, metric collection | Metric exposition: `prometheus/client_golang`; its parsing for `diag`: `prometheus/common/expfmt` |
 
 ### 1.3 Explicit structural properties
 
@@ -233,6 +233,12 @@ to the design:
   before the write and then, with the file unlocked,
   until it reports the hash of the written bytes (`applier`,
   `internal/app/runtimectl.go`).
+- `diag` (`app.Diag`, `internal/app/diag.go`) reads the file and, over the
+  control socket, the process. It asks each socket path once for the status,
+  talks to the first that runs the file, and after a request that gets no
+  answer asks nothing more. It exits 0 with what it could not read as findings,
+  and cuts its lists until the JSON line is at most 16 KiB. `/metrics` is the
+  one route it reads as text (`ControlClient.GetText`).
 - A positional argument on `run`, `check` or `init` is a usage error: an
   operator means a config path by it, and running the default `freesbc.yaml`
   instead could serve the wrong config.
@@ -3033,7 +3039,8 @@ the running instance to `ControlClient`. In the packaged layout
 `/run/freesbc` is owned by the service under root-only `/run`.
 
 **Client.** `ControlClient` (`controlclient.go`) serves `freesbc status`,
-`reload` and `drain`. Every call re-evaluates the candidates and uses a
+`reload`, `drain` and `diag`. The response types it decodes are the ones the
+handlers encode. Every call re-evaluates the candidates and uses a
 process only when its `config_path` is the same file as `-c`
 (`os.SameFile`; a missing `-c` matches nothing). Across several failing
 candidates the error precedence is `instance_mismatch` > `permission_denied`

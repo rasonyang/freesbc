@@ -37,8 +37,9 @@ const (
 	ControlErrInstanceMismatch ControlErrorCode = "instance_mismatch"
 )
 
-// controlErrorRank says which failure to report when several candidates fail.
-func controlErrorRank(code ControlErrorCode) int {
+// ControlErrorRank says which failure to report when several candidates fail:
+// the higher one.
+func ControlErrorRank(code ControlErrorCode) int {
 	switch code {
 	case ControlErrInstanceMismatch:
 		return 4
@@ -92,6 +93,13 @@ func (c *ControlClient) Get(ctx context.Context, path string, out any) error {
 	return c.do(ctx, http.MethodGet, path, out)
 }
 
+// GetText is Get for a route that does not answer JSON, such as /metrics.
+func (c *ControlClient) GetText(ctx context.Context, path string) ([]byte, error) {
+	var body []byte
+	err := c.do(ctx, http.MethodGet, path, &body)
+	return body, err
+}
+
 // Post is Get with POST.
 func (c *ControlClient) Post(ctx context.Context, path string, out any) error {
 	return c.do(ctx, http.MethodPost, path, out)
@@ -135,7 +143,7 @@ func (c *ControlClient) do(ctx context.Context, method, path string, out any) er
 			// or the caller cancelled ctx: do not try other candidates.
 			return err
 		}
-		if bestErr == nil || controlErrorRank(ce.Code) > controlErrorRank(bestErr.Code) {
+		if bestErr == nil || ControlErrorRank(ce.Code) > ControlErrorRank(bestErr.Code) {
 			bestErr = ce
 		}
 	}
@@ -235,6 +243,10 @@ func (c *ControlClient) tryCandidate(ctx context.Context, sock, method, path str
 		return fmt.Errorf("control socket %s %s: HTTP %d: %s", method, path, code, msg)
 	}
 	if out == nil {
+		return nil
+	}
+	if raw, ok := out.(*[]byte); ok {
+		*raw = body
 		return nil
 	}
 	return json.Unmarshal(body, out)
