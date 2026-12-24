@@ -175,10 +175,10 @@ exten => s,1,Set(PJSIP_HEADER(add,X-FreeSBC-Carrier)=carrier-a)
 Y
 }
 mkcli cli 198.18.0.20 198.18.0.7 1001 1002
-# More endpoints on the same simulator: the same contact authenticated as 1002 (check d), two
+# More endpoints on the same simulator: the same contact authenticated as 1002 (check d), three
 # whose From user does not match their digest user (check b: From 1005, which is no account,
-# and From 1002, which is another account, both with the digest of 1001), and one that adds
-# identity headers to its INVITE (the carrier-header check).
+# From 1002, which is another account, and From mobile, which is a carrier endpoint, all with
+# the digest of 1001), and one that adds identity headers to its INVITE (the carrier-header check).
 cat >> cli/pjsip.conf <<'Y'
 [sw2]
 type=endpoint
@@ -207,6 +207,15 @@ direct_media=no
 outbound_auth=1001
 aors=sw
 from_user=1005
+[swc]
+type=endpoint
+context=outc
+disallow=all
+allow=ulaw,alaw
+direct_media=no
+outbound_auth=1001
+aors=sw
+from_user=mobile
 Y
 cat >> cli/extensions.conf <<'Y'
 [out2]
@@ -215,6 +224,8 @@ exten => _X.,1,Dial(PJSIP/${EXTEN}@sw2,30)
 exten => _X.,1,Dial(PJSIP/${EXTEN}@sw2s,30)
 [out5]
 exten => _X.,1,Dial(PJSIP/${EXTEN}@sw5,30)
+[outc]
+exten => _X.,1,Dial(PJSIP/${EXTEN}@swc,30)
 [outhdr]
 exten => _X.,1,Dial(PJSIP/${EXTEN}@sw,30,b(addidhdr^s^1))
 [addidhdr]
@@ -442,16 +453,17 @@ check "  ... and takes no slot: the group is still 3 [$(grp 1001)]" grp_is 1001 
 
 # b. identification binds the From user to the account: a call whose From user differs from
 # its digest user is refused at authentication, never reaches the dialplan and is counted
-# under nobody. Two sub-cases with the digest of 1001: From user 1005 (no such account) and
-# From user 1002 (another account), while 1001 is at its limit.
+# under nobody. Three sub-cases with the digest of 1001: From user 1005 (no such account),
+# From user 1002 (another account) and From user mobile (a carrier endpoint, which has no
+# auth=), while 1001 is at its limit.
 swnotice() { log sw | grep 'Failed to authenticate' | tail -1 | sed 's/.*Request /Request /; s/ (callid.*//'; }
 spoof() { # exten, context: place a call the mismatched From user must lose
   local nf nd nl n486
-  nf=$(cnt sw 'Failed to authenticate'); nd=$(cnt sw '@from-clients:'); nl=$(cnt sw 'user-limit endpoint'); n486=$(cnt cli 'SIP/2.0 486')
+  nf=$(cnt sw 'Failed to authenticate'); nd=$(cnt sw '@from-(clients|carrier):'); nl=$(cnt sw 'user-limit endpoint'); n486=$(cnt cli 'SIP/2.0 486')
   rx cli "channel originate Local/$1@$2 application Wait 1" >/dev/null 2>&1
   wait_cnt sw 'Failed to authenticate' "$nf" 30
   SP_FAIL=$(( $(cnt sw 'Failed to authenticate') - nf ))
-  SP_DP=$(( $(cnt sw '@from-clients:') - nd ))
+  SP_DP=$(( $(cnt sw '@from-(clients|carrier):') - nd ))
   SP_LIMIT=$(( $(cnt sw 'user-limit endpoint') - nl ))
   SP_486=$(( $(cnt cli 'SIP/2.0 486') - n486 ))
 }
@@ -464,6 +476,8 @@ spoof 600 out2s
 check "b2. digest 1001 with From user 1002 (another account): refused at authentication [$SP_FAIL auth failures, $SP_DP dialplan runs, $SP_LIMIT user-limit lines, $SP_486 486s at the client]" refused_at_auth
 check "  ... the switch rejected it [$(swnotice)]" bash -c "docker logs $P-sw 2>&1 | grep 'Failed to authenticate' | grep -q '<sip:1002@'"
 check "  ... nothing is counted under any of them (group 1001 = 3, 1002 = 0, 1005 = 0)" bash -c "[ '$(grp 1001)' = 3 ] && [ '$(grp 1002)' = 0 ] && [ '$(grp 1005)' = 0 ]"
+spoof 600 outc
+check "b3. digest 1001 with From user mobile (a carrier endpoint): refused at authentication [$SP_FAIL auth failures, $SP_DP dialplan runs]" refused_at_auth
 release
 wait_for grp_is 1001 0
 
