@@ -789,6 +789,11 @@ Usage:
   freesbc drain [status|on|off] [-c freesbc.yaml]   refuse new carrier calls, or stop refusing
         [--wait DURATION]   with on: wait until no call is active
         status, reload and drain also take [--socket PATH] [--timeout DURATION]
+  freesbc calls [-c freesbc.yaml] [--limit N]           confirmed calls, longest first
+  freesbc registrations [-c freesbc.yaml] [--limit N]   client bindings
+  freesbc bans [-c freesbc.yaml] [--limit N]            shield bans, newest first
+        these three print 20 entries without --limit, and also take
+        [--socket PATH] [--timeout DURATION]
   freesbc diag [-c freesbc.yaml] [--env-file FILE] [--socket PATH] [--timeout DURATION]
         what is wrong: one bounded report of the file, the host and the running process
   freesbc version                   print the version and exit

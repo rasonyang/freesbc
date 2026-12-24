@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	controlClientTimeout    = 5 * time.Second
-	maxControlResponseBytes = 8 << 20
+	controlClientTimeout = 5 * time.Second
+	// The largest answer is the unpaged /api/calls: at the widest rtp range,
+	// about 32000 calls, this leaves 2 KiB for each.
+	maxControlResponseBytes = 64 << 20
 )
 
 // ControlErrorCode classifies a failure reaching the local control socket.

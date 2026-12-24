@@ -205,6 +205,26 @@ func (s *Server) handleCarrierRegistrations(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, out)
 }
 
+// BanItem is one entry in /api/shield/bans. Since is null for a zero time.
+// The fields are in the order of their members, as a map would write them.
+type BanItem struct {
+	Kind      string  `json:"kind"`
+	Reason    string  `json:"reason"`
+	Remaining int     `json:"remaining"`
+	Since     *string `json:"since"`
+	Source    string  `json:"source"`
+}
+
+// BansResponse is the /api/shield/bans response, also decoded by
+// ControlClient.
+type BansResponse struct {
+	BanAddsRejected int64     `json:"ban_adds_rejected"`
+	Items           []BanItem `json:"items"`
+	Limit           int       `json:"limit"`
+	Offset          int       `json:"offset"`
+	Total           int       `json:"total"`
+}
+
 func (s *Server) handleBans(w http.ResponseWriter, r *http.Request) {
 	if !stateGET(w, r, s.deps.Bans != nil) {
 		return
@@ -215,20 +235,17 @@ func (s *Server) handleBans(w http.ResponseWriter, r *http.Request) {
 	}
 	bans, total, rejected := s.deps.Bans(limit, offset)
 	now := time.Now()
-	items := make([]map[string]any, 0, len(bans))
+	items := make([]BanItem, 0, len(bans))
 	for _, b := range bans {
-		items = append(items, map[string]any{
-			"source":    b.Source,
-			"kind":      b.Kind,
-			"reason":    b.Reason,
-			"since":     rfc3339(b.Since),
-			"remaining": secondsUntil(b.Until, now),
+		items = append(items, BanItem{
+			Kind:      b.Kind,
+			Reason:    b.Reason,
+			Remaining: secondsUntil(b.Until, now),
+			Since:     rfc3339(b.Since),
+			Source:    b.Source,
 		})
 	}
-	writeJSON(w, map[string]any{
-		"items": items, "total": total, "limit": limit, "offset": offset,
-		"ban_adds_rejected": rejected,
-	})
+	writeJSON(w, BansResponse{Items: items, Total: total, Limit: limit, Offset: offset, BanAddsRejected: rejected})
 }
 
 func (s *Server) handleOffenders(w http.ResponseWriter, r *http.Request) {

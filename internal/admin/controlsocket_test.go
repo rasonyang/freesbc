@@ -703,8 +703,8 @@ func TestControlSocketBindCases(t *testing.T) {
 }
 
 // TestControlResponseWireShapes compares the exact JSON member sets of
-// /api/status, /api/health, /api/registrations and /api/drain against the
-// pre-struct wire contract (plus pid and config_path on /api/status).
+// /api/status, /api/health, /api/registrations, /api/drain, /api/calls and
+// /api/shield/bans against the pre-struct wire contract (plus pid and config_path on /api/status).
 func TestControlResponseWireShapes(t *testing.T) {
 	dir := shortSockDir(t)
 	cfgPath := writeDummyConfig(t, dir, "freesbc.yaml")
@@ -727,6 +727,14 @@ func TestControlResponseWireShapes(t *testing.T) {
 	}
 	deps.Health = func() []HealthCondition {
 		return []HealthCondition{{ID: "rtp_ports", Severity: HealthDegraded, Message: "high", Detail: "90%"}}
+	}
+	deps.Calls = func() []Call {
+		return []Call{{ID: "edge:c1;t1", CallID: "c1", FromPeer: "edge:public", ToPeer: "edge:private",
+			StartUnixNano: time.Now().UnixNano()}}
+	}
+	// A zero Since is null on the wire, not absent.
+	deps.Bans = func(int, int) ([]Ban, int, int64) {
+		return []Ban{{Source: "203.0.113.50", Kind: "ip", Reason: "scanner", Until: time.Now().Add(time.Minute)}}, 1, 0
 	}
 
 	deps.Reload = func() config.ReloadStatus {
@@ -822,6 +830,24 @@ func TestControlResponseWireShapes(t *testing.T) {
 		// Second item has non-empty Client: "client" must be present.
 		checkKeys(t, r.door+" /api/registrations.items[1]", items[1].(map[string]any),
 			"aor", "client", "expires_in", "source", "transport", "user")
+	}
+
+	for _, r := range fetchBoth("/api/calls") {
+		var m []map[string]any
+		if err := json.Unmarshal(r.raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		checkKeys(t, r.door+" /api/calls[0]", m[0], "call_id", "duration_seconds", "from", "id", "started", "to")
+	}
+
+	for _, r := range fetchBoth("/api/shield/bans") {
+		var m map[string]any
+		if err := json.Unmarshal(r.raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		checkKeys(t, r.door+" /api/shield/bans", m, "ban_adds_rejected", "items", "limit", "offset", "total")
+		checkKeys(t, r.door+" /api/shield/bans.items[0]", m["items"].([]any)[0].(map[string]any),
+			"kind", "reason", "remaining", "since", "source")
 	}
 
 	for _, r := range fetchBoth("/api/drain") {

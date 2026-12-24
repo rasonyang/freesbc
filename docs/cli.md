@@ -72,8 +72,10 @@ Rules:
 | 5 | `unreachable` | No process answers on the control socket, or it runs another file; nothing was written | Start FreeSBC or fix `-c` |
 | 6 | `not_applied` | The process has not loaded the file, or a wait timed out. After an edit, `result.written` says whether the file was replaced | Inspect reload state and errors |
 
-Only `config`, `carrier` and `switch` commands exit `3` or `4`; only `status`, `reload`,
-`drain` and an edit with `--apply` exit `5` or `6`. `diag` reports the same codes
+Only `config`, `carrier` and `switch` commands exit `3` or `4`. The commands that
+[ask the running process](#commands-that-ask-the-running-process) and an edit
+with `--apply` exit `5`; only `status`, `reload`, `drain` and such an edit exit
+`6`. `diag` reports the same codes
 as [findings](#freesbc-diag) and exits `0`.
 
 ### Error codes
@@ -110,10 +112,11 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 |---|---|---|
 | `-h`, `--help` | all commands | Print usage and exit `0` |
 | `--json` | all commands except `run`, `skill`, `hash-password` | Emit one compact JSON line on `stdout`; unknown flag (text exit `2`) on `run`, `skill`, `hash-password` |
-| `-c FILE` | `run`, `check`, `init`, `config`, `carrier`, `switch`, `status`, `reload`, `drain`, `diag` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
-| `--socket PATH` | `status`, `reload`, `drain`, `diag`; an edit with `--apply` | The control socket of the process ([below](#commands-that-ask-the-running-process)) |
-| `--timeout DURATION` | `status`, `reload`, `drain`, `diag`; an edit with `--apply` | Time one request may take (default `5s`) |
+| `-c FILE` | `run`, `check`, `init`, `config`, `carrier`, `switch`, `status`, `reload`, `drain`, `diag`, `calls`, `registrations`, `bans` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
+| `--socket PATH` | `status`, `reload`, `drain`, `diag`, `calls`, `registrations`, `bans`; an edit with `--apply` | The control socket of the process ([below](#commands-that-ask-the-running-process)) |
+| `--timeout DURATION` | `status`, `reload`, `drain`, `diag`, `calls`, `registrations`, `bans`; an edit with `--apply` | Time one request may take (default `5s`) |
 | `--wait DURATION` | `status`, `reload`, `drain on` | Poll, and bound the whole command (default: ask once) |
+| `--limit N` | `calls`, `registrations`, `bans` | Print at most `N` entries (default `20`) |
 | `--control-socket PATH\|off` | `run` | Local control socket path, or `off` to disable (also `FREESBC_CONTROL_SOCKET`) |
 | `--env-file FILE` | `check`, `config`, `carrier`, `switch`, `diag` | Load `KEY=VALUE` variables for `${VAR}` expansion without exporting them into the process environment |
 | `--dry-run` | `init`, and every `config`, `carrier` and `switch` command that edits the file | Do everything but the write; an edit shows its diff |
@@ -574,11 +577,11 @@ freesbc carrier update secure --srtp optional --dry-run
 
 ### Commands that ask the running process
 
-`status`, `reload` and `drain`, and an edit with
-[`--apply`](#--apply-is-the-change-live), ask the process over its
+`status`, `reload`, `drain`, `calls`, `registrations` and `bans`, and an edit
+with [`--apply`](#--apply-is-the-change-live), ask the process over its
 [control socket](#freesbc-run), so they need no `admin:` section and no
 password, and run as root or as the user `freesbc` runs as. The
-three do not parse the config: `-c` names the instance, and `status` and `reload`
+six do not parse the config: `-c` names the instance, and `status` and `reload`
 hash its bytes to compare them with what the process loaded.
 
 - **Socket:** `--socket PATH`; else `FREESBC_CONTROL_SOCKET`; else
@@ -743,6 +746,59 @@ shown as it is.
 The message of `config_reload_failed` is never repeated. For a file the process
 refused, `config.problems` says why, and `runtime.reload.problems` has the
 codes, keys and lines.
+
+### `freesbc calls`, `registrations` and `bans`
+
+```sh
+freesbc calls [-c freesbc.yaml] [--limit N] [--socket PATH] [--timeout DURATION] [--json]
+freesbc registrations [-c freesbc.yaml] [--limit N] [--socket PATH] [--timeout DURATION] [--json]
+freesbc bans [-c freesbc.yaml] [--limit N] [--socket PATH] [--timeout DURATION] [--json]
+```
+
+List the confirmed calls, the live client bindings and the shield bans of the
+running process (`internal/app/runtimelist.go`). `--limit N` (default 20) prints
+at most `N` entries; `N` must be positive, has no maximum, and a number above the
+size of the table prints all of it. The JSON `result`:
+
+```json
+{"total":128,"returned":2,"truncated":true,"items":[{"call_id":"a84b4c76e66710","from":"carrier:mobile","to":"switch:10.77.0.10:5060","started":"2026-12-09T08:31:20Z","duration_seconds":5321},{"call_id":"f81d4fae7dec11d0","from":"edge:public","to":"edge:private","started":"2026-12-09T09:58:02Z","duration_seconds":119}]}
+```
+
+`total` is the size of the table, `returned` the number of `items`, and
+`truncated` says that `--limit` cut the list. An empty table is exit 0 with
+`items: []`.
+
+| Command | Order | Members of an item |
+|---|---|---|
+| `calls` | Longest first; calls that started in the same second keep one order | `call_id`, `from`, `to` (caller first: `edge:public`, `edge:private`, `carrier:<name>` or `switch:<ip:port>`), `started`, `duration_seconds` |
+| `registrations` | By AoR, source, transport | `aor`, `user`, `transport`, `source`, `client` (only when a same-host proxy reported it), `expires_in_seconds` |
+| `bans` | Newest first | `source`, `kind`, `reason`, `since`, `remaining_seconds` |
+
+`registrations` and `bans` are read at most 1000 entries at a time, so a long
+list is not a snapshot: an entry added while it is read can be missed, one
+removed can still be listed, and `total` is what the process said last, so it can
+differ from `returned` without `truncated`. An entry that is in the table from
+the first page to the last is not missed, and none is printed twice. One
+exception: nothing on the route names a binding, so when two share AoR, source
+and transport and one leaves while the list is read, the other can be taken for
+it. A failure on a later page fails the command, and so does a table that changes
+faster than it can be read (`failed`).
+
+`calls` is one answer of at most 64 MiB, which holds the calls of the widest
+`rtp` range (about 32000) with Call-IDs of up to about 800 bytes each, counted
+for Call-IDs without `<`, `>` and `&` (the answer writes each as six bytes); a
+larger answer is `no_response`.
+
+There is no filter and no count of its own: use `jq`, with a `--limit` above the
+table. The number of calls of the carrier `mobile`, both directions, and the 20
+longest; on a failure it prints the error envelope as it is:
+
+```sh
+freesbc calls --json --limit 100000 | jq -c 'if .ok then [.result.items[] | select(.from == "carrier:mobile" or .to == "carrier:mobile")] | {total: length, longest: .[:20]} else . end'
+```
+
+In text output the entries are a table, and a character a terminal could act on
+is escaped (`call_id`, `aor` and `user` are chosen by the remote party).
 
 ### `freesbc version`
 
