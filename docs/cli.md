@@ -218,8 +218,8 @@ reasons that the command does not see, for example:
 - A TLS file of a carrier, such as its `ca_file`, cannot be loaded.
   `check --deploy` finds this.
 
-`--apply` waits for the answer, and [`freesbc reload`](#freesbc-reload) gives it
-later.
+`--apply` waits for the answer. Later, [`freesbc reload`](#freesbc-reload) loads
+the file again and gives it.
 
 Writing needs write access to the directory of the config file. In the
 packaged layout (`/etc/freesbc`, config `root:freesbc` 0640) that is root.
@@ -252,7 +252,7 @@ Before the write, and with nothing written:
 | The process does not watch its file, or a key the command names was changed earlier and still waits for a restart: `apply_needs_restart` | 4 |
 
 The class compares with the file, not with the process: an edit that takes back
-a staged restart-only change is refused too. Run it without `--apply`, then ask
+a staged restart-only change is refused too. Run it without `--apply`, then run
 `freesbc reload`.
 
 After the write the file is unlocked, so other edits can run, and the command
@@ -261,12 +261,14 @@ bytes it wrote, not on what the file holds by then. A failure leaves the file as
 written, there is no rollback, and is always exit `6`:
 
 - `reload_failed`: the process refused the file, or did not apply all of it. Its
-  problems follow.
+  problems follow. `--apply` never asks for a load: when the file was refused
+  over something outside the YAML, such as a carrier's `ca_file`, fix that and
+  run [`freesbc reload`](#freesbc-reload), as the hint says.
 - `not_in_sync`: the process did not load the file in time, stopped answering or
   was replaced by one that runs another file; or it loaded the file, and a key
   the command names turned out to wait for a restart. When another writer
   followed within the watcher's 200 ms, the process loads only the later file:
-  the hint says so, and `freesbc reload` answers for the current file.
+  the hint says so, and `freesbc reload` loads the current file and answers for it.
 
 An edit that changes nothing (`changed:false`) is judged in the same way on the
 file as it is, so the same command run again answers whether it is live. It
@@ -596,7 +598,8 @@ hash its bytes to compare them with what the process loaded.
   holds, through failures to reach the process, so a process that starts later
   is found. It bounds the whole command, also when the process accepts the
   connection and never answers; only `status`, once it has seen `ready`, reads
-  the rest under `--timeout` alone. Without it the command asks once.
+  the rest under `--timeout` alone. Without it `status` and `drain on` ask
+  once; `reload` always waits ([its rule](#freesbc-reload)).
 - A member a process does not send is never good news: without `ready` it is
   not ready, without `sha256` not in sync.
 
@@ -632,18 +635,39 @@ When the time runs out it is the exit 5 error if nothing answered, and
 freesbc reload [-c freesbc.yaml] [--wait DURATION] [--socket PATH] [--timeout DURATION] [--json]
 ```
 
-Say whether the running process has loaded the file that is on disk now. It triggers nothing: the watcher
-loads the file when it changes, about 200 ms after the write.
+Make the running process load its config file again, wait for that load and
+report it. It loads the YAML and the `ca_file`, `client_cert` and `client_key`
+of every `tls` carrier, also when no byte of the YAML changed: this is how a
+carrier certificate that was missing or has been renewed goes live. The next
+connection FreeSBC dials uses the new files; open connections, calls and the
+DNS answers of unchanged carriers are kept. A saved edit is still loaded by the
+watcher without this command. To ask without loading, use
+[`status`](#freesbc-status): `reload.in_sync`, which compares the YAML alone and
+says nothing about a renewed certificate file.
+
+The request carries no path, config or option, and only the control socket
+serves it. Validation and the rules for switch nodes and carriers are those of
+any reload, and restart-only keys stay restart-only. The top-level `tls` pair
+has its own check, and the `hep` files are read at startup only.
 
 | Outcome | Exit |
 |---|---|
 | Loaded. `result` is `status`'s `reload` object. Loaded is not live: when `restart_required` is not empty, the warning `restart_pending` names the keys | 0 |
-| The process read these bytes and refused them, or published them and did not apply all of them: `reload_failed` first, then the process's problems with their own codes, keys and lines | 6 |
-| Neither: `not_in_sync`. The hint says so when the watcher is not running, and then only a restart loads the file | 6 |
+| `failed`: the process still runs a version that cannot reload on request (after an upgrade, before its restart). Nothing was loaded | 1 |
+| No process answered: the errors of [exit 5](#commands-that-ask-the-running-process) | 5 |
+| The load was refused, or published and not fully applied: `reload_failed` first, then the process's problems with their own codes, keys and lines. A refused load leaves the running configuration as it is, also when the YAML is the one it runs, and the health condition `config_reload_failed` stays until a reload succeeds | 6 |
+| `not_in_sync`: the process does not watch its file, so only a restart loads it; or it took the request and gave no answer in time, and may still load the file (run the command again with a longer `--wait`); or the file changed while it was being loaded | 6 |
 
-Without `--wait` the answer is immediate, so right after an edit it can be
-`not_in_sync`. With `--wait` the command polls until the process has loaded or
-refused the file, and is `not_in_sync` when the time runs out.
+`--wait` bounds the whole command, 5 s by default, or `--timeout` when that is
+longer and `--wait` is not given; zero or less is a usage error. A process that
+cannot be reached is tried again until then. A request that may have reached
+the process is not sent again. `--timeout` bounds the status request that finds
+the process, not the load. Each candidate socket has at most an equal share of
+`--wait` for that request.
+
+A refused load stays refused: a file event for the same bytes, such as one from
+a save just before the command, checks the carrier files the same way, until a
+reload succeeds.
 
 ### `freesbc drain`
 

@@ -120,7 +120,7 @@ func (s *syncBuf) String() string {
 	return s.b.String()
 }
 
-// TestControlRouteSetExact verifies the control door mounts exactly the 16
+// TestControlRouteSetExact verifies the control door mounts exactly the 17
 // routes specified in design.md §13.8 and nothing else.
 func TestControlRouteSetExact(t *testing.T) {
 	s := testServer(t)
@@ -140,6 +140,7 @@ func TestControlRouteSetExact(t *testing.T) {
 		"/api/health",
 		"/api/health/history",
 		"/api/registrations",
+		"/api/reload",
 		"/api/shield/bans",
 		"/api/shield/offenders",
 		"/api/status",

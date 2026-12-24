@@ -1,6 +1,8 @@
 package config
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -14,6 +16,33 @@ type Store struct {
 
 	rmu    sync.Mutex
 	reload ReloadStatus
+
+	// asks carries AskReload's requests to Watch, which answers each on the
+	// channel it received. stopped is closed when Watch returns.
+	asks     chan chan ReloadStatus
+	stopped  chan struct{}
+	stopOnce sync.Once
+}
+
+// ErrNotWatching is AskReload's answer once Watch has returned.
+var ErrNotWatching = errors.New("the config watcher is not running")
+
+// AskReload asks Watch to load its file again, whether or not it changed, and
+// returns once Watch has taken the request. result then gets the ReloadStatus
+// as that load left it: the outcome of this request and of no other. A request
+// made before Watch is ready waits for it. It returns ErrNotWatching when
+// Watch has returned, and ctx's error when ctx ends first; neither leaves a
+// request behind.
+func (s *Store) AskReload(ctx context.Context) (result <-chan ReloadStatus, err error) {
+	reply := make(chan ReloadStatus, 1)
+	select {
+	case s.asks <- reply:
+		return reply, nil
+	case <-s.stopped:
+		return nil, ErrNotWatching
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // ReloadStatus is what the file watcher last did and which file the current
@@ -37,6 +66,11 @@ type ReloadStatus struct {
 	// apply then panicked sets LastOK and RestartRequired, then these.
 	LastError   string
 	LastErrorAt time.Time
+	// Partial says that the failure above is of a published reload, so the
+	// snapshot holds what the plane may only partly run until a restart.
+	// SHA256 equal to FailedSHA256 alone does not say it: a refused AskReload
+	// of the running bytes gives the same.
+	Partial bool
 	// FailedSHA256 is the Sum of the bytes that failed reload read, empty
 	// when it could not read the file. Problems is what it found, password
 	// hashes masked; LastError is built from them and carries no file
@@ -88,10 +122,12 @@ func (s *Store) reloadPartial(at time.Time, sum string, restartRequired []string
 		SHA256: sum, Watching: s.reload.Watching,
 	}
 	s.setFailure(at, sum, text, problems)
+	s.reload.Partial = true
 }
 
 // setFailure writes the failure members; the caller holds rmu.
 func (s *Store) setFailure(at time.Time, sum, text string, problems []Problem) {
+	s.reload.Partial = false
 	s.reload.LastError = text
 	s.reload.LastErrorAt = at
 	s.reload.FailedSHA256 = sum
@@ -104,8 +140,11 @@ func (s *Store) setWatching(on bool) {
 	s.reload.Watching = on
 }
 
+// stop is Watch's last act: no request can be taken from here on.
+func (s *Store) stop() { s.stopOnce.Do(func() { close(s.stopped) }) }
+
 func NewStore(c *Config) *Store {
-	s := &Store{}
+	s := &Store{asks: make(chan chan ReloadStatus), stopped: make(chan struct{})}
 	s.p.Store(c)
 	return s
 }

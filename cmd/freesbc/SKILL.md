@@ -18,7 +18,7 @@ Scope: FreeSBC does only what the edge alone can do, or the switch cannot do wel
 
 ```sh
 freesbc status -c /etc/freesbc/freesbc.yaml --json   # version, ready, draining, calls, health
-freesbc reload -c /etc/freesbc/freesbc.yaml --json   # only asks, triggers no reload: has it loaded the file? Loaded is not live: read restart_required
+freesbc reload -c /etc/freesbc/freesbc.yaml --json   # loads the file again, carrier certificates too. Loaded is not live: read restart_required
 freesbc calls -c /etc/freesbc/freesbc.yaml --json --limit 100000 | jq -c 'if .ok then [.result.items[] | select(.from == "carrier:NAME" or .to == "carrier:NAME")] | {total: length, longest: .[:20]} else . end'   # one carrier. registrations, bans: 20 entries without --limit, read truncated
 ```
 
@@ -30,7 +30,7 @@ For a failed or dropped call read `journalctl -u freesbc`: a confirmed call ends
 2. Run the command with `--dry-run`. Show the person `result.diff`, `result.reload.class` and `warnings`. Wait for a yes.
 3. Go by `class`, never guess it. `hot`: live once written; run the command with `--apply` in place of `--dry-run`. `restart`: write it only during a restart the person agreed to (see Restart), because any later restart applies it. `unknown`: the file was already invalid; tell the person.
 
-Commands that change: `config set KEY=VALUE` and `config unset KEY`; `carrier add`, `update` or `delete NAME`, and `carrier source add` or `delete PREFIX`; `switch add` or `delete IP:PORT`, and `switch update` (swap nodes, `--carrier-port`). A renewed carrier `ca_file` or client pair loads only under a new path (`carrier update NAME --ca-file NEW-PATH`): overwriting the old file loads nothing, although `--apply` still succeeds.
+Commands that change: `config set KEY=VALUE` and `config unset KEY`; `carrier add`, `update` or `delete NAME`, and `carrier source add` or `delete PREFIX`; `switch add` or `delete IP:PORT`, and `switch update` (swap nodes, `--carrier-port`). A renewed or missing carrier `ca_file` or client pair needs no config change: once the person has put it in place, `reload` loads it (`--apply` does not).
 
 ## Exit codes
 
@@ -44,7 +44,7 @@ Commands that change: `config set KEY=VALUE` and `config unset KEY`; `carrier ad
 | 5 | `not_running`, `no_response`, `permission_denied`, `instance_mismatch` | No process answered for this file, and nothing was written. Run as root, check `-c`, or tell the person it is not running. |
 | 6 | `reload_failed`, `not_in_sync`, `wait_timeout` | The process has not confirmed it. After a change, read below. |
 
-Exit 6 after a change with `result.written` true: the file HAS changed and nothing rolls it back. Go by `errors[0].code`. `not_in_sync`: the process may only be slow, so run `freesbc reload --wait 5s` first. Exit 0: it loaded the file, do not undo, read `restart_required`. `not_in_sync` again, or exit 5: tell the person; to take the change back, undo it without `--apply`. `reload_failed`, from the change or from that `reload`: the file was refused, and later changes fail too, `shield` ones included. Tell the person, and before anything else undo it with a command and `--apply` (`carrier delete` after `carrier add`; `config set` the old value). An undo that exits 4 (`apply_needs_restart`) or 5 (process gone) wrote nothing: run it without `--apply`, then `freesbc reload --wait 5s`.
+Exit 6 after a change with `result.written` true: the file HAS changed and nothing rolls it back. Go by `errors[0].code`. `not_in_sync`: run `freesbc reload` first. Exit 0: do not undo; read `restart_required`. `not_in_sync` again, or exit 5: tell the person; to take it back, undo without `--apply`. `reload_failed`, from the change or that `reload`: tell the person the key the other `errors[]` name. Another carrier's certificate file: do not undo (the change may be live); they fix it, you `reload`. Else `reload` if they fix a cause outside the YAML, or undo with a command and `--apply` (`carrier delete` after `carrier add`; `config set` the old value). An undo that exits 4 or 5 wrote nothing: run it without `--apply`, then `reload`.
 
 ## Worked examples
 
@@ -87,4 +87,4 @@ Do not do these on your own. Say what you intend, why, and wait.
 - Real calls: placing a test call, or anything that touches live traffic.
 - Probing and looking elsewhere: sending any traffic (a SIP probe with a script, `sipsak`, `sipp` or `nc`, a test registration), capturing packets (`tcpdump`, `sngrep`), or reading anything outside FreeSBC's own files and logs (shell history, home directories, other services' configs or data). Diagnose from the log, `check`, the config and the symptom table first. Say what you would run and why; naming the next thing to capture as a recommendation is fine.
 
-Reading config and logs, and running `status`, `reload`, `calls`, `registrations`, `bans`, `check` and `--dry-run`, need no approval.
+Reading config and logs, and running `status`, `calls`, `registrations`, `bans`, `check` and `--dry-run`, need no approval. `reload` can put a changed certificate live: a yes to the change it completes is enough.

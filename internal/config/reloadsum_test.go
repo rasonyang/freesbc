@@ -21,7 +21,7 @@ type reloadRig struct {
 }
 
 // startReloadRig loads body, then runs beforeWatch, then starts Watch.
-func startReloadRig(t *testing.T, body string, beforeWatch func(path string), prepare func(*Config) (func(), error)) *reloadRig {
+func startReloadRig(t *testing.T, body string, beforeWatch func(path string), prepare func(*Config, bool) (func(), error)) *reloadRig {
 	t.Helper()
 	r := &reloadRig{path: filepath.Join(t.TempDir(), "freesbc.yaml"), logs: &syncBuffer{}}
 	r.write(t, body)
@@ -160,12 +160,12 @@ func TestWatchLoadsWriteBeforeWatch(t *testing.T) {
 // A reload published but not fully applied reports the file as both loaded
 // and failed, in one step.
 func TestWatchPartialApplyHasBothSums(t *testing.T) {
-	prepare := func(*Config) (func(), error) { return func() { panic("boom") }, nil }
+	prepare := func(*Config, bool) (func(), error) { return func() { panic("boom") }, nil }
 	r := startReloadRig(t, minimalYAML, nil, prepare)
 	next := minimalYAML + "shield: { ban: 99m }\n"
 	r.write(t, next)
 	st := r.wait(t, func(st ReloadStatus) bool { return st.SHA256 == Sum([]byte(next)) })
-	if st.FailedSHA256 != st.SHA256 || !strings.Contains(st.LastError, "panicked") || len(st.Problems) != 1 || st.LastOK.IsZero() {
+	if st.FailedSHA256 != st.SHA256 || !strings.Contains(st.LastError, "panicked") || len(st.Problems) != 1 || st.LastOK.IsZero() || !st.Partial {
 		t.Errorf("status = %+v", st)
 	}
 }

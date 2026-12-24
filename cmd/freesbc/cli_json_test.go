@@ -785,7 +785,7 @@ Usage:
   freesbc status [-c freesbc.yaml] [--wait DURATION]
         is the running process ready, in sync with the file, draining, healthy
   freesbc reload [-c freesbc.yaml] [--wait DURATION]
-        has the running process loaded the file on disk (it reloads by itself)
+        load the file again in the running process, carrier certificates included
   freesbc drain [status|on|off] [-c freesbc.yaml]   refuse new carrier calls, or stop refusing
         [--wait DURATION]   with on: wait until no call is active
         status, reload and drain also take [--socket PATH] [--timeout DURATION]

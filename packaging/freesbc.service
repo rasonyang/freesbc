@@ -15,6 +15,7 @@ EnvironmentFile=-/etc/freesbc/freesbc.env
 # No ExecReload: there is no SIGHUP handler. The shield.*, edge.switch,
 # edge.switch_carrier_port, edge.carriers and edge.carrier_sources keys reload
 # by themselves when the file changes; every other key needs a restart.
+# "freesbc reload" loads the file again, carrier certificates included.
 # SIGTERM (the default stop signal) starts a graceful shutdown.
 Restart=on-failure
 # A bad config or a bind error (such as an address not yet assigned at boot)

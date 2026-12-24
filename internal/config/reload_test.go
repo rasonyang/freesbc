@@ -100,7 +100,7 @@ func TestWatchHookPanicIsFailedReload(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	prepare := func(next *Config) (func(), error) {
+	prepare := func(next *Config, _ bool) (func(), error) {
 		if next.Shield.Ban.Std() == 99*time.Minute {
 			panic("boom")
 		}

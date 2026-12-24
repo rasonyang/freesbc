@@ -717,7 +717,7 @@ func TestCarrierTLSFilesLoaded(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			apply, err := srv.PrepareReload(cfg)
+			apply, err := srv.PrepareReload(cfg, false)
 			if apply != nil || err == nil || !strings.Contains(err.Error(), "edge.carriers.alpha") {
 				t.Fatalf("PrepareReload with an unreadable %s = %v, want an error naming edge.carriers.alpha", name, err)
 			}
