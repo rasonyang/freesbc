@@ -257,12 +257,12 @@ func TestPagedLists(t *testing.T) {
 		r = p.list(t, c.name, "--limit", "5000")
 		uniqueWant(t, column(r, c.key), 2500)
 		// The stub sees the limit as the route clamps it.
-		if r.Total != 2500 || r.Truncated || !slices.Equal(p.pages(), []string{"1000@0", "1000@1000", "1000@2000"}) {
+		if r.Total != 2500 || r.Truncated || !slices.Equal(p.pages(), []string{"1000@0", "1000@980", "1000@1960"}) {
 			t.Errorf("%s: total %d, truncated %v, pages %v", c.name, r.Total, r.Truncated, p.pages())
 		}
 		p.set(func() {})
 		r = p.list(t, c.name, "--limit", "1200")
-		if r.Returned != 1200 || !r.Truncated || !slices.Equal(p.pages(), []string{"1000@0", "200@1000"}) {
+		if r.Returned != 1200 || !r.Truncated || !slices.Equal(p.pages(), []string{"1000@0", "220@980"}) {
 			t.Errorf("%s: returned %d, truncated %v, pages %v", c.name, r.Returned, r.Truncated, p.pages())
 		}
 		if r = p.list(t, c.name, "--limit", "2500"); r.Returned != 2500 || r.Truncated {
@@ -314,7 +314,7 @@ func TestListsOfAMovingTable(t *testing.T) {
 		}
 	})
 	r = p.list(t, "bans", "--limit", "5000")
-	uniqueWant(t, column(r, "source"), 1000)
+	uniqueWant(t, column(r, "source"), 1500) // the 1000 read before, and the 500 left
 	if r.Total != 500 || r.Truncated {
 		t.Errorf("shrunk: total %d, truncated %v", r.Total, r.Truncated)
 	}
@@ -333,7 +333,7 @@ func TestListsOfAMovingTable(t *testing.T) {
 	})
 	r = p.list(t, "bans", "--limit", "1001")
 	uniqueWant(t, column(r, "source"), 1001)
-	if !r.Truncated || len(p.pages()) > 7 {
+	if !r.Truncated || len(p.pages()) > 4 {
 		t.Errorf("never still: truncated %v, pages %v", r.Truncated, p.pages())
 	}
 
@@ -354,14 +354,37 @@ func TestListsOfAMovingTable(t *testing.T) {
 		t.Errorf("total %d", r.Total)
 	}
 
-	// One phone's two bindings, alike but for their lapse, on two pages.
+	// One phone's two bindings, alike on every member, on two pages.
 	p.set(func() {
 		p.regs = testRegs(1500)
 		p.regs[1000] = p.regs[999]
-		p.regs[1000].ExpiresAt = p.regs[999].ExpiresAt.Add(-time.Minute)
 	})
 	if r = p.list(t, "registrations", "--limit", "5000"); r.Returned != 1500 {
 		t.Errorf("returned %d, want both bindings of the pair", r.Returned)
+	}
+}
+
+// Entries that were read leave before the next page: what moves up past the
+// offset is still listed.
+func TestListsKeepWhatStays(t *testing.T) {
+	p := startListStub(t)
+	for _, gone := range []int{1, 25, 400} {
+		for _, c := range []struct{ name, key string }{{"registrations", "aor"}, {"bans", "source"}} {
+			p.set(func() {
+				p.regs, p.bans = testRegs(2500), testBans(2500)
+				p.onPage = func(n int) {
+					if n == 1 {
+						p.regs, p.bans = p.regs[gone:], p.bans[gone:]
+					}
+				}
+			})
+			r := p.list(t, c.name, "--limit", "5000")
+			// All 2500: the ones that left had been read.
+			uniqueWant(t, column(r, c.key), 2500)
+			if r.Total != 2500-gone || r.Truncated {
+				t.Errorf("%s, %d gone: total %d, truncated %v", c.name, gone, r.Total, r.Truncated)
+			}
+		}
 	}
 }
 

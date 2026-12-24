@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -12,9 +13,18 @@ import (
 
 // The lists of the running process: calls, registrations and bans.
 
-// maxListOffset is past the end of every table the process holds. It ends the
-// paging of a table that grows as fast as it is read.
-const maxListOffset = 1 << 20
+const (
+	// routePage is the most entries a paged route gives at once.
+	routePage = 1000
+	// pageOverlap is how far a later page reaches back into the one before,
+	// more than the 10 bindings of one AoR that can share a key.
+	pageOverlap = 20
+	// maxListRequests is several times what the largest table takes. It ends
+	// the paging of a table that changes faster than it is read.
+	maxListRequests = 1000
+)
+
+var errListMoved = errors.New("the list changed faster than it could be read; a smaller --limit reads less of it")
 
 // ListResult is the result of a runtime list. Total is the size of the table
 // as the process last gave it, and Truncated says that the limit cut the list.
@@ -82,57 +92,37 @@ func Calls(ctx context.Context, o RuntimeOptions, limit int) (ListResult[CallIte
 		items = append(items, CallItem{CallID: c.CallID, From: c.From, To: c.To,
 			Started: c.start.UTC().Format(time.RFC3339), DurationSeconds: c.DurationSeconds})
 	}
-	return listResult(items, len(calls), limit), nil
+	return listResult(items, len(calls), len(calls) > limit), nil
 }
 
 // Registrations lists at most limit client bindings, in the process's order.
 func Registrations(ctx context.Context, o RuntimeOptions, limit int) (ListResult[RegistrationItem], error) {
-	// Nothing on the wire names a binding, and one phone can hold two that
-	// differ only in when they lapse. Two sightings are one binding when the
-	// spans their lapse can fall in overlap.
-	type sighting struct {
-		item       RegistrationItem
-		from, till time.Time
-	}
 	cli := o.client()
-	seen, total, err := readPages(limit,
-		func(n, offset int) ([]sighting, int, error) {
+	items, total, cut, err := readPages(limit,
+		func(n, offset int) ([]RegistrationItem, int, error) {
 			var page admin.RegistrationsResponse
-			asked := time.Now()
 			if err := cli.Get(ctx, pagePath("/api/registrations", n, offset), &page); err != nil {
 				return nil, 0, err
 			}
-			answered := time.Now()
-			out := make([]sighting, len(page.Items))
+			out := make([]RegistrationItem, len(page.Items))
 			for i, g := range page.Items {
-				left := time.Duration(g.ExpiresIn) * time.Second
-				out[i] = sighting{
-					item: RegistrationItem{AOR: g.AOR, User: g.User, Transport: g.Transport,
-						Source: g.Source, Client: g.Client, ExpiresInSeconds: g.ExpiresIn},
-					// The wire cuts to whole seconds.
-					from: asked.Add(left), till: answered.Add(left + time.Second),
-				}
+				out[i] = RegistrationItem{AOR: g.AOR, User: g.User, Transport: g.Transport,
+					Source: g.Source, Client: g.Client, ExpiresInSeconds: g.ExpiresIn}
 			}
 			return out, page.Total, nil
 		},
-		func(s sighting) [4]string {
-			return [4]string{s.item.AOR, s.item.Source, s.item.Transport, s.item.Client}
-		},
-		func(a, b sighting) bool { return !a.from.After(b.till) && !b.from.After(a.till) })
+		// What the route orders by. Nothing on the wire names a binding.
+		func(r RegistrationItem) [3]string { return [3]string{r.AOR, r.Source, r.Transport} })
 	if err != nil {
 		return ListResult[RegistrationItem]{}, runtimeError(err)
 	}
-	items := make([]RegistrationItem, len(seen))
-	for i, s := range seen {
-		items[i] = s.item
-	}
-	return listResult(items, total, limit), nil
+	return listResult(items, total, cut), nil
 }
 
 // Bans lists at most limit bans, newest first.
 func Bans(ctx context.Context, o RuntimeOptions, limit int) (ListResult[BanItem], error) {
 	cli := o.client()
-	items, total, err := readPages(limit,
+	items, total, cut, err := readPages(limit,
 		func(n, offset int) ([]BanItem, int, error) {
 			var page admin.BansResponse
 			if err := cli.Get(ctx, pagePath("/api/shield/bans", n, offset), &page); err != nil {
@@ -147,56 +137,81 @@ func Bans(ctx context.Context, o RuntimeOptions, limit int) (ListResult[BanItem]
 			}
 			return out, page.Total, nil
 		},
-		func(b BanItem) [2]string { return [2]string{b.Source, b.Kind} },
-		func(BanItem, BanItem) bool { return true })
+		func(b BanItem) [2]string { return [2]string{b.Source, b.Kind} })
 	if err != nil {
 		return ListResult[BanItem]{}, runtimeError(err)
 	}
-	return listResult(items, total, limit), nil
+	return listResult(items, total, cut), nil
 }
 
 func pagePath(route string, limit, offset int) string {
 	return fmt.Sprintf("%s?limit=%d&offset=%d", route, limit, offset)
 }
 
-func listResult[T any](items []T, total, limit int) ListResult[T] {
-	return ListResult[T]{Total: total, Returned: len(items),
-		Truncated: len(items) == limit && total > limit, Items: items}
+func listResult[T any](items []T, total int, cut bool) ListResult[T] {
+	return ListResult[T]{Total: total, Returned: len(items), Truncated: cut, Items: items}
 }
 
 // readPages reads a paged route until it has limit entries or the table ends.
-// get asks for n entries at offset; the route may give fewer. The table moves
-// between pages, so an entry can come again: one with the key of an earlier
-// page's entry that same accepts is left out. total is the last one given.
+// get asks for n entries at offset; the route may give fewer. total is the
+// last one given, and cut says that the limit left entries unread.
+//
+// The table moves between pages, so each later page starts before the end of
+// the one read, and counts only when it reaches back to what has been read:
+// else entries have left, and the ones that moved up are further back. key is
+// what the route orders by; entries that share it are told apart by their
+// number in a page.
 func readPages[K comparable, T any](limit int, get func(n, offset int) ([]T, int, error),
-	key func(T) K, same func(a, b T) bool) (items []T, total int, err error) {
+	key func(T) K) (items []T, total int, cut bool, err error) {
 	items = []T{}
-	seen := map[K][]T{}
-	for offset, again := 0, 0; ; {
-		// Entries added at the front push the ones already read into the next
-		// page. Ask for as many more as have come twice so far, or a small
-		// last page never gets past them.
-		page, n, err := get(limit-len(items)+again, offset)
-		if err != nil {
-			return nil, 0, err
-		}
-		total, offset = n, offset+len(page)
-		kept := len(items)
+	read := map[K]int{}
+	// The first key of a page may be one only partly read, with unread entries
+	// before the page. A read entry of the next key shows there are none.
+	reaches := func(page []T) bool {
 		for _, v := range page {
-			if slices.ContainsFunc(seen[key(v)], func(s T) bool { return same(s, v) }) {
-				again++
-				continue
+			if key(v) != key(page[0]) {
+				return read[key(v)] > 0
 			}
-			items = append(items, v)
 		}
-		for _, v := range items[kept:] {
-			seen[key(v)] = append(seen[key(v)], v)
-		}
-		if len(items) >= limit {
-			return items[:limit], total, nil
-		}
-		if len(page) == 0 || offset >= min(total, maxListOffset) {
-			return items, total, nil
-		}
+		return false
 	}
+	n, offset, back, more := limit, 0, pageOverlap, 0
+	for range maxListRequests {
+		page, count, err := get(n, offset)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		total = count
+		if offset > 0 && !reaches(page) {
+			offset, back = max(offset-back, 0), 2*back
+		} else {
+			had, inPage := len(items), map[K]int{}
+			for _, v := range page {
+				k := key(v)
+				if inPage[k]++; inPage[k] <= read[k] {
+					continue
+				}
+				if len(items) == limit {
+					return items, total, true, nil
+				}
+				items = append(items, v)
+				read[k]++
+			}
+			end := offset + len(page)
+			if len(page) == 0 || end >= total {
+				return items, total, false, nil
+			}
+			if len(items) == limit {
+				return items, total, true, nil
+			}
+			// Entries added at the front can fill a small page with read
+			// ones: ask for more each time, or it never gets past them.
+			if len(items) == had {
+				more = min(2*more+pageOverlap, routePage)
+			}
+			offset, back = max(end-pageOverlap, 0), pageOverlap
+		}
+		n = min(limit-len(items), routePage) + pageOverlap + more
+	}
+	return nil, 0, false, errListMoved
 }
