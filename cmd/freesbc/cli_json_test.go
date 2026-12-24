@@ -520,6 +520,86 @@ func TestFlagErrorsUnderJSON(t *testing.T) {
 	}
 }
 
+func TestServiceNamesPointAtSystemctl(t *testing.T) {
+	for _, name := range []string{"start", "stop", "restart"} {
+		t.Run(name, func(t *testing.T) {
+			code, out, text := runCLI(name)
+			if code != ExitUsage || out != "" {
+				t.Fatalf("exit %d, want 2; stdout=%q", code, out)
+			}
+			code, out, errOut := runCLI(name, "--json")
+			if code != ExitUsage || errOut != "" {
+				t.Fatalf("--json: exit %d, want 2; stderr=%q", code, errOut)
+			}
+			env := parseJSONLine(t, out)
+			if env.OK || env.Command != "freesbc" || env.Exit != ExitUsage || len(env.Errors) != 1 || env.Errors[0].Code != app.CodeUsage {
+				t.Fatalf("unexpected envelope: %+v", env)
+			}
+			e := env.Errors[0]
+			if !strings.Contains(e.Message, "no "+name+" command") {
+				t.Errorf("message = %q", e.Message)
+			}
+			service, without, ok := strings.Cut(e.Hint, "only on a host without a freesbc service:")
+			if !ok || !strings.HasPrefix(service, "systemctl "+name+" freesbc") || !strings.Contains(without, "freesbc run") {
+				t.Errorf("hint = %q", e.Hint)
+			}
+			if strings.Contains(e.Message+service, "freesbc run") {
+				t.Errorf("freesbc run is named without its condition: %q, %q", e.Message, e.Hint)
+			}
+			if got := strings.Contains(service, "ends the calls in progress"); got != (name != "start") {
+				t.Errorf("hint says that calls end: %v: %q", got, e.Hint)
+			}
+			// The whole text, so no usage page either.
+			if want := "freesbc: " + e.Message + "\n  hint: " + e.Hint + "\n"; text != want {
+				t.Errorf("text = %q, want %q", text, want)
+			}
+
+			for _, rest := range [][]string{{"-c", testHash}, {"-h"}, {"--help"}, {"now"}, {testHash}, {"--", "--json"}} {
+				if code, o, got := runCLI(append([]string{name}, rest...)...); code != ExitUsage || o != "" || got != text {
+					t.Errorf("%s %q: exit %d, stdout=%q stderr=%q", name, rest, code, o, got)
+				}
+				if rest[0] == "--" {
+					continue
+				}
+				if code, got, _ := runCLI(append([]string{name, "--json"}, rest...)...); code != ExitUsage || got != out {
+					t.Errorf("%s --json %q: exit %d, stdout=%q", name, rest, code, got)
+				}
+			}
+		})
+	}
+}
+
+func TestUnknownCommandInText(t *testing.T) {
+	const (
+		unknown = "freesbc: unknown command: freesbc --help lists the commands\n\n"
+		missing = "freesbc: missing command: it comes before every flag\n\n"
+	)
+	// Each output is compared whole, so an argument that is repeated fails.
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		before string
+	}{
+		{"unknown", []string{"nosuchcmd"}, unknown},
+		{"secret_as_command", []string{testHash}, unknown},
+		{"secret_as_argument", []string{"nosuchcmd", testHash}, unknown},
+		{"service_name_in_capitals", []string{"START"}, unknown},
+		{"leading_flag", []string{"-c", "x.yaml", "start"}, missing},
+		{"secret_as_flag", []string{"--" + testHash}, missing},
+		{"no_arguments", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := runCLI(tc.args...)
+			if code != ExitUsage || out != "" {
+				t.Fatalf("exit %d, want 2; stdout=%q", code, out)
+			}
+			if want := tc.before + buildUsage(); errOut != want {
+				t.Errorf("stderr = %q, want %q", errOut, want)
+			}
+		})
+	}
+}
+
 // failingReader fails the test if Read is ever called.
 type failingReader struct{ t *testing.T }
 

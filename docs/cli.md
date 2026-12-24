@@ -128,6 +128,19 @@ Flags come after the command (and its verb, when any), and may appear before or
 after positional arguments.
 `--` stops flag parsing.
 
+### Unknown commands
+
+An unknown command is a usage error (exit `2`). Text mode says so before the
+usage page, and likewise when a flag comes before the command. The argument is
+not repeated, because it can be a secret typed without its command.
+
+`start`, `stop` and `restart` are not commands either: FreeSBC does not control
+its own service. The answer is the same on every host, whatever follows the
+name, and has no usage page: `message` says that there is no such command, and
+`hint` names `systemctl start freesbc`, `systemctl stop freesbc` or
+`systemctl restart freesbc`. The last two end the calls in progress. For a host
+without a freesbc service, the hint says what to do with `freesbc run` instead.
+
 ### Environment file (`--env-file`)
 
 `--env-file FILE` reads the simple subset of systemd's `EnvironmentFile`
