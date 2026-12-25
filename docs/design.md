@@ -1377,6 +1377,41 @@ winning close stores a `media.CloseCause` before `Done` fires, so a later
 that sent the BYE, or `proxy` for every timer, media, refusal and shutdown
 reason. An early dialog that `endUnlessUp` ends is neither logged nor counted.
 
+After `stats` the line has three values per side, `rtp_public_*` and
+`rtp_private_*` (`mediaSession.addrs`, `edge/media.go`). They are read outside
+`dialogTable.mu`, as they are for `/api/calls`, which has the last two:
+
+| Value | Meaning |
+|---|---|
+| `seed` | the address the side signalled in its latest applied SDP, also when FreeSBC does not send there: a pinned client (§8.4), a refused address. Empty for a browser |
+| `target` | where FreeSBC sent the side's RTP (`SendTarget`): the latched source, before a latch the seed or its pinned form, empty when nothing was sent. For a browser, the address in the ICE pair selected last (§8.7) |
+| `port` | FreeSBC's local RTP port toward the side |
+
+So `target` alone does not say whether a side latched; `RTPPacketsRx` in `stats`
+does.
+
+**A silent public leg (`mediawatch.go`).** A public leg that should be sending
+and has had no RTP packet accepted for `mediaWatchWait` (10 s) logs one Warn, `no
+RTP accepted from the public side of a call that should have two-way media`,
+and counts once in `freesbc_edge_media_never_latched_total`. It ends nothing; the
+silence watchdog does that (§8.5). The clock runs only while all of this holds,
+and starts from zero each time it becomes true (`updateMediaWatchLocked`):
+
+- the call is confirmed and owes no SDP answer (§7.9a);
+- a browser leg is established;
+- the SDP last applied from **both** sides is `sendrecv` and not on hold with
+  `0.0.0.0` (`talks`). Any other direction counts as held, because many phones
+  hold with `sendonly` and then send nothing. `0.0.0.0` from a browser is no
+  hold: it means no candidate yet (RFC 8840 §4.1.1). A refused re-INVITE applies
+  nothing, so it leaves the clock alone.
+
+When the clock runs out it reads the leg's packet count once, and the call is
+done with the watch: RTP accepted at any time, early media included, means no
+Warn. It is a timer that captures the `dialogHook`; there is no goroutine and
+nothing on the packet path. The Warn has the public side's three values, `after`,
+`webrtc`, `carrier`, `rtp_rejected` and `srtp_rx_drops` (§8.10). Both counts at
+0 do not prove that nothing arrived, since some drops are counted nowhere.
+
 **Why an INVITE was refused.** A final response the edge itself sends to an
 out-of-dialog INVITE is counted by `rejectInvite` or `rejectBusy` (`invite.go`)
 in `freesbc_edge_invite_rejects_total{reason}`:
@@ -2190,6 +2225,10 @@ lite agent switches that pair on a later nominating request without a priority c
 pion runs the ICE state callback on its notifier goroutine, so the close there uses
 pion's `Close`, never `GracefulClose`, which waits for that notifier and would deadlock.
 
+The browser's address in the pair selected last (`WebRTCLeg.RemoteAddr`) is stored when
+pion reports the pair, because pion forgets the pair when ICE fails and the `call ended`
+line is written after that (§7.7). It is for operators; the relay does not read it.
+
 `WebRTCSession` (`webrtcsession.go`) joins the leg to a pair from the private pool. On
 the public side **rtcp-mux is assumed**: RTP and RTCP are separated by the RFC 5761
 payload-type range (`isRTCP`, `stats.go`). **rtcp-mux is not supported on the plain
@@ -2295,8 +2334,9 @@ anything is sent under ours.
 `media.Stats` carries packets and bytes, rx and tx, per side; A is always the public leg and B
 the private one. **RTCP is relayed but not counted in rx and tx.** Drops are counted by cause:
 `SRTPRxDrops` and `SRTPTxDrops` (SDES legs: authentication, replay, a missing key), and
-`RTPRejected` and `RTCPRejected` (refused by the sanity gate or the latch). Oversize datagrams
-and the packets of an unfinished probation run are counted nowhere.
+`RTPRejected` and `RTCPRejected` (refused by the sanity gate or the latch). `SRTPRxDrops`
+includes SRTCP. Oversize datagrams, the packets of an unfinished probation run and a browser's
+packets that fail SRTP authentication are counted nowhere.
 
 Rx counts the length after inbound decryption; tx counts the bytes written after outbound
 encryption, and **only when the write succeeded**, so on a browser or SDES leg the public-side tx
@@ -2819,6 +2859,7 @@ Every value of a listed set is exported from zero, unless noted.
 | `freesbc_edge_structure_drops_total` | Counter | `limit` ∈ {`via`, `route`, `record_route`, `header_line`, `headers`} | public requests, and public parties' responses to the switch, dropped over a structural cap (§14.1), carrier sources included |
 | `freesbc_edge_calls_ended_total` | Counter | `reason` ∈ {`bye_caller`, `bye_callee`, `bye_unanswered`, `rtp_silence`, `dtls_failure`, `ice_failed`, `reinvite_refused`, `answer_timeout`, `answer_unusable`, `media_fault`, `shutdown`, `ack_timeout`} | confirmed calls that ended, by the reason of the `end` that won (§7.7) |
 | `freesbc_edge_ack_missed_total` | Counter | `plane` ∈ {`public`, `private`}: the side that failed to ACK a 2xx | missed ACKs (§7.7) |
+| `freesbc_edge_media_never_latched_total` | Counter | — | calls whose public leg had no RTP packet accepted after 10 s in which it should have been sending, at most one per call (§7.7). A held call is not counted |
 | `freesbc_edge_invite_rejects_total` | Counter | `reason` ∈ {`early_cap`, `shutting_down`, `loop_detected`, `no_public_side`, `webrtc_disabled`, `no_target`, `too_many_hops`, `media_failed`, `port_exhausted`, `upstream_failed`, `timeout`, `session_cap`, `invite_rate`, `draining`, `credential_mismatch`} | final responses the edge itself sends to an out-of-dialog INVITE (§7.7) |
 | `freesbc_edge_invite_failures_total` | Counter | `leg` ∈ {`carrier`, `client`, `switch`}, `direction` ∈ {`inbound`, `outbound`}, `class` ∈ {`4xx`, `5xx`, `6xx`, `timeout`} | out-of-dialog INVITEs that ended without a confirmed dialog and not by the caller's own CANCEL (§7.7) |
 | `freesbc_hep_packets_sent_total` | Counter | — | SIP messages written to the collector. The three `hep` metrics are exported only when `hep:` is set |
@@ -2844,8 +2885,8 @@ response.
   party can trigger is throttled: once per ban or AoR lock, once per source IP and
   reason for admission drops (`maxWarnedSources`, `admission.go`), at most
   one per node per 30 s for an unanswered switch, one per minute for a missed
-  2xx ACK and for parse failures, and one per second per session (ten per
-  plane) for packets a latch refused.
+  2xx ACK and for parse failures, one per second per session (ten per
+  plane) for packets a latch refused, and one per call for a silent public leg.
 - `Info`: lifecycle, reloads, and one line per call and registration step.
 - `Debug`: the drops and misses the throttles hold back.
 
@@ -2879,7 +2920,7 @@ array, never `null`.
 | `/api/logout` (**no auth**; POST) | idempotent: deletes the session the cookie names, if any, and clears the cookie; always **204** |
 | `/metrics` (any method) | Prometheus text |
 | `/api/status` (any method) | `{"pid","config_path","version","started","ready","uptime_seconds","active_calls","ports":{"in_use","total"},"listeners":[…],"listener_info":[{"transport","bind","advertised","private","shared"}],"reload":{…}}`. `config_path` is absolute, symlinks not resolved; `ready` is true once the edge serves every socket (§4.3); the listeners are the sockets the edge bound, not the reloaded config's. In the single-IP layout the udp listener has `shared: true` and there is no private entry. `reload` is `{"last_ok","restart_required","last_error","last_error_at","sha256","failed_sha256","problems":[{"code","key","message","line"}],"watching","partial"}` (§4.4): the times and `last_error` are null until they apply, `sha256`, `failed_sha256` and a problem's `key` and `line` are left out without a value, and `partial` is there only, as `true`, when the failure is of a reload that was published and not fully applied |
-| `/api/calls` (any method) | array of `{"id","call_id","from","to","started","duration_seconds"}` (`CallItem`, `api.go`), unpaged and unsorted, `started` in the process's zone: the confirmed dialogs `active_calls` counts. `from`/`to`, caller first, are `edge:public` / `edge:private` for a client call and `carrier:<name>` / `switch:<ip:port>` for a carrier call |
+| `/api/calls` (any method) | array of `{"id","call_id","from","to","started","duration_seconds","rtp_public_target","rtp_public_port","rtp_private_target","rtp_private_port"}` (`CallItem`, `api.go`), unpaged and unsorted, `started` in the process's zone: the confirmed dialogs `active_calls` counts. `from`/`to`, caller first, are `edge:public` / `edge:private` for a client call and `carrier:<name>` / `switch:<ip:port>` for a carrier call. A target is where that side's RTP is sent now (§7.7), empty while nothing is sent |
 | `/api/tls` | `{"loaded": false}` when no listener loaded the `tls` pair; else `{"loaded": true,"subject","sans","issuer","not_before","not_after","key_type","key_size","key_curve","fingerprint_sha256","cert_file","key_file","loaded_at","listeners" (`tls`, `wss`, `admin`),"days_to_expiry" (truncated toward zero, negative once expired),"expired","expiring_soon" (under 30 days, not expired),"disk_differs","disk_error"}`. The two disk fields are the cached outcome of the edge's 10-minute check. Never the key or PEM |
 | `/api/registrations` | `?user=&limit=&offset=`: `{"items":[{"aor","user","transport","source","client"?,"expires_in" (seconds)}],"total","limit","offset"}`, sorted by AoR, source, transport, then the registration's Call-ID. `client` is present only for a client address a same-host proxy reported. `user` is a case-insensitive substring of the user part (at most 256 bytes); `limit` defaults to 100 and is clamped to 1000; a bad value is 400; `total` counts the matches. No Contact, token or Call-ID |
 | `/api/carrier-registrations` | array of `{"carrier","user","token","node","expires_in"}`: the switch's live registrations at carriers. `token` is the opaque `fsbc` value in the carrier Contact |
@@ -3474,6 +3515,7 @@ Rows marked (config) are config keys; every other timer is a code constant.
 | Timeout | Value | Scope |
 |---|---|---|
 | `rtpSilenceTimeout` (`edge.go`) | 5 min | media silence on a confirmed call (§8.5) |
+| `mediaWatchWait` (`mediawatch.go`) | 10 s | a public leg that should be sending and has sent nothing is reported (§7.7) |
 | `switchCooldown` (`edge.go`) | 30 s | a switch node that answered nothing is tried last (§7.6) |
 | `switchRetireGrace` (`switchreload.go`) | 5 min | the least time a switch node a reload removed stays retiring (§7.6) |
 | `ack2xxDrainWait` (`edge.go`) | 8 s | how long `drainAcks` reads an INVITE server transaction's ACKs after a 2xx final (§7.8); a non-2xx keeps it to the transaction's end |

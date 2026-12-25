@@ -820,7 +820,7 @@ at most `N` entries; `N` must be positive, has no maximum, and a number above th
 size of the table prints all of it. The JSON `result`:
 
 ```json
-{"total":128,"returned":2,"truncated":true,"items":[{"call_id":"a84b4c76e66710","from":"carrier:mobile","to":"switch:10.77.0.10:5060","started":"2026-12-09T08:31:20Z","duration_seconds":5321},{"call_id":"f81d4fae7dec11d0","from":"edge:public","to":"edge:private","started":"2026-12-09T09:58:02Z","duration_seconds":119}]}
+{"total":128,"returned":2,"truncated":true,"items":[{"call_id":"a84b4c76e66710","from":"carrier:mobile","to":"switch:10.77.0.10:5060","started":"2026-12-09T08:31:20Z","duration_seconds":5321,"rtp_public_target":"198.51.100.20:20004","rtp_public_port":20000,"rtp_private_target":"10.77.0.10:30000","rtp_private_port":30000},{"call_id":"f81d4fae7dec11d0","from":"edge:public","to":"edge:private","started":"2026-12-09T09:58:02Z","duration_seconds":119,"rtp_public_target":"","rtp_public_port":20002,"rtp_private_target":"10.77.0.10:30002","rtp_private_port":30002}]}
 ```
 
 `total` is the size of the table, `returned` the number of `items`, and
@@ -829,7 +829,7 @@ size of the table prints all of it. The JSON `result`:
 
 | Command | Order | Members of an item |
 |---|---|---|
-| `calls` | Longest first; calls that started in the same second keep one order | `call_id`, `from`, `to` (caller first: `edge:public`, `edge:private`, `carrier:<name>` or `switch:<ip:port>`), `started`, `duration_seconds` |
+| `calls` | Longest first; calls that started in the same second keep one order | `call_id`, `from`, `to` (caller first: `edge:public`, `edge:private`, `carrier:<name>` or `switch:<ip:port>`), `started`, `duration_seconds`, and per side where its RTP is sent now (`rtp_public_target`, `rtp_private_target`: `ip:port`, empty while nothing is sent) and from which local port (`rtp_public_port`, `rtp_private_port`) |
 | `registrations` | By AoR, source, transport | `aor`, `user`, `transport`, `source`, `client` (only when a same-host proxy reported it), `expires_in_seconds` |
 | `bans` | Newest first | `source`, `kind`, `reason`, `since`, `remaining_seconds` |
 
@@ -844,7 +844,7 @@ it. A failure on a later page fails the command, and so does a table that change
 faster than it can be read (`failed`).
 
 `calls` is one answer of at most 64 MiB, which holds the calls of the widest
-`rtp` range (about 32000) with Call-IDs of up to about 800 bytes each, counted
+`rtp` range (about 32000) with Call-IDs of up to about 700 bytes each, counted
 for Call-IDs without `<`, `>` and `&` (the answer writes each as six bytes); a
 larger answer is `no_response`.
 
@@ -856,8 +856,9 @@ longest; on a failure it prints the error envelope as it is:
 freesbc calls --json --limit 100000 | jq -ac 'if .ok then [.result.items[] | select(.from == "carrier:mobile" or .to == "carrier:mobile")] | {total: length, longest: .[:20]} else . end'
 ```
 
-In text output the entries are a table, and a character a terminal could act on
-is escaped (`call_id`, `aor` and `user` are chosen by the remote party).
+In text output the entries are a table, without the `rtp_*` members of `calls`,
+and a character a terminal could act on is escaped (`call_id`, `aor` and `user`
+are chosen by the remote party).
 
 ### `freesbc version`
 

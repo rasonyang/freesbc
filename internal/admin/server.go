@@ -40,6 +40,12 @@ type Call struct {
 	FromPeer      string
 	ToPeer        string
 	StartUnixNano int64
+	// Per side, where FreeSBC sends the RTP ("ip:port", empty while it sends
+	// nothing) and its local RTP port.
+	RTPPublicTarget  string
+	RTPPublicPort    int
+	RTPPrivateTarget string
+	RTPPrivatePort   int
 }
 
 // ShieldStats is the shield's activity snapshot.
@@ -227,6 +233,9 @@ type ProxyStats struct {
 	// AckMissed counts 2xx ACKs that never arrived, by the plane that owed
 	// them (public or private).
 	AckMissed map[string]uint64 `json:"ack_missed_total"`
+	// MediaNeverLatched counts calls whose public leg should have been
+	// sending and had no RTP accepted.
+	MediaNeverLatched uint64 `json:"media_never_latched_total"`
 
 	// CarrierRequests counts carrier-path requests, keyed
 	// "carrier/direction/method" (direction: inbound or outbound).

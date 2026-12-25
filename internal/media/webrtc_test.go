@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -542,6 +543,19 @@ func TestWebRTCSessionEndToEnd(t *testing.T) {
 	}
 	if st.B.RTPPacketsRx == 0 || st.A.RTPPacketsTx == 0 {
 		t.Errorf("private→public counters not moving: %+v", st)
+	}
+
+	// Where each side's media went is still known after the session closed.
+	pair, err := browser.GetSelectedCandidatePair()
+	if err != nil || pair == nil {
+		t.Fatalf("the browser has no selected pair: %v", err)
+	}
+	_ = sess.Close()
+	if got, want := sess.SendTarget(SideA).String(), net.JoinHostPort(pair.Local.Address(), strconv.Itoa(pair.Local.Port())); got != want {
+		t.Errorf("browser side sent to %s, want %s", got, want)
+	}
+	if got := sess.SendTarget(SideB); int(got.Port()) != fsPort {
+		t.Errorf("private side sent to %s, want port %d", got, fsPort)
 	}
 }
 

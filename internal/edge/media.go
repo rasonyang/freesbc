@@ -64,6 +64,48 @@ func (m *mediaSession) seedApplied(p plane, addr netip.AddrPort) {
 	m.applied[p] = addr
 }
 
+// sideAddrs is where one side's media goes, for an operator to read.
+type sideAddrs struct {
+	// seed is the address the side signalled last, whether or not FreeSBC
+	// sends there (a pinned client, a refused address); empty for a browser,
+	// whose address is ICE's business, and while the side signalled none.
+	seed string
+	// target is where FreeSBC sends the side's RTP; empty while it sends
+	// nothing. It is the seed or its pinned form until the side latches, so
+	// alone it does not say that the side did.
+	target string
+	// port is FreeSBC's local RTP port toward the side.
+	port int
+}
+
+// addrs reports both sides. It also works on a closed session. It takes the
+// session's and the latches' locks: never call it with dialogTable.mu held.
+func (m *mediaSession) addrs() (public, private sideAddrs) {
+	m.mu.Lock()
+	applied := m.applied
+	m.mu.Unlock()
+	target := func(side media.Side) string {
+		if m.webrtc != nil {
+			return addrString(m.webrtc.SendTarget(side))
+		}
+		return addrString(m.rtp.SendTarget(side))
+	}
+	public = sideAddrs{target: target(media.SideA), port: m.publicPort}
+	if m.webrtc == nil {
+		public.seed = addrString(applied[planePublic])
+	}
+	private = sideAddrs{seed: addrString(applied[planePrivate]), target: target(media.SideB), port: m.privatePort}
+	return public, private
+}
+
+// addrString is a as text, empty when there is no address.
+func addrString(a netip.AddrPort) string {
+	if !a.IsValid() {
+		return ""
+	}
+	return a.String()
+}
+
 // Close releases every socket, port reservation and relay goroutine.
 // Idempotent.
 func (m *mediaSession) Close() error {
@@ -176,7 +218,7 @@ func (s *Server) buildUpstreamOffer(ctx context.Context, d *dialog, offerBody []
 		if err := requireRTCPMux(offer); err != nil {
 			return nil, err
 		}
-		sess, err = s.allocateWebRTC(ctx, offer, s.log.With("sip_call_id", d.callID))
+		sess, err = s.allocateWebRTC(ctx, d.hook, offer, s.log.With("sip_call_id", d.callID))
 	} else {
 		sess, err = s.allocateRTP(offer, src, d.publicSRTP(), d.carrierName() == "", s.log.With("sip_call_id", d.callID))
 	}
@@ -279,7 +321,7 @@ func (s *Server) parseSDP(body []byte) (*sdp.Session, error) {
 // starts ICE/DTLS in the background: the browser cannot begin its
 // connectivity checks until it has our ICE credentials from the SDP answer, so
 // waiting here would deadlock.
-func (s *Server) allocateWebRTC(ctx context.Context, offer *sdp.Session, log *slog.Logger) (*mediaSession, error) {
+func (s *Server) allocateWebRTC(ctx context.Context, h *dialogHook, offer *sdp.Session, log *slog.Logger) (*mediaSession, error) {
 	a := offer.Audio
 	iceDisconnected, iceFailed := s.iceTimeouts()
 	cfg := media.WebRTCLegConfig{
@@ -312,7 +354,7 @@ func (s *Server) allocateWebRTC(ctx context.Context, offer *sdp.Session, log *sl
 	}
 	// Its own context, not the request's: the INVITE transaction finishes
 	// as soon as the answer is sent, long before ICE does.
-	s.startWebRTC(context.WithoutCancel(ctx), sess, a.Fingerprint)
+	s.startWebRTC(context.WithoutCancel(ctx), h, sess, a.Fingerprint)
 	return &mediaSession{
 		webrtc:      sess,
 		publicPort:  sess.PublicPort(),
@@ -323,9 +365,9 @@ func (s *Server) allocateWebRTC(ctx context.Context, offer *sdp.Session, log *sl
 // startWebRTC starts a browser leg's ICE/DTLS establishment (bounded by
 // the leg's 30 s default deadline) and waits for it in the background. On
 // failure the session is closed, which ends the dialog through its Done
-// channel, and the failure is counted. fingerprint is the browser's
-// signalled a=fingerprint.
-func (s *Server) startWebRTC(ctx context.Context, sess *media.WebRTCSession, fingerprint *sdp.Fingerprint) {
+// channel, and the failure is counted. On success the dialog behind h is told
+// (legEstablished). fingerprint is the browser's signalled a=fingerprint.
+func (s *Server) startWebRTC(ctx context.Context, h *dialogHook, sess *media.WebRTCSession, fingerprint *sdp.Fingerprint) {
 	leg := sess.Leg()
 	leg.Start(ctx, 0)
 	go func() {
@@ -353,6 +395,9 @@ func (s *Server) startWebRTC(ctx context.Context, sess *media.WebRTCSession, fin
 			"media_session_id", sess.PublicPort(),
 			"rtp_public_port", sess.PublicPort(),
 			"rtp_private_port", sess.PrivateRTPPort())
+		if d := h.dialog(); d != nil {
+			d.legEstablished()
+		}
 	}()
 }
 
@@ -410,7 +455,7 @@ func checkOfferedWebRTC(answer *sdp.Session) error {
 // server, passive makes it the client. A fork restating the remote the
 // leg already has is a no-op; one naming a different remote is refused,
 // since one leg carries one association.
-func (s *Server) startOfferedWebRTC(sess *media.WebRTCSession, answer *sdp.Session) error {
+func (s *Server) startOfferedWebRTC(h *dialogHook, sess *media.WebRTCSession, answer *sdp.Session) error {
 	a := answer.Audio
 	r := media.WebRTCRemote{Ufrag: a.ICEUfrag, Pwd: a.ICEPwd, Setup: a.Setup}
 	if a.Fingerprint != nil {
@@ -419,7 +464,7 @@ func (s *Server) startOfferedWebRTC(sess *media.WebRTCSession, answer *sdp.Sessi
 	if err := sess.Leg().SetRemote(r); err != nil {
 		return fmt.Errorf("proxy: browser answer: %w", err)
 	}
-	s.startWebRTC(context.Background(), sess, a.Fingerprint)
+	s.startWebRTC(context.Background(), h, sess, a.Fingerprint)
 	return nil
 }
 
@@ -559,11 +604,13 @@ func (s *Server) negotiateFork(l *inviteLeg, f *earlyFork, answerBody []byte) ([
 		return nil, err
 	}
 	if offeredWebRTC {
-		if err := s.startOfferedWebRTC(sess.webrtc, answer); err != nil {
+		if err := s.startOfferedWebRTC(d.hook, sess.webrtc, answer); err != nil {
 			return nil, err
 		}
 	}
-	d.setForkAnswer(f, body, agreed, remote, rtcp)
+	var talk talkState
+	talk[callerPlane], talk[otherPlane(callerPlane)] = talks(offer), talks(answer)
+	d.setForkAnswer(f, body, agreed, remote, rtcp, talk)
 	d.setForkSDES(f, forkSDES)
 	if l.callee.calleePlane() == planePublic && sess.rtp != nil {
 		// The answering phone or gateway: rank its media by the address

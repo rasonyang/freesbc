@@ -72,11 +72,13 @@ type ackAnswer struct {
 }
 
 // setOwed records the answer the dialog owes, ending any earlier exchange's
-// restatement.
+// restatement. It stops the media watch, which applyReInvite starts again
+// with the answer (not takeOwed or dropOwed: the SDP in force is stale then).
 func (d *dialog) setOwed(o *owedAnswer) {
 	d.tab.mu.Lock()
 	d.owed = o
 	d.lastAck = nil
+	d.updateMediaWatchLocked()
 	d.tab.mu.Unlock()
 }
 
@@ -209,7 +211,7 @@ func (s *Server) prepareOwed(d *dialog, o *owedAnswer, body []byte) ([]byte, *sd
 // media follows the offer's and the answer's addresses.
 func (s *Server) applyOwed(d *dialog, o *owedAnswer, answer *sdp.Session) error {
 	if sess := d.session(); sess.webrtc != nil && o.answerer == planePublic {
-		if err := s.startOfferedWebRTC(sess.webrtc, answer); err != nil {
+		if err := s.startOfferedWebRTC(d.hook, sess.webrtc, answer); err != nil {
 			return err
 		}
 	}
@@ -279,7 +281,7 @@ func (s *Server) offerlessFork(l *inviteLeg, f *earlyFork, res *sip.Response) ([
 		return nil, err
 	}
 	callerPlane := otherPlane(l.callee.calleePlane())
-	d.setForkAnswer(f, offer.sdp, nil, netip.AddrPort{}, netip.AddrPort{})
+	d.setForkAnswer(f, offer.sdp, nil, netip.AddrPort{}, netip.AddrPort{}, talkState{})
 	d.adoptOrigin(f, callerPlane)
 	o := &owedAnswer{offer: offer.offer, offerer: l.callee.calleePlane(), answerer: callerPlane,
 		cseq: fsip.CSeqNumber(l.req)}

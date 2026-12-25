@@ -42,6 +42,10 @@ type Metrics struct {
 	mediaSessions  atomic.Int64 // gauge
 	webrtcSessions atomic.Int64 // gauge
 
+	// mediaNeverLatched counts calls whose public leg should have been
+	// sending and had no RTP accepted (mediawatch.go).
+	mediaNeverLatched atomic.Uint64
+
 	portFailures  atomic.Uint64
 	iceFailures   atomic.Uint64
 	dtlsFailures  atomic.Uint64
@@ -214,6 +218,9 @@ func (m *Metrics) CallEnded(r endReason) { m.callsEnded[r].Add(1) }
 
 // AckMissed counts one 2xx ACK that never arrived from plane p.
 func (m *Metrics) AckMissed(p plane) { m.ackMissed[p].Add(1) }
+
+// MediaNeverLatched counts one call whose public leg sent nothing usable.
+func (m *Metrics) MediaNeverLatched() { m.mediaNeverLatched.Add(1) }
 
 // InviteRejected counts one out-of-dialog INVITE the edge refused itself.
 func (m *Metrics) InviteRejected(r inviteReject) { m.inviteRejects[r].Add(1) }
@@ -423,6 +430,10 @@ type Snapshot struct {
 	RTPRejectedPublic  uint64
 	RTPRejectedPrivate uint64
 
+	// MediaNeverLatched is the calls whose public leg should have been
+	// sending and had no RTP accepted.
+	MediaNeverLatched uint64
+
 	MediaPortAllocationFailures uint64
 	WebRTCICEFailures           uint64
 	WebRTCDTLSFailures          uint64
@@ -498,6 +509,7 @@ func (m *Metrics) Snapshot() Snapshot {
 		RTPRejectedPublic:      rejPub,
 		RTPRejectedPrivate:     rejPriv,
 
+		MediaNeverLatched:           m.mediaNeverLatched.Load(),
 		MediaPortAllocationFailures: m.portFailures.Load(),
 		HandlerPanics:               m.handlerPanics.Load(),
 		WebRTCICEFailures:           m.iceFailures.Load(),

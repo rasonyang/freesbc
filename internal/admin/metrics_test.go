@@ -136,6 +136,17 @@ func TestMetricsStructureDrops(t *testing.T) {
 	}
 }
 
+// The counter is there before the first case, and has no labels.
+func TestMetricsMediaNeverLatched(t *testing.T) {
+	deps := emptyDeps()
+	for _, n := range []uint64{0, 2} {
+		deps.Proxy = func() ProxyStats { return ProxyStats{MediaNeverLatched: n} }
+		if want := fmt.Sprintf("\nfreesbc_edge_media_never_latched_total %d\n", n); !strings.Contains(string(authGET(t, newTestServer(t, deps), "/metrics")), want) {
+			t.Errorf("/metrics missing %q", want)
+		}
+	}
+}
+
 // freesbc_edge_ack_missed_total exports both planes, including from zero.
 func TestMetricsAckMissedCounters(t *testing.T) {
 	deps := emptyDeps()

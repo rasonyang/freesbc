@@ -838,7 +838,8 @@ func TestControlResponseWireShapes(t *testing.T) {
 		if err := json.Unmarshal(r.raw, &m); err != nil {
 			t.Fatal(err)
 		}
-		checkKeys(t, r.door+" /api/calls[0]", m[0], "call_id", "duration_seconds", "from", "id", "started", "to")
+		checkKeys(t, r.door+" /api/calls[0]", m[0], "call_id", "duration_seconds", "from", "id",
+			"rtp_private_port", "rtp_private_target", "rtp_public_port", "rtp_public_target", "started", "to")
 	}
 
 	for _, r := range fetchBoth("/api/shield/bans") {

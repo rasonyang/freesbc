@@ -105,6 +105,16 @@ func (s *WebRTCSession) PrivateRTPPort() int { return s.priv.RTPPort() }
 // PublicPort is the browser-facing port (the WebRTC leg's socket).
 func (s *WebRTCSession) PublicPort() int { return s.leg.Port() }
 
+// SendTarget is where one side's RTP is sent right now. The private side is
+// Session.SendTarget; the browser's is the address ICE selected last
+// (WebRTCLeg.RemoteAddr). Valid to call after the session closed.
+func (s *WebRTCSession) SendTarget(side Side) netip.AddrPort {
+	if side == SideA {
+		return s.leg.RemoteAddr()
+	}
+	return s.privRTP.dest()
+}
+
 // Leg exposes the WebRTC leg so the signaling plane can read its ICE
 // credentials, DTLS role and readiness.
 func (s *WebRTCSession) Leg() *WebRTCLeg { return s.leg }

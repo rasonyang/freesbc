@@ -17,7 +17,8 @@ import (
 const (
 	controlClientTimeout = 5 * time.Second
 	// The largest answer is the unpaged /api/calls: at the widest rtp range,
-	// about 32000 calls, this leaves 2 KiB for each.
+	// about 32000 calls, this leaves 2 KiB for each, of which about 300
+	// bytes are not the Call-ID, written twice.
 	maxControlResponseBytes = 64 << 20
 )
 

@@ -5,7 +5,7 @@
 Start from the `call ended` line (Info, one per confirmed call) and read two fields, `reason` and `terminated_by`:
 
 ```
-call ended sip_call_id=... reason=ack_timeout terminated_by=proxy duration=32.1s webrtc=false carrier=false stats=...
+call ended sip_call_id=... reason=ack_timeout terminated_by=proxy duration=32.1s webrtc=false carrier=false stats=... rtp_public_seed=192.168.1.50:40000 rtp_public_target=198.51.100.20:20004 rtp_public_port=20000 rtp_private_seed=10.77.0.10:30000 rtp_private_target=10.77.0.10:30000 rtp_private_port=30000
 ```
 
 `reason` is also the label of `freesbc_edge_calls_ended_total{reason}`, so a dashboard shows the spread without reading logs. `duration` runs from the 2xx that confirmed the call. The labels are a fixed set, all exported from zero:
@@ -59,7 +59,17 @@ Nothing else does: not such a datagram from any other source or before the side 
 
 The usual causes:
 
-- **One-way media from the start.** Media never latched because the endpoint sends RTP to an address other than the one FreeSBC advertised in the SDP (an RTP forward missing behind 1:1 NAT, a firewall, a NAT that rewrites the source). Read `stats` in the `call ended` line: a direction with no packets never arrived. The `rtp` range must be reachable on `public.bind` for the endpoint and on `private.ip` for the switch.
+- **One-way media from the start.** Media never latched because the endpoint sends RTP to an address other than the one FreeSBC advertised in the SDP (an RTP forward missing behind 1:1 NAT, a firewall, a NAT that rewrites the source). The `rtp` range must be reachable on `public.bind` for the endpoint and on `private.ip` for the switch.
+
+  Read the `call ended` line, side by side (`stats` calls the public side `A` and the private side `B`): `RTPPacketsRx:0` means FreeSBC accepted nothing from that side. `rtp_*_seed` is the address the side's SDP named (always empty for a browser), `rtp_*_target` where FreeSBC sent its audio, and `rtp_*_port` the local port the side should have sent to. A target that equals the seed does not mean the side latched, because FreeSBC sends to the signalled address until it does. A client whose seed is a private address is normal: it is behind NAT, and FreeSBC sends to its SIP source address instead. While the call is up, `freesbc calls --json` shows the targets and ports.
+
+  For the public side you need not wait for the call to end. When it should be sending (no hold, and a browser leg is up) and nothing was accepted for 10 s, the journal has one WARN per call, and `freesbc_edge_media_never_latched_total` counts it:
+
+  ```
+  no RTP accepted from the public side of a call that should have two-way media sip_call_id=... after=10s webrtc=false carrier=false rtp_public_seed=192.168.1.50:40000 rtp_public_target=198.51.100.20:40000 rtp_public_port=20000 rtp_rejected=0 srtp_rx_drops=0
+  ```
+
+  `rtp_rejected` above 0 means packets came and the latch refused them (below); `srtp_rx_drops` above 0 means an SDES leg's packets failed authentication (keys, below). Both at 0 usually means that nothing reached the port, but a browser's packets that fail SRTP authentication, oversize datagrams and one or two stray packets from an unknown address are not counted: capture on `rtp_public_port` to be sure.
 - **Hold with no RTP.** An endpoint that holds with `a=inactive` and sends nothing, or a switch that holds without music, leaves a silent direction. After 5 minutes the call is torn down. Keep packets flowing during hold (music on hold on the switch, or an endpoint that sends comfort noise).
 - **Silence suppression with no comfort noise.** Disable it, or send CN.
 - **A NAT mapping for the media pinhole that expired.** Raise the NAT's UDP timeout.

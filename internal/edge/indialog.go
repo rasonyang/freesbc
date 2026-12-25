@@ -282,6 +282,8 @@ func (s *Server) applyReInvite(d *dialog, offerer plane, offer *sdp.Session, ans
 			s.pointMedia(sess, x.p, remote, rtcp)
 		}
 	}
+	// Also for a side the loop skipped: 0.0.0.0 is a hold.
+	d.noteTalk(offerer, offer, answerer, answer)
 }
 
 // signalledMedia is the RTP address body signals and its explicit RTCP

@@ -148,7 +148,9 @@ func testCalls(n int, id func(int) string) []admin.Call {
 		// Call 0 is the oldest.
 		start := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC).Add(time.Duration(i) * time.Second)
 		calls[i] = admin.Call{ID: "edge:" + id(i) + ";tag", CallID: id(i), FromPeer: "carrier:mobile",
-			ToPeer: "switch:10.77.0.10:5060", StartUnixNano: start.UnixNano()}
+			ToPeer: "switch:10.77.0.10:5060", StartUnixNano: start.UnixNano(),
+			RTPPublicTarget: "198.51.100.200:40000", RTPPublicPort: 20000,
+			RTPPrivateTarget: "10.77.0.10:30000", RTPPrivatePort: 20002}
 	}
 	return calls
 }
@@ -205,7 +207,14 @@ func TestCalls(t *testing.T) {
 	if got := column(r, "call_id"); !slices.Equal(got, want) {
 		t.Errorf("not longest first: %v", got)
 	}
-	members(t, r.Items[0], "call_id", "from", "to", "started", "duration_seconds")
+	members(t, r.Items[0], "call_id", "from", "to", "started", "duration_seconds",
+		"rtp_public_target", "rtp_public_port", "rtp_private_target", "rtp_private_port")
+	for k, want := range map[string]any{"rtp_public_target": "198.51.100.200:40000", "rtp_public_port": 20000.0,
+		"rtp_private_target": "10.77.0.10:30000", "rtp_private_port": 20002.0} {
+		if got := r.Items[0][k]; got != want {
+			t.Errorf("%s = %v, want %v", k, got, want)
+		}
+	}
 
 	for _, limit := range []string{"5000", "1000000"} {
 		if r := p.list(t, "calls", "--limit", limit); r.Total != 5000 || r.Returned != 5000 || r.Truncated {
@@ -237,7 +246,7 @@ func TestCallsOfOneSecondKeepTheirOrder(t *testing.T) {
 // Call-ID, which /api/calls carries twice.
 func TestCallsAtTheWidestRange(t *testing.T) {
 	p := startListStub(t)
-	long := strings.Repeat("a", 600)
+	long := strings.Repeat("a", 700)
 	p.set(func() { p.calls = testCalls(32000, func(i int) string { return long + callName(i) }) })
 	if r := p.list(t, "calls"); r.Total != 32000 || r.Returned != 20 {
 		t.Errorf("total %d, returned %d", r.Total, r.Returned)

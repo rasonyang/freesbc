@@ -320,7 +320,7 @@ Every route is served on `admin.listen`. "Session or Basic" means a `freesbc_ses
 | GET | `/metrics` | Prometheus metrics (`basic_auth` in the scrape config). | session or Basic |
 | GET | `/debug/pprof/` | Go pprof when `admin.pprof` is true, else `404`. | session or Basic |
 | GET | `/api/status` | Version, start time, readiness (`ready`: every SIP socket is bound and served), uptime, active calls, RTP port use, listeners (`listener_info`: bound and advertised address) and the `reload` object (see [Reload classes](#reload-classes)). | session or Basic |
-| GET | `/api/calls` | Confirmed calls: `id`, `call_id`, `from`, `to`, `started`, `duration_seconds`. | session or Basic |
+| GET | `/api/calls` | Confirmed calls: `id`, `call_id`, `from`, `to`, `started`, `duration_seconds`, and for each side where its RTP is sent now (`rtp_public_target`, `rtp_private_target`; empty while nothing is sent) and from which local port (`rtp_public_port`, `rtp_private_port`). | session or Basic |
 | GET | `/api/registrations` | Client registration bindings, searchable (`?user=`) and paged (`?limit=&offset=`). | session or Basic |
 | GET | `/api/carrier-registrations` | The switch's registrations at carriers. | session or Basic |
 | GET | `/api/shield/bans` | Banned sources, paged. `kind` is `ip` (every transport), `udp_ip` (UDP only) or `udp_socket`. | session or Basic |

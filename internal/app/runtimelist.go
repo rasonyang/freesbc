@@ -35,13 +35,18 @@ type ListResult[T any] struct {
 	Items     []T  `json:"items"`
 }
 
-// CallItem is one confirmed call.
+// CallItem is one confirmed call. A target is where the process sends that
+// side's RTP now, empty while it sends nothing there.
 type CallItem struct {
-	CallID          string `json:"call_id"`
-	From            string `json:"from"`
-	To              string `json:"to"`
-	Started         string `json:"started"`
-	DurationSeconds int    `json:"duration_seconds"`
+	CallID           string `json:"call_id"`
+	From             string `json:"from"`
+	To               string `json:"to"`
+	Started          string `json:"started"`
+	DurationSeconds  int    `json:"duration_seconds"`
+	RTPPublicTarget  string `json:"rtp_public_target"`
+	RTPPublicPort    int    `json:"rtp_public_port"`
+	RTPPrivateTarget string `json:"rtp_private_target"`
+	RTPPrivatePort   int    `json:"rtp_private_port"`
 }
 
 // RegistrationItem is one live client binding.
@@ -90,7 +95,9 @@ func Calls(ctx context.Context, o RuntimeOptions, limit int) (ListResult[CallIte
 	items := make([]CallItem, 0, min(limit, len(calls)))
 	for _, c := range calls[:min(limit, len(calls))] {
 		items = append(items, CallItem{CallID: c.CallID, From: c.From, To: c.To,
-			Started: c.start.UTC().Format(time.RFC3339), DurationSeconds: c.DurationSeconds})
+			Started: c.start.UTC().Format(time.RFC3339), DurationSeconds: c.DurationSeconds,
+			RTPPublicTarget: c.RTPPublicTarget, RTPPublicPort: c.RTPPublicPort,
+			RTPPrivateTarget: c.RTPPrivateTarget, RTPPrivatePort: c.RTPPrivatePort})
 	}
 	return listResult(items, len(calls), len(calls) > limit), nil
 }

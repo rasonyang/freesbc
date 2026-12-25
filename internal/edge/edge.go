@@ -422,6 +422,14 @@ func (s *Server) iceTimeouts() (disconnected, failed time.Duration) {
 	return time.Duration(s.iceDisconnectedTimeout.Load()), time.Duration(s.iceFailedTimeout.Load())
 }
 
+// setMediaWait shortens the media watch (mediawatch.go) for later calls.
+// Tests only.
+func (s *Server) setMediaWait(d time.Duration) {
+	s.dialogs.mu.Lock()
+	s.dialogs.mediaWait = d
+	s.dialogs.mu.Unlock()
+}
+
 func (s *Server) inviteBudget() time.Duration {
 	if d := s.inviteBackstop.Load(); d > 0 {
 		return time.Duration(d)

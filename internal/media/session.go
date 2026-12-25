@@ -752,6 +752,7 @@ func (s *Session) Relatch(side Side, addr netip.AddrPort) {
 // SendTarget is where one side's RTP is sent right now: the latched
 // remote, the seeded destination before a latch, or the zero value when
 // the side has neither (nothing is sent until its first packet latches).
+// Valid to call after the session closed.
 func (s *Session) SendTarget(side Side) netip.AddrPort { return s.rtp[side].dest() }
 
 // Done is closed when the session ends (Close or silence timeout).

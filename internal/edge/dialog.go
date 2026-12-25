@@ -223,6 +223,9 @@ type earlyFork struct {
 	// when the media follows the fork (followFork); the zero plan changes
 	// nothing.
 	sdes sdesPlan
+
+	// talk is what the SDP last applied on this fork says (dialog.talk).
+	talk talkState
 }
 
 // dialog is one proxied call, from the first forwarded INVITE to the
@@ -333,6 +336,15 @@ type dialog struct {
 	// finds its answer to restate (it is not guarded by the table mutex).
 	ackMu sync.Mutex
 
+	// talk says of the SDP last applied from each side whether it lets that
+	// side send and receive; legUp that a browser leg is established. watch is
+	// the running media watch, nil when stopped, and watched that it has run
+	// out once, which ends it for the call (mediawatch.go).
+	talk    talkState
+	legUp   bool
+	watch   *mediaWatch
+	watched bool
+
 	// relaxedNotify is set the first time a NOTIFY was routed to this record
 	// by Call-ID alone (relaxedNotifyDirection), so the WARN is logged once
 	// per dialog rather than once per retry.
@@ -368,12 +380,15 @@ type dialogTable struct {
 	// exists.
 	onMediaEnd func(d *dialog, why endReason)
 
+	// mediaWait is mediaWatchWait unless a test shortened it.
+	mediaWait time.Duration
+
 	metrics *Metrics
 	log     *slog.Logger
 }
 
 func newDialogTable(m *Metrics, log *slog.Logger) *dialogTable {
-	return &dialogTable{byCallID: map[string][]*dialog{}, metrics: m, log: log}
+	return &dialogTable{byCallID: map[string][]*dialog{}, mediaWait: mediaWatchWait, metrics: m, log: log}
 }
 
 type beginResult int
@@ -593,12 +608,34 @@ type CallRecord struct {
 	// From/To are the planes the caller and the callee are on.
 	From, To      string
 	StartUnixNano int64
+	// Public and Private are where the call's media goes now, per side.
+	Public, Private CallMedia
+}
+
+// CallMedia is one side's RTP path: where FreeSBC sends it (empty while it
+// sends nothing) and FreeSBC's local RTP port toward the side.
+type CallMedia struct {
+	Target string
+	Port   int
 }
 
 func (t *dialogTable) calls() []CallRecord {
+	out, sessions := t.confirmedCalls()
+	// Outside t.mu: all signalling waits for it, and each session takes a few
+	// locks of its own.
+	for i, sess := range sessions {
+		public, private := sess.addrs()
+		out[i].Public = CallMedia{Target: public.target, Port: public.port}
+		out[i].Private = CallMedia{Target: private.target, Port: private.port}
+	}
+	return out
+}
+
+// confirmedCalls lists the confirmed dialogs without their media paths, and
+// the media session of each.
+func (t *dialogTable) confirmedCalls() (out []CallRecord, sessions []*mediaSession) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	var out []CallRecord
 	for _, ds := range t.byCallID {
 		for _, d := range ds {
 			if d.state != dialogConfirmed {
@@ -620,9 +657,10 @@ func (t *dialogTable) calls() []CallRecord {
 				ID: "edge:" + d.callID + ";" + d.callerTag, CallID: d.callID,
 				From: from, To: to, StartUnixNano: d.confirmedAt.UnixNano(),
 			})
+			sessions = append(sessions, d.media)
 		}
 	}
-	return out
+	return out, sessions
 }
 
 // close refuses every later begin and attach. Run calls it the moment
@@ -848,8 +886,9 @@ func (d *dialog) originFor(f *earlyFork, toward plane) (id, version uint64) {
 // on its fork: callerBody is the last body the caller was shown, so a
 // later 2xx or a retransmitted 18x restates it rather than an older
 // answer; remote and rtcp are where the callee's media now goes (left as
-// they were when invalid). The media follows this fork from here on. It does
-// nothing once the dialog is confirmed.
+// they were when invalid). The media follows this fork from here on, and
+// applyReInvite has already noted what the exchange lets each side send. It
+// does nothing once the dialog is confirmed.
 func (d *dialog) noteForkUpdate(f *earlyFork, callerBody []byte, remote, rtcp netip.AddrPort, codecs []sdp.Codec) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -863,6 +902,7 @@ func (d *dialog) noteForkUpdate(f *earlyFork, callerBody []byte, remote, rtcp ne
 	if len(codecs) > 0 {
 		f.codecs = codecs
 	}
+	f.talk = d.talk
 	d.applied = f
 }
 
@@ -916,10 +956,10 @@ func (d *dialog) forkAnswer(f *earlyFork) []byte {
 	return f.answer
 }
 
-func (d *dialog) setForkAnswer(f *earlyFork, body []byte, codecs []sdp.Codec, remote, rtcp netip.AddrPort) {
+func (d *dialog) setForkAnswer(f *earlyFork, body []byte, codecs []sdp.Codec, remote, rtcp netip.AddrPort, talk talkState) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
-	f.answer, f.codecs, f.remote, f.rtcp = body, codecs, remote, rtcp
+	f.answer, f.codecs, f.remote, f.rtcp, f.talk = body, codecs, remote, rtcp, talk
 }
 
 func (d *dialog) forkMedia(f *earlyFork) (remote, rtcp netip.AddrPort, codecs []sdp.Codec) {
@@ -969,7 +1009,7 @@ func (d *dialog) publicSRTP() srtpPolicy {
 func (d *dialog) setApplied(f *earlyFork) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
-	d.applied = f
+	d.applied, d.talk = f, f.talk
 }
 
 // relayed2xx is the 2xx relayed to the caller when calleeTag is the
@@ -1189,6 +1229,7 @@ func (d *dialog) confirm(calleeTag string, r dialogRoute) bool {
 		d.origin[d.callerPlane] = d.applied.origin
 	}
 	d.forks, d.applied = nil, nil
+	d.updateMediaWatchLocked()
 	sess := d.media
 	// Under t.mu, so an end() racing this confirm always finds the session
 	// registered as live and moves it to the finished totals.
@@ -1253,6 +1294,7 @@ func (d *dialog) endBy(reason endReason, by terminator) bool {
 	}
 	d.ack = nil
 	d.lastAck = nil
+	d.updateMediaWatchLocked()
 	sess := d.media
 	t.removeLocked(d)
 	t.sessions--
@@ -1273,9 +1315,12 @@ func (d *dialog) endBy(reason endReason, by terminator) bool {
 	t.metrics.DialogEnded()
 	t.metrics.MediaEnded(webrtc, sess, sess.Stats)
 	t.metrics.CallEnded(reason)
+	public, private := sess.addrs()
 	t.log.Info("call ended", "sip_call_id", d.callID, "reason", reason.String(),
 		"terminated_by", string(by), "duration", time.Since(confirmedAt).Round(time.Millisecond),
-		"webrtc", webrtc, "carrier", carrier, "stats", st)
+		"webrtc", webrtc, "carrier", carrier, "stats", st,
+		"rtp_public_seed", public.seed, "rtp_public_target", public.target, "rtp_public_port", public.port,
+		"rtp_private_seed", private.seed, "rtp_private_target", private.target, "rtp_private_port", private.port)
 	return true
 }
 
