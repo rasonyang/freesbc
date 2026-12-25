@@ -13,8 +13,9 @@ ExecStart=/usr/local/bin/freesbc run -c /etc/freesbc/freesbc.yaml
 # the admin.password_hash. Keep it root:freesbc, mode 0640.
 EnvironmentFile=-/etc/freesbc/freesbc.env
 # No ExecReload: there is no SIGHUP handler. The shield.*, edge.switch,
-# edge.switch_carrier_port, edge.carriers and edge.carrier_sources keys reload
-# by themselves when the file changes; every other key needs a restart.
+# edge.switch_drain, edge.switch_carrier_port, edge.carriers and
+# edge.carrier_sources keys reload by themselves when the file changes; every
+# other key needs a restart.
 # "freesbc reload" loads the file again, carrier certificates included.
 # SIGTERM (the default stop signal) starts a graceful shutdown.
 Restart=on-failure

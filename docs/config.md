@@ -31,7 +31,7 @@ Under systemd, `${VAR}` values come from an [environment file](install.md#enviro
 | `private` | yes | restart |
 | `rtp` | no (default `20000-29999`) | restart |
 | `tls` | when `edge.listen.tls` or `edge.listen.wss` is set, or `admin.allow_remote` is true | restart (paths only; file contents rotate every 10 minutes) |
-| `edge` | yes | restart (every key except `switch`, `switch_carrier_port`, `carriers` and `carrier_sources`, which are hot) |
+| `edge` | yes | restart (every key except `switch`, `switch_drain`, `switch_carrier_port`, `carriers` and `carrier_sources`, which are hot) |
 | `shield` | no | hot |
 | `admin` | no | restart |
 | `hep` | no (off when absent) | restart |
@@ -125,13 +125,31 @@ The switch nodes, as literal `IP:port` over UDP (no DNS: a host name is a valida
 
 One entry is a single upstream. More than one is a pool, hashed per user, whose nodes must share a registration store: see [Multiple switches](edge.md#multiple-switches-edgeswitch). A node is named by its `IP:port` in logs and in `GET /api/switch-nodes`. Change the pool with [`freesbc switch`](cli.md#freesbc-switch), which refuses a node whose address is not private, CGNAT or loopback unless the risk `switch_public_address` is confirmed; validation alone accepts one outside the single-IP layout.
 
-`edge.switch` and `edge.switch_carrier_port` are hot. A reload that changes either is checked, with the carrier keys, against the settings the process started with (`config.ValidateReload`, `internal/config/restart.go`): no node may be the private socket the process runs, and in the single-IP layout the rules above apply to the shared address the process has. The switch nodes cannot change while a move of the private socket waits for a restart (`private.ip`, and in the single-IP layout `public.bind` or `edge.listen.udp`, saved with them or earlier; `config.ValidateSwitchSocket`): change the switch nodes first, or restart to apply both. A failure fails the reload as a whole, as for [`edge.carriers`](#edgecarriers). A reload that passes applies at once to every new out-of-dialog request:
+`edge.switch`, [`edge.switch_drain`](#edgeswitch_drain) and `edge.switch_carrier_port` are hot. A reload that changes one is checked, with the carrier keys, against the settings the process started with (`config.ValidateReload`, `internal/config/restart.go`): no node may be the private socket the process runs, and in the single-IP layout the rules above apply to the shared address the process has. The switch nodes cannot change while a move of the private socket waits for a restart (`private.ip`, and in the single-IP layout `public.bind` or `edge.listen.udp`, saved with them or earlier; `config.ValidateSwitchSocket`): change the switch nodes first, or restart to apply both. A failure fails the reload as a whole, as for [`edge.carriers`](#edgecarriers). A reload that passes applies at once to every new out-of-dialog request:
 
 - New requests hash over the new node list. With rendezvous hashing only the users of a removed or added node move (to the next-ranked node, or onto the added node), so a node that stays keeps its users, and a user who moves costs a re-registration. A node that stays keeps its cooldown and REGISTER breaker state.
 - A call or subscription keeps the node it was set up with and never moves. A subscription on a removed node is not extended: a refresh from either end is answered 481, so the subscriber subscribes afresh over the live nodes, and an unsubscribe or a NOTIFY never moves its expiry later.
-- A removed node is no longer hashed to and starts nothing new: a new INVITE, SUBSCRIBE or MESSAGE from it is answered 503, so it can no longer place new calls, transfer or forward through FreeSBC. Drain a node on the switch before you remove it from `edge.switch`. Its carrier registrations pin nothing from the reload on: a carrier call to one is hashed over the live nodes like any other. A carrier REGISTER from it is answered 503, except an un-REGISTER (`Expires: 0`, or the wildcard), which passes and removes the binding, so the carrier stops sending to its Contact. It stays trusted on the private socket, masked toward public parties and refused as a carrier address for at least 5 minutes after the reload and until no call or subscription has used it for 32 s; `GET /api/switch-nodes` lists it meanwhile with `retiring: true`. It is then dropped with its cooldown and breaker state; in the single-IP layout its address is an ordinary public source from then on. In the single-IP layout a reload whose literal `edge.carriers` address or `edge.carrier_sources` entry covers its IP fails, as for a live node, until `/api/switch-nodes` no longer lists it. One save cannot remove the node and add that entry: that reload fails too and the node stays live, so save the removal first.
+- A removed node is no longer hashed to and starts nothing new: a new INVITE, SUBSCRIBE or MESSAGE from it is answered 503, so it can no longer place new calls, transfer or forward through FreeSBC. [Drain a node](#edgeswitch_drain) before you remove it from `edge.switch`. Its carrier registrations pin nothing from the reload on: a carrier call to one is hashed over the live nodes like any other. A carrier REGISTER from it is answered 503, except an un-REGISTER (`Expires: 0`, or the wildcard), which passes and removes the binding, so the carrier stops sending to its Contact. It stays trusted on the private socket, masked toward public parties and refused as a carrier address for at least 5 minutes after the reload and until no call or subscription has used it for 32 s; `GET /api/switch-nodes` lists it meanwhile with `retiring: true`. It is then dropped with its cooldown and breaker state; in the single-IP layout its address is an ordinary public source from then on. In the single-IP layout a reload whose literal `edge.carriers` address or `edge.carrier_sources` entry covers its IP fails, as for a live node, until `/api/switch-nodes` no longer lists it. One save cannot remove the node and add that entry: that reload fails too and the node stays live, so save the removal first.
 - An added node is trusted from the reload. In the two-address layout its traffic must still arrive on the interface that owns `private.ip` (see [The private socket's ingress rule](edge.md#the-private-sockets-ingress-rule)). A cached DNS answer of a carrier that holds an added node's IP is refused at once.
 - A changed `edge.switch_carrier_port` applies to new carrier calls; a call in progress keeps the address it has.
+
+#### `edge.switch_drain`
+
+The nodes of `edge.switch` that are out of service for maintenance; default none.
+
+```yaml
+edge:
+  switch: [10.77.0.10:5060, 10.77.0.11:5060]
+  switch_drain: [10.77.0.11:5060]
+```
+
+The entries follow the rules of `edge.switch` and are compared by address. Each must name an `edge.switch` node, and at least one node must stay undrained. An empty list is the same as no key.
+
+- A drained node ranks like one that is cooling down: a new request from a client or carrier goes to the other nodes first. When no undrained node is available, all nodes are tried in hash order, so a drained node can come first. A drain is therefore not a block: to stop a node from getting anything, stop the switch on it.
+- Everything else stays as on any node. Its calls and subscriptions go on, and it can start new ones, so transfers complete. It keeps its carrier registrations: their refreshes pass, and a carrier call to one still goes to it. For an empty node, unregister its trunks on the switch.
+- The key is hot, and a change of it alone also applies while a move of the private socket waits for a restart. Its users come back with the first request after the entry is gone.
+
+Use [`freesbc switch drain` and `undrain`](cli.md#freesbc-switch); the maintenance sequence is in [Multiple switches](edge.md#multiple-switches-edgeswitch).
 
 #### `edge.switch_carrier_port`
 
@@ -325,7 +343,7 @@ Every route is served on `admin.listen`. "Session or Basic" means a `freesbc_ses
 | GET | `/api/carrier-registrations` | The switch's registrations at carriers. | session or Basic |
 | GET | `/api/shield/bans` | Banned sources, paged. `kind` is `ip` (every transport), `udp_ip` (UDP only) or `udp_socket`. | session or Basic |
 | GET | `/api/shield/offenders` | Sources and AoRs with strikes in an open window, most first, one row per reason. | session or Basic |
-| GET | `/api/switch-nodes` | Each `edge.switch` node, and each node a reload removed until it is dropped: healthy or cooling down. | session or Basic |
+| GET | `/api/switch-nodes` | Each `edge.switch` node, and each node a reload removed until it is dropped: healthy or cooling down, and whether it is `draining` or `retiring`. | session or Basic |
 | GET | `/api/carriers` | Each carrier's resolved addresses and DNS state. | session or Basic |
 | GET, POST, DELETE | `/api/drain` | Report, enter or leave [drain mode](edge.md#admission-and-abuse-controls). | session or Basic |
 | GET | `/api/health` | Overall status and the active conditions (below). | session or Basic |
@@ -336,7 +354,7 @@ Every route is served on `admin.listen`. "Session or Basic" means a `freesbc_ses
 | GET | `/api/config/raw` | The file on disk, unredacted on purpose. | session or Basic |
 | POST | `/api/config/validate` | Check a candidate file, write nothing (below). | session or Basic |
 
-- Health: a condition is `degraded` or `critical`, and the overall status is the worst active one. Conditions: `switch_cooldown:<ip:port>`, `carrier_dns:<name>`, `config_reload_failed`, `config_restart_required`, `rtp_ports` (90 % of pairs degraded, clears below 80 %; 100 % critical, back to degraded below 95 %), `shield_ban_cap` (clears after 60 s without a new refused ban), `ack_missed:public` / `ack_missed:private` (3 or more 2xx ACKs missing from that side within 10 min), `admin_plain_remote`, `tls_cert_expiry` (degraded under 30 days, critical once expired), `tls_cert_renewed` and `tls_cert_disk_error` (see [`tls`](#tls)). The thresholds are fixed, not config keys.
+- Health: a condition is `degraded` or `critical`, and the overall status is the worst active one. Conditions: `switch_cooldown:<ip:port>` (not for a drained node; critical when every undrained node is cooling), `carrier_dns:<name>`, `config_reload_failed`, `config_restart_required`, `rtp_ports` (90 % of pairs degraded, clears below 80 %; 100 % critical, back to degraded below 95 %), `shield_ban_cap` (clears after 60 s without a new refused ban), `ack_missed:public` / `ack_missed:private` (3 or more 2xx ACKs missing from that side within 10 min), `admin_plain_remote`, `tls_cert_expiry` (degraded under 30 days, critical once expired), `tls_cert_renewed` and `tls_cert_disk_error` (see [`tls`](#tls)). The thresholds are fixed, not config keys.
 - Audit log: drain changes and sign-ins go to the log as `admin audit` lines and into the ring behind `GET /api/audit`; failures also count in `freesbc_admin_auth_failures_total{reason}`. Only the connecting IP is recorded, never the user, password, header or hash; behind a reverse proxy that is the proxy's address, since `X-Forwarded-For` is not trusted here.
 
 `POST /api/config/validate` checks a candidate without writing anything. The body is the candidate YAML file (at most 1 MiB); it is checked as `freesbc check` does and then, unlike `check`, against the config the process started with, as a reload is (only the check of a carrier at a removed node's IP is the reload's alone). The response is always `200` JSON:
@@ -400,7 +418,7 @@ There is no password key: HOMER 11 ignores the HEP auth key. The sender dials on
 | Setting | Class |
 |---|---|
 | `shield` (every key) | hot |
-| `edge.switch`, `edge.switch_carrier_port` | hot, for new requests (see [`edge.switch`](#edgeswitch)) |
+| `edge.switch`, `edge.switch_drain`, `edge.switch_carrier_port` | hot, for new requests (see [`edge.switch`](#edgeswitch)) |
 | `edge.carriers` (including each carrier's `srtp` and TLS files), `edge.carrier_sources` | hot, for new requests (see [`edge.carriers`](#edgecarriers)) |
 | `public`, `private`, `rtp`, `tls` (file paths only; contents at the configured `tls` paths rotate every 10 minutes) | restart-only (moving between the separate and the single-IP layout edits `private.ip` or `public.bind`, so it needs a restart) |
 | `edge.listen`, `edge.advertise`, `edge.srtp`, `edge.allow_insecure_sdes`, `edge.allow_register_auth_mismatch` | restart-only |

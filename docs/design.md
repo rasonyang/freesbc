@@ -379,7 +379,7 @@ step.
 | `shield.max_sessions`, `shield.invite_rate_limit` | `Server.beginDialog` (`invite.go`) reads `store.Current()` once per out-of-dialog INVITE. The effective session limit is clamped to the boot `rtp` range's usable pairs, or half of them in the single-IP layout (`Server.sessionLimit`) |
 | `shield.rate_limit`, `shield.carrier_rate_limit`, `shield.ban` | the shield reads `store.Current()` on every check |
 | `shield.register_ban`, `shield.register_ban_aor`, `shield.admission_ban`, and their long stages `shield.register_ban_long`, `shield.register_ban_aor_long`, `shield.admission_ban_long` | `Shield.Strike` and `Shield.StrikeAOR` read `store.Current()` per strike |
-| `edge.switch`, `edge.switch_carrier_port`, `edge.carriers` (each carrier's `srtp`, transport and TLS files included), `edge.carrier_sources` | the watcher's hook, below; not read from the store |
+| `edge.switch`, `edge.switch_drain`, `edge.switch_carrier_port`, `edge.carriers` (each carrier's `srtp`, transport and TLS files included), `edge.carrier_sources` | the watcher's hook, below; not read from the store |
 
 | Restart-only (`config.RestartOnlyChanges` key) | Note |
 |---|---|
@@ -402,12 +402,13 @@ the YAML does not; a file event does not, so a `shield` edit never fails over
 a PEM file. The exception is an event for bytes that an asked reload refused
 (above). Otherwise it fails the reload when:
 
-- the candidate's four `edge` keys do not validate against `boot`
+- the candidate's hot `edge` keys do not validate against `boot`
   (`config.ValidateReload`, `restart.go`): a node must not be the private
   socket, and a carrier must fit the listeners and addresses the process has;
 - the switch nodes change together with the private socket
   (`config.ValidateSwitchSocket`): the new nodes would be reached from the old
-  socket until a restart;
+  socket until a restart. A change of `edge.switch_drain` alone brings no new
+  address (`sameAddresses`, `topology.go`) and passes;
 - in the single-IP layout, a literal carrier or carrier source covers the IP of
   a node that would be retiring (`Server.checkRetiringCarriers`,
   `switchreload.go`); the error names each such entry by its key and prints no
@@ -1171,6 +1172,13 @@ phone that REGISTERs as "Alice" and calls as "alice" must reach the switch
 holding its binding. When every node is cooling the whole set counts as
 available: a cooldown is a suspicion, not a verdict.
 
+A node in `edge.switch_drain` (`endpoint.drained`) counts as unavailable there,
+exactly like a cooling one, so with no undrained node available a drained one
+can come first. The drain is read nowhere else on the request path: a drained
+node is live, starts requests and keeps its carrier registrations. It is part
+of the `switchPool`, not of the cooldown table, so no response undrains a node
+and one request sees one state.
+
 The hashed user is the From user, falling back to the To user and then the
 Call-ID (`hashUserFor`, `invite.go`), so a user's calls land on the node its
 REGISTER landed on. A carrier's call hashes the Request-URI user, the DID
@@ -1187,10 +1195,10 @@ fails over is in §7.11.
 request loads it once (`Server.switches`, `topology.go`) and takes its dial
 order and every endpoint from that one pool, so a reload during a failover
 series cannot leave an attempt without a destination. A reload of
-`edge.switch` or `edge.switch_carrier_port` stores a new pool
+`edge.switch`, `edge.switch_drain` or `edge.switch_carrier_port` stores a new pool
 (`Server.swapSwitches`, `switchreload.go`, §4.4). New out-of-dialog requests
-hash over the new list at once, which moves only the users of the added or
-removed nodes; the shared registration database absorbs that. A dialog or
+hash over the new list at once, which moves only the users of the nodes added,
+removed, drained or undrained; the shared registration database absorbs that. A dialog or
 subscription keeps the route it recorded and never migrates.
 
 A removed node is in no dial order any more but **retires**:
@@ -2926,7 +2934,7 @@ array, never `null`.
 | `/api/carrier-registrations` | array of `{"carrier","user","token","node","expires_in"}`: the switch's live registrations at carriers. `token` is the opaque `fsbc` value in the carrier Contact |
 | `/api/shield/bans` | `?limit=&offset=`: `{"items":[{"source","kind","reason","since","remaining" (seconds)}],"total","limit","offset","ban_adds_rejected"}` (`BansResponse`, `state.go`), all three ban tables merged, newest first. `kind` is `ip`, `udp_ip` (that source on UDP only) or `udp_socket`; `source` is an IPv4 address, an IPv6 /64, or IP:port for `udp_socket`; `reason` is `scanner`, `register`, `admission`, `malformed` or `connection` |
 | `/api/shield/offenders` | `?limit=`: `{"items":[{"source","reason","strikes","remaining","long_strikes","long_remaining","since"?,"long_since"?}],"total","limit"}`, most short strikes first. `reason` is a strike class of §14.1 (`_udp` suffix for a UDP strike) or `register_aor`, whose `source` is the AoR and whose `remaining` is the lock's when it is locked. `since` and `long_since` are omitted while that window is closed |
-| `/api/switch-nodes` | array of `{"address","state" ("healthy" or "cooling_down"),"cooldown_remaining" (seconds),"last_failure" (or null),"retiring"}`: the `edge.switch` nodes by address, then the retiring ones (§7.6) |
+| `/api/switch-nodes` | array of `{"address","state" ("healthy" or "cooling_down"),"cooldown_remaining" (seconds),"last_failure" (or null),"draining","retiring"}`: the `edge.switch` nodes by address, then the retiring ones (§7.6) |
 | `/api/carriers` | array of `{"name","host","transport","mode" ("literal", "srv", "a", or "" until resolved),"addresses":[{"address","in_use"}],"resolved_at","expires_at" (or null),"cache_age_seconds" (or null),"failing","last_error"}`, sorted by name. While `failing`, `expires_at` is the next retry and the addresses are the last good set |
 | `/api/drain` (GET, POST, DELETE) | `{"draining","since" (or null),"active_calls"}`. POST enters drain mode, DELETE leaves it; both are idempotent (a repeated POST keeps the original `since`), and only an actual change is logged and audited |
 | `/api/audit` | the audit ring (§13.5), newest first: array of `{"time","type","source","result"}` |
@@ -3041,7 +3049,7 @@ polling.
 
 | `id` | Severity | Rule |
 |---|---|---|
-| `switch_cooldown:<ip:port>` | `degraded`; `critical` when every `edge.switch` node is cooling (a retiring node is not counted, and its own condition stays `degraded`) | the node is in the cooldown table (30 s after it answered nothing) |
+| `switch_cooldown:<ip:port>` | `degraded`; `critical` when every `edge.switch` node that is not drained is cooling (a retiring node is not counted either, and its own condition stays `degraded`; a drained node has no condition) | the node is in the cooldown table (30 s after it answered nothing) |
 | `carrier_dns:<name>` | `degraded` serving the last good set; `critical` with no address | the carrier's last lookup failed; `detail` is the DNS error. Literal-IP carriers never fail |
 | `config_reload_failed` | `degraded` | the last reload was refused, over the file or a file it names, and the previous snapshot keeps running |
 | `config_restart_required` | `degraded` | `detail` lists the restart-only keys whose file value the process does not use. Cleared by a restart or by reverting the file |
