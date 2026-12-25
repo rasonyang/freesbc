@@ -294,6 +294,51 @@ func TestNoWarnForHeldCall(t *testing.T) {
 	}
 }
 
+// The secured legs, held by their own re-INVITE while the clock runs: silent
+// while held, and reported once when resumed without media, which shows that
+// the clock was live.
+func TestHeldSecureLegIsReportedOnlyAfterResume(t *testing.T) {
+	holdAndResume := func(t *testing.T, h *harness, rec *logRecorder, callID, body string,
+		reInvite func(cseq uint32, body string)) {
+		t.Helper()
+		if mustSDP(t, "offer", []byte(body)).Audio.Direction != sdp.SendRecv || !strings.Contains(body, "a=sendrecv") {
+			t.Fatalf("the hold needs an a=sendrecv line to replace:\n%s", body)
+		}
+		sw := &updRig{h: h}
+		sw.switchAnswers(200, sdpWith(h.fs.rtpPort, "recvonly"))
+		reInvite(2, strings.Replace(body, "a=sendrecv", "a=sendonly", 1))
+		noWarn(t, h, rec, callID)
+		sw.switchAnswers(200, sdpWith(h.fs.rtpPort, "sendrecv"))
+		reInvite(3, body)
+		oneWarn(t, h, rec, callID)
+	}
+	t.Run("browser", func(t *testing.T) {
+		h, rec := watchedHarness(t, true)
+		call := placeOutboundBrowserCall(t, h, "active", nil)
+		callID := fsip.CallID(call.invite)
+		waitWebRTCEstablished(t, h, callID)
+		holdAndResume(t, h, rec, callID, browserOfferForTest(call.browser), func(cseq uint32, body string) {
+			req, res := auditPhoneReInvite(t, h, call.client, call.invite, call.res, cseq, body)
+			if res.StatusCode != 200 {
+				t.Fatalf("re-INVITE %d: %d", cseq, res.StatusCode)
+			}
+			sendAck(t, call.client, req, res, h.publicWS)
+		})
+	})
+	t.Run("SDES", func(t *testing.T) {
+		r, rec, peer, inv, res, own, _ := sdesWatched(t)
+		sendAck(t, r.phone, inv, res, r.dest)
+		holdAndResume(t, r.h, rec, fsip.CallID(inv), sdesBody(t, peer.port(), own), func(cseq uint32, body string) {
+			re := phoneReInvite(t, r, inv, res, cseq, body)
+			if re.StatusCode != 200 {
+				t.Fatalf("re-INVITE %d: %d", cseq, re.StatusCode)
+			}
+			// bumpCSeq leaves the CSeq one below its argument, as buildBye wants.
+			sendAck(t, r.phone, bumpCSeq(inv, cseq+1), re, r.dest)
+		})
+	})
+}
+
 // A call that starts held and is resumed without media: one Warn, a full wait
 // after the resume.
 func TestWarnCountsFromResume(t *testing.T) {
