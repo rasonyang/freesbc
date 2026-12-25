@@ -145,15 +145,21 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // CallItem is one entry of the /api/calls array, also decoded by
-// ControlClient. Started is in the zone of the process. The fields are in the
-// order of their members, as a map would write them.
+// ControlClient. Started is in the zone of the process. RTPPublicTarget and
+// RTPPrivateTarget are where the call's media is sent now, empty while nothing
+// is sent to that side. The fields are in the order of their members, as a map
+// would write them.
 type CallItem struct {
-	CallID          string `json:"call_id"`
-	DurationSeconds int    `json:"duration_seconds"`
-	From            string `json:"from"`
-	ID              string `json:"id"`
-	Started         string `json:"started"`
-	To              string `json:"to"`
+	CallID           string `json:"call_id"`
+	DurationSeconds  int    `json:"duration_seconds"`
+	From             string `json:"from"`
+	ID               string `json:"id"`
+	RTPPrivatePort   int    `json:"rtp_private_port"`
+	RTPPrivateTarget string `json:"rtp_private_target"`
+	RTPPublicPort    int    `json:"rtp_public_port"`
+	RTPPublicTarget  string `json:"rtp_public_target"`
+	Started          string `json:"started"`
+	To               string `json:"to"`
 }
 
 // handleCalls always writes a JSON array, never null.
@@ -164,12 +170,16 @@ func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 		for _, c := range s.deps.Calls() {
 			start := time.Unix(0, c.StartUnixNano)
 			out = append(out, CallItem{
-				CallID:          c.CallID,
-				DurationSeconds: int(now.Sub(start).Seconds()),
-				From:            c.FromPeer,
-				ID:              c.ID,
-				Started:         start.Format(time.RFC3339),
-				To:              c.ToPeer,
+				CallID:           c.CallID,
+				DurationSeconds:  int(now.Sub(start).Seconds()),
+				From:             c.FromPeer,
+				ID:               c.ID,
+				RTPPrivatePort:   c.RTPPrivatePort,
+				RTPPrivateTarget: c.RTPPrivateTarget,
+				RTPPublicPort:    c.RTPPublicPort,
+				RTPPublicTarget:  c.RTPPublicTarget,
+				Started:          start.Format(time.RFC3339),
+				To:               c.ToPeer,
 			})
 		}
 	}

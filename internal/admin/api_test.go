@@ -74,7 +74,8 @@ func TestAPIStatusListenerInfo(t *testing.T) {
 
 func TestAPICalls(t *testing.T) {
 	// override the Calls dep to return one call, assert it's reflected.
-	s := testServerWithCalls(t, []Call{{ID: "abc", FromPeer: "a", ToPeer: "b", StartUnixNano: time.Now().UnixNano()}})
+	s := testServerWithCalls(t, []Call{{ID: "abc", FromPeer: "a", ToPeer: "b", StartUnixNano: time.Now().UnixNano(),
+		RTPPublicPort: 20000, RTPPrivateTarget: "10.77.0.10:30000", RTPPrivatePort: 20002}})
 	body := authGET(t, s, "/api/calls")
 	var calls []map[string]any
 	if err := json.Unmarshal(body, &calls); err != nil {
@@ -82,6 +83,13 @@ func TestAPICalls(t *testing.T) {
 	}
 	if len(calls) != 1 || calls[0]["id"] != "abc" || calls[0]["from"] != "a" {
 		t.Fatalf("calls not reflected: %v", calls)
+	}
+	// A side nothing is sent to has an empty target, not a missing one.
+	for k, want := range map[string]any{"rtp_public_target": "", "rtp_public_port": 20000.0,
+		"rtp_private_target": "10.77.0.10:30000", "rtp_private_port": 20002.0} {
+		if calls[0][k] != want {
+			t.Errorf("%s = %v, want %v", k, calls[0][k], want)
+		}
 	}
 }
 

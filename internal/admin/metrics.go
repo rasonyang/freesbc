@@ -61,6 +61,7 @@ type collector struct {
 	proxyStructDrop  *prometheus.Desc
 	proxyCallsEnded  *prometheus.Desc
 	proxyAckMissed   *prometheus.Desc
+	proxyNoMedia     *prometheus.Desc
 	proxyRejects     *prometheus.Desc
 	proxyInviteFail  *prometheus.Desc
 	proxyBindRej     *prometheus.Desc
@@ -143,6 +144,7 @@ func newCollector(deps Deps, audit *auditLog, health *healthTracker, tlsRec func
 		proxyStructDrop:  prometheus.NewDesc("freesbc_edge_structure_drops_total", "Public requests and responses the edge proxy dropped silently for exceeding a structural cap, by limit (via, route, record_route, header_line, headers).", []string{"limit"}, nil),
 		proxyCallsEnded:  prometheus.NewDesc("freesbc_edge_calls_ended_total", "Confirmed calls that ended, by reason.", []string{"reason"}, nil),
 		proxyAckMissed:   prometheus.NewDesc("freesbc_edge_ack_missed_total", "2xx ACKs that never arrived, by the plane that owed them.", []string{"plane"}, nil),
+		proxyNoMedia:     prometheus.NewDesc("freesbc_edge_media_never_latched_total", "Calls whose public leg had no RTP packet accepted after 10 s in which it should have been sending (at most one per call; a held call is not counted).", nil, nil),
 		proxyStreams:     prometheus.NewDesc("freesbc_edge_stream_connections", "Open public stream connections (tcp, tls, ws, wss), by transport.", []string{"transport"}, nil),
 		proxyStreamRef:   prometheus.NewDesc("freesbc_edge_stream_refused_total", "Stream connections refused at accept, by reason (global_cap, ip_cap, banned, rate).", []string{"reason"}, nil),
 		proxyStreamCls:   prometheus.NewDesc("freesbc_edge_stream_closed_total", "Stream connections closed by policy, by reason (idle, slow, oversize, malformed, handshake, rate, no_pong).", []string{"reason"}, nil),
@@ -183,7 +185,7 @@ func (c *collector) Describe(ch chan<- *prometheus.Desc) {
 		c.proxyRegTotal, c.proxyRegFailure, c.proxyRegAuth, c.proxyRegUnans, c.proxyRegBrk, c.proxyReqIn, c.proxyResOut,
 		c.proxyRTPPktRx, c.proxyRTPPktTx, c.proxyRTPRejected, c.proxyRTPByteRx, c.proxyRTPByteTx,
 		c.proxyPortFail, c.proxyICEFail, c.proxyDTLSFail, c.proxyPanics,
-		c.proxyAdmission, c.proxyStructDrop, c.proxyCallsEnded, c.proxyAckMissed, c.proxyRejects, c.proxyInviteFail, c.proxyBindRej, c.proxyCredMism, c.proxyParseFail, c.proxyUpgradeFail, c.proxyPeerErr, c.proxyStreams, c.proxyStreamRef, c.proxyStreamCls, c.proxyCarrierReq, c.proxyCarrierReg,
+		c.proxyAdmission, c.proxyStructDrop, c.proxyCallsEnded, c.proxyAckMissed, c.proxyNoMedia, c.proxyRejects, c.proxyInviteFail, c.proxyBindRej, c.proxyCredMism, c.proxyParseFail, c.proxyUpgradeFail, c.proxyPeerErr, c.proxyStreams, c.proxyStreamRef, c.proxyStreamCls, c.proxyCarrierReq, c.proxyCarrierReg,
 	} {
 		ch <- d
 	}
@@ -327,6 +329,7 @@ func (c *collector) Collect(ch chan<- prometheus.Metric) {
 	for plane, v := range p.AckMissed {
 		counter(c.proxyAckMissed, float64(v), plane)
 	}
+	counter(c.proxyNoMedia, float64(p.MediaNeverLatched))
 	for reason, v := range p.InviteRejects {
 		counter(c.proxyRejects, float64(v), reason)
 	}
