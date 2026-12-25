@@ -169,6 +169,9 @@ func TestValidateErrors(t *testing.T) {
 		return string(h)
 	}
 	good := adminHash(10)
+	drain := func(nodes, drained string) string {
+		return replace(t, minimalYAML, "[10.77.0.10:5060]", "["+nodes+"]\n  switch_drain: ["+drained+"]")
+	}
 	cases := []struct{ name, src, want string }{
 		{"no public", replace(t, minimalYAML, "public:\n  ip: 203.0.113.7\n", ""), "public.ip: required"},
 		{"public bad ip", replace(t, minimalYAML, "203.0.113.7", "nope"), "public.ip"},
@@ -192,6 +195,12 @@ func TestValidateErrors(t *testing.T) {
 		{"switch no port", replace(t, minimalYAML, "10.77.0.10:5060", "10.77.0.10"), "IP:port"},
 		{"switch dup", replace(t, minimalYAML, "[10.77.0.10:5060]", "[10.77.0.10:5060, 10.77.0.10:5060]"), "listed twice"},
 		{"switch is private socket", replace(t, minimalYAML, "10.77.0.10:5060", "10.77.0.2:5060"), "own private socket"},
+		{"drain of no node", drain("10.77.0.10:5060, 10.77.0.11:5060", "10.77.0.12:5060"), `edge.switch_drain[0]: "10.77.0.12:5060" is not an edge.switch node`},
+		{"drain of the node's IP on another port", drain("10.77.0.10:5060, 10.77.0.11:5060", "10.77.0.11:5070"), "edge.switch_drain[0]"},
+		{"drain of every node", drain("10.77.0.10:5060, 10.77.0.11:5060", "10.77.0.11:5060, 10.77.0.10:5060"), "edge.switch_drain: names every edge.switch node"},
+		{"drain of the only node", drain("10.77.0.10:5060", "10.77.0.10:5060"), "edge.switch_drain: names every edge.switch node"},
+		{"drain dup", drain("10.77.0.10:5060, 10.77.0.11:5060", "10.77.0.11:5060, '[::ffff:10.77.0.11]:5060'"), "edge.switch_drain[1]"},
+		{"drain hostname", drain("10.77.0.10:5060, 10.77.0.11:5060", "fs.example.com:5060"), "edge.switch_drain[0]: \"fs.example.com\" is not a literal IP"},
 		{"carrier port range", replace(t, minimalYAML, "edge:\n", "edge:\n  switch_carrier_port: 70000\n"), "switch_carrier_port"},
 		{"no listen", replace(t, minimalYAML, "{ udp: 5060 }", "{}"), "edge.listen: at least one"},
 		{"listen port", replace(t, minimalYAML, "{ udp: 5060 }", "{ udp: 70000 }"), "edge.listen.udp"},

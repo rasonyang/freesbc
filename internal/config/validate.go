@@ -23,8 +23,8 @@ type failFunc func(format string, args ...any)
 const withheld = " (addresses withheld: they would echo %s)"
 
 // validate checks value constraints and cross-references, and compiles derived
-// state (switch nodes, carrier list, carrier source prefixes). It does no
-// locality checks (whether an address is assigned to this host is `run`'s
+// state (switch and drained nodes, carrier list, carrier source prefixes). It
+// does no locality checks (whether an address is assigned to this host is `run`'s
 // business) and opens no files.
 func (c *Config) validate() error {
 	var errs []string
@@ -243,6 +243,7 @@ func (c *Config) validateEdge(fail failFunc) {
 		}
 		e.switches = append(e.switches, ap)
 	}
+	c.validateSwitchDrain(fail, seen)
 	switch e.SRTP {
 	case SRTPOff, SRTPOptional, SRTPRequired:
 	default:
@@ -282,6 +283,41 @@ func (c *Config) validateEdge(fail failFunc) {
 		if pfx, ok := allowedPrefix(fail, "edge.carrier_sources", s); ok {
 			e.carrierNets = append(e.carrierNets, pfx)
 		}
+	}
+}
+
+// validateSwitchDrain checks edge.switch_drain by the rules of an edge.switch
+// entry; nodes are the ones edge.switch names. An empty list is no key.
+func (c *Config) validateSwitchDrain(fail failFunc, nodes map[netip.AddrPort]int) {
+	e := &c.Edge
+	e.drained = nil
+	if len(e.SwitchDrain) == 0 {
+		e.SwitchDrain = nil
+	}
+	seen := map[netip.AddrPort]int{} // node -> its first entry
+	for i, s := range e.SwitchDrain {
+		label := fmt.Sprintf("edge.switch_drain[%d]", i)
+		ap, ok := parseIPPort(fail, label, s, c.envRedact.refs(s) != "")
+		if !ok {
+			continue
+		}
+		if first, dup := seen[ap]; dup {
+			if from := c.envRedact.refs(e.SwitchDrain[first], s); from != "" {
+				fail("%s: is listed twice, first as edge.switch_drain[%d]"+withheld, label, first, from)
+			} else {
+				fail("%s: %q is listed twice", label, s)
+			}
+			continue
+		}
+		seen[ap] = i
+		if _, ok := nodes[ap]; !ok {
+			fail("%s: %q is not an edge.switch node", label, s)
+			continue
+		}
+		e.drained = append(e.drained, ap)
+	}
+	if len(e.drained) > 0 && len(e.drained) == len(nodes) {
+		fail("edge.switch_drain: names every edge.switch node; at least one must take new registrations and calls")
 	}
 }
 

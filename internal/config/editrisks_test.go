@@ -93,6 +93,7 @@ func TestSwitchPublicAddressRisk(t *testing.T) {
 func TestSwitchPoolRehashWarning(t *testing.T) {
 	t.Setenv("SW", "10.0.0.1:5060")
 	old := poolConfig(t, "[10.0.0.1:5060, 10.0.0.2:5060]")
+	drained := poolConfig(t, "[10.0.0.1:5060, 10.0.0.2:5060]\n  switch_drain: [10.0.0.2:5060]")
 	for _, tc := range []struct {
 		name, pool string
 		old        *Config
@@ -105,6 +106,12 @@ func TestSwitchPoolRehashWarning(t *testing.T) {
 		{"reordered", "[10.0.0.2:5060, 10.0.0.1:5060]", old, false},
 		{"spelling", `["${SW}", "[::ffff:10.0.0.2]:5060"]`, old, false},
 		{"carrier port", "[10.0.0.1:5060, 10.0.0.2:5060]\n  switch_carrier_port: 5080", old, false},
+		{"added drained", "[10.0.0.1:5060, 10.0.0.2:5060, 10.0.0.3:5060]\n  switch_drain: [10.0.0.3:5060]", old, false},
+		{"drained", "[10.0.0.1:5060, 10.0.0.2:5060]\n  switch_drain: [10.0.0.2:5060]", old, true},
+		{"undrained", "[10.0.0.1:5060, 10.0.0.2:5060]", drained, true},
+		{"drained removed", "[10.0.0.1:5060]", drained, false},
+		{"drain swapped", "[10.0.0.1:5060, 10.0.0.2:5060]\n  switch_drain: [10.0.0.1:5060]", drained, true},
+		{"drained spelling", "[10.0.0.1:5060, 10.0.0.2:5060]\n  switch_drain: ['[::ffff:10.0.0.2]:5060']", drained, false},
 		{"no old config", "[10.0.0.3:5060]", nil, false},
 	} {
 		_, warnings := EditRisks(tc.old, poolConfig(t, tc.pool))
