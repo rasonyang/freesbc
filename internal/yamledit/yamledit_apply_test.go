@@ -693,3 +693,36 @@ func TestApplyScalarTableRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+// A list that ListAppendLike creates comes right after the list beside it and
+// looks like it; where there is no such list it is ListAppend.
+func TestListAppendLike(t *testing.T) {
+	path, like := KeyPath("edge", "switch_drain"), KeyPath("edge", "switch")
+	for _, tc := range []struct{ name, src, want string }{
+		{"flow", "edge:\n  switch: [a, b] # pool\n  # next\n  srtp: x\n", "edge:\n  switch: [a, b] # pool\n  switch_drain: [b]\n  # next\n  srtp: x\n"},
+		{"double quotes", "edge:\n  switch: [\"a\"]\n", "edge:\n  switch: [\"a\"]\n  switch_drain: [\"b\"]\n"},
+		{"block", "edge:\n  switch: # pool\n    - a # one\n        # more of one\n  srtp: x\n", "edge:\n  switch: # pool\n    - a # one\n        # more of one\n  switch_drain:\n    - b\n  srtp: x\n"},
+		{"dashes under the key", "edge:\n  switch:\n  - 'a'\n", "edge:\n  switch:\n  - 'a'\n  switch_drain:\n  - 'b'\n"},
+		{"CRLF", "edge:\r\n  switch:\r\n    - a\r\n  srtp: x\r\n", "edge:\r\n  switch:\r\n    - a\r\n  switch_drain:\r\n    - b\r\n  srtp: x\r\n"},
+		{"no trailing newline", "edge:\n  switch: [a]", "edge:\n  switch: [a]\n  switch_drain: [b]"},
+		{"list exists", "edge:\n  switch:\n    - a\n  switch_drain: [c] # own\n", "edge:\n  switch:\n    - a\n  switch_drain: [c, b] # own\n"},
+		{"flow parent", "edge: {switch: [a]}\n", ""},
+		{"nothing beside", "edge:\n  srtp: x\n", ""},
+		{"empty list beside", "edge:\n  switch: []\n  srtp: x\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := tc.want
+			if want == "" {
+				out, err := Apply([]byte(tc.src), ListAppend(path, String("b")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = string(out)
+			}
+			got, err := Apply([]byte(tc.src), ListAppendLike(path, String("b"), like))
+			if err != nil || string(got) != want {
+				t.Errorf("got %q, %v\nwant %q", got, err, want)
+			}
+		})
+	}
+}
