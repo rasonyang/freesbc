@@ -223,7 +223,7 @@ func TestSwitchEarlyDialogNamesNode(t *testing.T) {
 	}()
 	var private string
 	waitFor(t, 3*time.Second, "the ringing call to name its private end", func() bool {
-		d, ok := h.srv.dialogs.early(callID, tag)
+		d, ok := h.srv.dialogs.early(callID, tag, fsip.CSeqNumber(invite))
 		if !ok {
 			return false
 		}

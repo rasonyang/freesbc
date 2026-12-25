@@ -243,6 +243,10 @@ type dialog struct {
 	// early.
 	callerTag string
 	calleeTag string
+	// inviteCSeq is the CSeq number of that INVITE. With the Call-ID and the
+	// caller tag it tells two attempts of one call apart: a retry after a 401
+	// or a CANCEL carries the next number.
+	inviteCSeq uint32
 	// callerPlane is the plane the caller's in-dialog requests arrive on.
 	// A request whose tags say "from the caller" but which arrived on the
 	// other plane is not this dialog's.
@@ -395,8 +399,8 @@ type beginResult int
 
 const (
 	beginOK beginResult = iota
-	// beginMerged: an early record with the same Call-ID and caller tag
-	// exists (RFC 3261 §8.2.2.2).
+	// beginMerged: an early record with the same Call-ID, caller tag and
+	// INVITE CSeq exists (RFC 3261 §8.2.2.2).
 	beginMerged
 	beginClosed
 	beginFull
@@ -404,11 +408,14 @@ const (
 
 // begin opens an early dialog for an INVITE a call is being placed with.
 //
-// An early record with the same Call-ID and caller tag makes it a merged
-// request (beginMerged, answered 482). A CONFIRMED record with the same
-// identifiers is left alone: the new INVITE opens a new record beside it, and
-// only the tags of later requests decide which one they belong to. An INVITE
-// can therefore never tear down somebody else's call by reusing its Call-ID.
+// An early record with the same Call-ID, caller tag and CSeq makes it a merged
+// request (beginMerged, answered 482). With another CSeq it is a new attempt,
+// not a copy, and opens its own record, whatever is left of the one before it:
+// after the caller's CANCEL that record stays early until the far end's final,
+// long after the caller has its 487. A CONFIRMED record with the same
+// identifiers is left alone too: only the tags of later requests decide which
+// record they belong to. An INVITE can therefore never tear down somebody
+// else's call by reusing its Call-ID.
 //
 // limit is the session cap (<= 0 is unlimited).
 func (t *dialogTable) begin(req *sip.Request, callerPlane plane, limit int) (*dialog, beginResult) {
@@ -417,6 +424,7 @@ func (t *dialogTable) begin(req *sip.Request, callerPlane plane, limit int) (*di
 		tab:         t,
 		callID:      callID,
 		callerTag:   callerTag,
+		inviteCSeq:  fsip.CSeqNumber(req),
 		callerPlane: callerPlane,
 		forks:       map[string]*earlyFork{},
 		origin:      [2]sdpOrigin{newSDPOrigin(), newSDPOrigin()},
@@ -435,7 +443,7 @@ func (t *dialogTable) begin(req *sip.Request, callerPlane plane, limit int) (*di
 		return nil, beginClosed // shutting down (close has run)
 	}
 	for _, o := range t.byCallID[callID] {
-		if o.state == dialogEarly && o.callerTag == callerTag {
+		if o.state == dialogEarly && o.callerTag == callerTag && o.inviteCSeq == d.inviteCSeq {
 			return nil, beginMerged
 		}
 	}
@@ -448,15 +456,15 @@ func (t *dialogTable) begin(req *sip.Request, callerPlane plane, limit int) (*di
 	return d, beginOK
 }
 
-// early returns the in-flight record a CANCEL applies to: same Call-ID and
-// the same From tag as the INVITE it cancels (RFC 3261 §9.1). The tag is
+// early returns the in-flight record a CANCEL applies to: same Call-ID, From
+// tag and CSeq number as the INVITE it cancels (RFC 3261 §9.1). The tag is
 // what stops a CANCEL that merely guessed a live Call-ID from ending
-// somebody else's call.
-func (t *dialogTable) early(callID, callerTag string) (*dialog, bool) {
+// somebody else's call; the CSeq picks the attempt when a call has two.
+func (t *dialogTable) early(callID, callerTag string, cseq uint32) (*dialog, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, d := range t.byCallID[callID] {
-		if d.state == dialogEarly && d.callerTag == callerTag {
+		if d.state == dialogEarly && d.callerTag == callerTag && d.inviteCSeq == cseq {
 			return d, true
 		}
 	}
@@ -1252,7 +1260,7 @@ func (d *dialog) confirm(calleeTag string, r dialogRoute) bool {
 }
 
 // endUnlessUp ends a dialog whose INVITE never connected. Every INVITE path
-// defers it.
+// runs it through inviteFlow.release.
 func (d *dialog) endUnlessUp() {
 	d.tab.mu.Lock()
 	early := d.state == dialogEarly

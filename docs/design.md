@@ -787,9 +787,10 @@ allocated; a re-INVITE never reaches it. In order:
 **Unanswered calls per source.** Media is anchored before the switch has
 authenticated the caller, so `inviteToUpstream` admits at most
 `maxEarlyPerSource` (64) unanswered calls per public source IP (`admitEarly`,
-`invite.go`) and refuses one more with **503** before anything is allocated. The
-count is per IP, so a flood spread over many source ports is bounded too.
-Carrier sources are exempt (§6.2).
+`invite.go`) and refuses one more with **503** before anything is allocated. A
+call gives its place back when it is answered or before its final goes out
+(§7.7). The count is per IP, so a flood spread over many source ports is bounded
+too. Carrier sources are exempt (§6.2).
 
 ### 7.1a Stream connections
 
@@ -1226,14 +1227,17 @@ every lookup but one then matches tags:
 - `lookup` finds a **confirmed** record whose tags the request names in either
   orientation, which also says which end sent it. A request missing either tag
   names no dialog.
-- `early` finds the **in-flight** record a CANCEL applies to, by Call-ID and
-  the INVITE's From tag (RFC 3261 §9.1), so a CANCEL that merely guessed a live
-  Call-ID cannot end someone else's call.
+- `early` finds the **in-flight** record a CANCEL applies to, by Call-ID, the
+  INVITE's From tag and its CSeq number (RFC 3261 §9.1), so a CANCEL that merely
+  guessed a live Call-ID cannot end someone else's call, and one for the second
+  of two attempts never ends the first.
 - `begin` appends the record and takes the session slot (§7.1) in one critical
   section. It refuses an INVITE that merges with an **early** record of the
-  same Call-ID and caller tag (RFC 3261 §8.2.2.2, **482**). A confirmed record with the
-  same identifiers is left alone and the new INVITE opens a record beside it,
-  so an INVITE can never tear down another call by reusing its Call-ID.
+  same Call-ID, caller tag and CSeq number (RFC 3261 §8.2.2.2, **482**). An
+  INVITE with another CSeq is a new attempt, not a copy: it opens its own record
+  and takes its own slot, even while the first has no final yet. A confirmed
+  record with the same identifiers is left alone too, so an INVITE can never
+  tear down another call by reusing its Call-ID.
 - `newestRoutedByCallID` is the one lookup that ignores tags. Its only caller
   is the relaxed NOTIFY routing of §7.8.
 
@@ -1286,8 +1290,19 @@ not early, no media was ever anchored, or the call has been cancelled. It
 starts one goroutine per call, which waits for the session's `Done` and then
 ends the dialog. `end` is idempotent: the state transition under the mutex
 elects the one caller that does the work and whose `endReason` is recorded.
-`endUnlessUp` ends only a still-early dialog and is deferred by every INVITE
-path.
+`endUnlessUp` ends only a still-early dialog; every INVITE path runs it through
+`inviteFlow.release`.
+
+**A final frees the attempt first.** A caller may send its next INVITE the
+moment it has a final, as it does with credentials after a 401. So
+`inviteFlow.release` (`invitefail.go`) ends the early record (session slot,
+media ports) and gives back the place under `maxEarlyPerSource` **before** any
+non-2xx final goes out, relayed or generated; the handler also defers it, for an
+end without a final. A final that is dropped rather than relayed releases
+nothing. The 487 after the caller's own CANCEL is the exception: sipgo sends it
+while the call is still being torn down, so the attempt keeps its slot and place
+until that is done (at most about `cancelDrain`), but does not merge with the
+next INVITE, whose CSeq differs.
 
 **Provisionals a final overtakes (sipgo workaround).** sipgo starts one
 goroutine per response, so a 180 or 183 read just before a 200 can reach the
@@ -1421,7 +1436,7 @@ in `freesbc_edge_invite_rejects_total{reason}`:
 | `early_cap` | 503 | `maxEarlyPerSource` reached for a client source (§7.1) |
 | `draining` | 503 + `Retry-After: 30` | drain mode is on and the call is a carrier call (§7.1) |
 | `shutting_down` | 503, with `Retry-After: 30` when refused by `beginDialog` | the dialog table is closed (§4.5) |
-| `loop_detected` | 482 | the INVITE merges with a call in progress |
+| `loop_detected` | 482 | the INVITE merges with one still in progress: same Call-ID, From tag and CSeq number |
 | `no_public_side` | 488, 480, 503 | no listener for the INVITE's transport, or for the client's or carrier's leg |
 | `webrtc_disabled` | 488 | a call to a ws/wss client with no DTLS identity |
 | `no_target` | 404, 503 | a switch INVITE naming no client token or carrier, or from a retiring node (§7.6), a client with no binding, a carrier with no resolved address |
@@ -1525,7 +1540,7 @@ be answered 481 and leave the INVITE ringing. `markSent` (`dialog.go`) tells the
 sender to CANCEL the moment the INVITE is out.
 
 The `onCancel` handler (`indialog.go`) only ever sees an **orphan** CANCEL. It
-answers **200** if its Call-ID and From tag name an attempt it cancelled and
+answers **200** if its Call-ID, From tag and CSeq number name an attempt it cancelled and
 **481** otherwise. RFC 3261 §16.10 would have a proxy forward an unmatched
 CANCEL statelessly; FreeSBC deliberately does not. Every INVITE it forwards has
 a record, so such a CANCEL has nothing downstream to cancel, and relaying it
@@ -2516,8 +2531,8 @@ sequenceDiagram
 ```
 
 An orphan CANCEL (one sipgo did not match to the server transaction) is
-looked up by Call-ID **and From tag**. When the From tag does not match, the
-attempt stays, nothing is sent upstream, and the answer is **481**.
+looked up by Call-ID, **From tag and CSeq number**. When one does not match,
+the attempt stays, nothing is sent upstream, and the answer is **481**.
 
 ### 9.9 Normal BYE teardown
 
@@ -2547,7 +2562,7 @@ If the forward fails, FreeSBC makes one stateless re-send attempt and answers
 | **edge binding** (`Binding`) | `Location` (`edge/location.go`) | `recordBinding` (`edge/register.go`) | active → refreshed (same token) / expired / removed | expiry always comes from the registrar's **response**; `Source` is the transport source, never the Contact host | handler goroutines, the stream close hook, the prune ticker | un-REGISTER, a granted lifetime of zero, connection close, expiry (30 s prune) | `Location.mu` |
 | **carrier registration** (`carrierBinding`) | `carrierRegTable` (`carrierreg.go`) | `registerToCarrier` on a 2xx with a granted lifetime | live → refreshed (same deterministic token) / expired / removed | separate from `Location`, so a client token never resolves a carrier token or the reverse; a lookup treats an expired entry as absent | `registerToCarrier`, the prune ticker | expiry (30 s prune), a `200` to `Expires: 0`, a wildcard un-REGISTER (`removeNode`); lost on restart, rebuilt by the switch's next refresh | `carrierRegTable.mu` |
 | **carrier directory** (`carrierSnapshot`) | `carrierDirectory` (`carrierdns.go`) | `newCarrierDirectory` in `edge.New` | replaced whole by each refresh and by a reload (`swap`, §6.4); a failed refresh keeps the last good set | each snapshot embeds the config view it resolves, so names and source prefixes never mix two configs | the refresh goroutine; the config watcher through `swap` | process exit | readers none (atomic pointer); `carrierDirectory.mu` for every store |
-| **edge dialog** (`*edge.dialog`) | `dialogTable` (`dialog.go`) | `dialogTable.begin`; a second early record with the same Call-ID and caller tag is refused (482) | `dialogEarly → dialogConfirmed → dialogEnded` (or early → ended) | matched on Call-ID + both tags; **one media session per record**; `confirm` runs before the 2xx is relayed and refuses without media; `end` removes exactly this record | any handler goroutine, via the table's methods; the Timer M hook | tag-matched BYE the far end did not refuse, media watcher, `endUnlessUp`, `closeAll` | `dialogTable.mu`. `confirm` registers the session with the metrics under it, so a racing `end` always finds the session registered; `end` drops it before `sess.Close()` |
+| **edge dialog** (`*edge.dialog`) | `dialogTable` (`dialog.go`) | `dialogTable.begin`; a second early record with the same Call-ID, caller tag and INVITE CSeq is refused (482) | `dialogEarly → dialogConfirmed → dialogEnded` (or early → ended) | matched on Call-ID + both tags; **one media session per record**; `confirm` runs before the 2xx is relayed and refuses without media; `end` removes exactly this record | any handler goroutine, via the table's methods; the Timer M hook | tag-matched BYE the far end did not refuse, media watcher, `endUnlessUp`, `closeAll` | `dialogTable.mu`. `confirm` registers the session with the metrics under it, so a racing `end` always finds the session registered; `end` drops it before `sess.Close()` |
 | **edge inviteAttempt** | the dialog's `inFlight` slot | `d.track` per attempt, **before** the INVITE is sent | tracked → `markSent` → overwritten by the next attempt → taken by `cancelSeries` or cleared by `untrack` | holds the request **as forwarded** and the **series** cancel; `cancelSeries` guarantees exactly one canceller and never lets a CANCEL overtake its INVITE | handler goroutines; the OnCancel hook and the backstop through `cancelSeries` | `defer d.untrack()`; `cancelSeries` | `dialogTable.mu` |
 | **switch cooldown and REGISTER breaker** | one `cooldownTable` (`cooldown.go`) on `Server` | `edge.New` | cooldown absent ⇄ `until[name]`; breaker closed ⇄ open ⇄ half-open probe | keyed by the node's `IP:port` name, never by anything a client supplies; all-cooling falls back to dialling everything | handler goroutines only | `Recover` on any final response; lazy expiry; `forget` when a retiring node is dropped (§7.6) | `cooldownTable.mu` |
 | **media Session** | the dialog that allocated it | `media.AllocateAcross` (`media/session.go`) | `sessAllocated → sessRunning → sessClosed` | forward-only; `Start` starts the relay at most once; `Close` is idempotent and safe from any goroutine; an unstarted session has **no watchdog** | the signalling goroutine through its setters; `Close` from anywhere | `dialog.end`, the watchdog, `recoverRelayPanic` | atomics (§11.3) and one `latch.mu` per latch |

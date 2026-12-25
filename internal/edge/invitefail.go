@@ -80,10 +80,34 @@ type inviteFlow struct {
 	received time.Time
 	sentNano atomic.Int64 // unix nanoseconds of the latest INVITE send; 0 before the first
 	done     atomic.Bool
+
+	// held undoes what FreeSBC holds for the INVITE until its final response:
+	// its place under maxEarlyPerSource and its early record. Only the
+	// handler goroutine touches it.
+	held []func()
 }
 
 func newInviteFlow(req *sip.Request, leg failLeg, inbound bool, carrier string) *inviteFlow {
 	return &inviteFlow{callID: fsip.CallID(req), leg: leg, inbound: inbound, carrier: carrier, received: time.Now()}
+}
+
+// hold registers undo to run when the INVITE is over (release).
+func (f *inviteFlow) hold(undo func()) { f.held = append(f.held, undo) }
+
+// release frees everything held for the INVITE. It runs BEFORE a non-2xx
+// final goes out: the caller may send its next INVITE the moment it has that
+// final (credentials after a 401), and nothing left of this one may refuse
+// it. Every INVITE path also defers it, for an end without a final of its
+// own; after a 2xx it leaves the confirmed record alone (endUnlessUp).
+//
+// It drops the references too: sipgo's transaction keeps f reachable for its
+// timers (bridgeCancel), and an ended dialog must not be (dialogHook).
+func (f *inviteFlow) release() {
+	held := f.held
+	f.held = nil
+	for i := len(held) - 1; i >= 0; i-- {
+		held[i]()
+	}
 }
 
 // markSent records that the INVITE went out, the start of the duration.

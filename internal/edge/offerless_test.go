@@ -122,7 +122,7 @@ func earlySession(t *testing.T, h *harness, req *sip.Request) *mediaSession {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if d, ok := h.srv.dialogs.early(fsip.CallID(req), fsip.FromTag(req)); ok {
+		if d, ok := h.srv.dialogs.early(fsip.CallID(req), fsip.FromTag(req), fsip.CSeqNumber(req)); ok {
 			if s := d.session(); s != nil {
 				return s
 			}

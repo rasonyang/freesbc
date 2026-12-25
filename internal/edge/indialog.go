@@ -375,7 +375,7 @@ func (s *Server) onAck(req *sip.Request, tx sip.ServerTransaction, in inbound) {
 // terminates the INVITE itself, which fires the OnCancel hook that
 // cancels our upstream leg — so this path only sees an orphan.
 func (s *Server) onCancel(req *sip.Request, tx sip.ServerTransaction, _ inbound) {
-	if d, ok := s.dialogs.early(fsip.CallID(req), fsip.FromTag(req)); ok && s.cancelCall(d, cancelOrphan) {
+	if d, ok := s.dialogs.early(fsip.CallID(req), fsip.FromTag(req), fsip.CSeqNumber(req)); ok && s.cancelCall(d, cancelOrphan) {
 		s.respond(req, tx, sip.NewResponseFromRequest(req, 200, "OK", nil))
 		return
 	}
