@@ -565,9 +565,24 @@ sleep 2
 rx cli 'channel originate Local/600@out application Milliwatt' >/dev/null
 rx cli 'channel originate Local/0112345679@out application Milliwatt' >/dev/null
 sleep 15
-live=$(rx sw 'core show channels concise' | grep '^PJSIP/' | cut -d'!' -f1)
+# One line per channel, "<call> <channel>": the two legs of a bridged call share the bridge
+# ID (last field but one); a channel in no bridge is a call of its own.
+live=$(rx sw 'core show channels concise' | awk -F'!' '/^PJSIP\//{print ($(NF-1) == "" ? $1 : $(NF-1)), $1}')
 check "three channels still up 15 s later (rtp_timeout=10 does not fire while media flows)" test "$(echo "$live" | grep -c .)" -eq 3
-torn_down() { local c; for c in $live; do has sw "Disconnecting channel '$c' for lack of audio RTP activity" || return 1; done; }
+# True when the media timeout ended both calls: every channel is gone, and each call has a
+# timeout line of one of its own channels. The leg that times out first hangs up the other,
+# which then logs none. "Gone" is Asterisk saying so; no answer does not count.
+torn_down() {
+  local c calls
+  calls=$(echo "$live" | cut -d' ' -f1 | sort -u)
+  [ "$(echo "$calls" | grep -c .)" -eq 2 ] || return 1
+  for c in $(echo "$live" | cut -d' ' -f2); do
+    rx sw "core show channel $c" | grep -q 'is not a known channel' || return 1
+  done
+  for c in $calls; do
+    has sw "Disconnecting channel '($(echo "$live" | awk -v k="$c" '$1==k{print $2}' | paste -sd'|' -))' for lack of audio RTP activity" || return 1
+  done
+}
 
 tloss=$(secs)
 docker kill $P-fsa >/dev/null   # the host is gone: no BYE, and the addresses with it
