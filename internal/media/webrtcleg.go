@@ -82,6 +82,11 @@ type WebRTCLeg struct {
 	// no fingerprint check yet carries no media.
 	verified atomic.Bool
 
+	// remoteAddr is the browser's address in the ICE pair selected last
+	// (onICEPairChange); nil until one was. It keeps its value when ICE
+	// fails and when the leg closes, where pion forgets the pair.
+	remoteAddr atomic.Pointer[netip.AddrPort]
+
 	ready     chan struct{}
 	readyOnce sync.Once
 
@@ -504,6 +509,9 @@ func (l *WebRTCLeg) establish(ctx context.Context) error {
 	if err := agent.OnConnectionStateChange(l.onICEStateChange); err != nil {
 		return fmt.Errorf("%w: ice connection state handler: %w", ErrICEFailed, err)
 	}
+	if err := agent.OnSelectedCandidatePairChange(l.onICEPairChange); err != nil {
+		return fmt.Errorf("%w: ice candidate pair handler: %w", ErrICEFailed, err)
+	}
 	// pion requires a candidate handler before gathering. It is empty
 	// because FreeSBC advertises exactly one host candidate at the
 	// configured public address (see sdp.Build); gathering exists only to
@@ -637,6 +645,28 @@ func (l *WebRTCLeg) onICEStateChange(state ice.ConnectionState) {
 	l.iceFailed = true
 	l.mu.Unlock()
 	l.reportICEFailed()
+}
+
+// onICEPairChange runs on a pion notifier goroutine, in the order the pairs
+// were selected. It takes no lock and calls nothing in pion that waits (see
+// onICEStateChange).
+func (l *WebRTCLeg) onICEPairChange(_, remote ice.Candidate) {
+	ip, err := netip.ParseAddr(remote.Address())
+	if err != nil {
+		return
+	}
+	addr := netip.AddrPortFrom(ip.Unmap(), uint16(remote.Port()))
+	l.remoteAddr.Store(&addr)
+}
+
+// RemoteAddr is the browser's address in the ICE pair selected last, which is
+// where media to it is sent; the zero value before the first one. It can
+// change during the call, and is still valid after the leg failed or closed.
+func (l *WebRTCLeg) RemoteAddr() netip.AddrPort {
+	if a := l.remoteAddr.Load(); a != nil {
+		return *a
+	}
+	return netip.AddrPort{}
 }
 
 // setICEFailedHandler installs the established-leg Failed callback. If the
