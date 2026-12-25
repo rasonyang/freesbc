@@ -69,7 +69,8 @@ func (s *Server) checkRetiringCarriers(nodes map[string]endpoint, next *config.C
 	if !s.shared {
 		return nil
 	}
-	after := s.switches().replace(nodes, time.Now())
+	before := s.switches()
+	after := before.replace(nodes, time.Now())
 	var ips []netip.Addr
 	for _, n := range after.retiring {
 		// A live node's IP is left out: config validation checks it.
@@ -77,16 +78,25 @@ func (s *Server) checkRetiringCarriers(nodes map[string]endpoint, next *config.C
 			ips = append(ips, ip)
 		}
 	}
-	const why = " a switch node that a reload removed and that is still trusted by its source IP while it retires; the reload passes once /api/switch-nodes no longer lists any such node"
+	const retiring = " a switch node that a reload removed and that is still trusted by its source IP while it retires; the reload passes once /api/switch-nodes no longer lists any such node"
+	// A refused reload removes nothing, so waiting does not help here.
+	const removedNow = " a switch node that this same reload removes; save the removal without this entry first, then add it once /api/switch-nodes no longer lists the node"
+	why := func(at func(netip.Addr) bool) string {
+		if slices.ContainsFunc(ips, func(ip netip.Addr) bool { return at(ip) && before.liveIP(ip) }) {
+			return removedNow
+		}
+		return retiring
+	}
 	var errs []error
 	for i, pfx := range next.CarrierSourceNets() {
 		if slices.ContainsFunc(ips, pfx.Contains) {
-			errs = append(errs, fmt.Errorf("edge.carrier_sources[%d]: covers"+why, i))
+			errs = append(errs, fmt.Errorf("edge.carrier_sources[%d]: covers%s", i, why(pfx.Contains)))
 		}
 	}
 	for _, k := range next.CarrierList() {
-		if k.Literal() && slices.Contains(ips, k.Addr.Unmap()) {
-			errs = append(errs, fmt.Errorf("edge.carriers.%s: is at the address of"+why, k.Name))
+		at := func(ip netip.Addr) bool { return ip == k.Addr.Unmap() }
+		if k.Literal() && slices.ContainsFunc(ips, at) {
+			errs = append(errs, fmt.Errorf("edge.carriers.%s: is at the address of%s", k.Name, why(at)))
 		}
 	}
 	return errors.Join(errs...)
