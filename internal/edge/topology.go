@@ -153,7 +153,7 @@ func (s side) via(branch string) *sip.ViaHeader {
 // the node's name in a switchPool. carrierPort is the port
 // carrier-originated traffic is delivered to on this node
 // (edge.switch_carrier_port, else addr's port). drained marks a node of
-// edge.switch_drain: it ranks like a cooling one in the dial order
+// edge.switch_drain: it comes after every undrained node in the dial order
 // (upstreamDialOrder) and is a live node in every other respect.
 type endpoint struct {
 	addr        netip.AddrPort
@@ -562,9 +562,13 @@ func upstreamScore(userHash, nodeHash uint64) uint64 {
 }
 
 // upstreamDialOrder is the failover order for a user: the pool's nodes by
-// rendezvous score, highest first, with equal scores ordered by node name, and
-// the nodes available rejects and the drained ones moved to the end
-// (orderByAvailability).
+// rendezvous score, highest first, with equal scores ordered by node name.
+// Every undrained node comes before every drained one, and within each of the
+// two groups the nodes available rejects are moved to the end of the group
+// (orderByAvailability). A cooldown is a suspicion and a drain is the
+// operator's word that the node is out of service, so a cooling undrained node
+// is the better first try. The drained nodes stay in the order: a drain never
+// makes the proxy refuse a request.
 //
 // Rendezvous hashing keeps the order a pure function of the user and the
 // node set, and a node change, cooldown or drain moves only that node's users.
@@ -590,16 +594,20 @@ func (p *switchPool) upstreamDialOrder(user string, available func(string) bool)
 		}
 		return strings.Compare(a.name, b.name)
 	})
-	names := make([]string, len(ranked))
-	for i, n := range ranked {
-		names[i] = n.name
+	var undrained, drained []string
+	for _, n := range ranked {
+		if p.nodes[n.name].drained {
+			drained = append(drained, n.name)
+		} else {
+			undrained = append(undrained, n.name)
+		}
 	}
-	pool, cooled := orderByAvailability(names, func(name string) bool {
-		return !p.nodes[name].drained && available(name)
-	})
-	order := make([]string, 0, len(names))
-	order = append(order, pool...)
-	order = append(order, cooled...)
+	order := make([]string, 0, len(ranked))
+	for _, group := range [][]string{undrained, drained} {
+		pool, cooled := orderByAvailability(group, available)
+		order = append(order, pool...)
+		order = append(order, cooled...)
+	}
 	return order
 }
 
@@ -614,11 +622,11 @@ func (p *switchPool) selectUpstream(user string, available func(string) bool) (s
 }
 
 // orderByAvailability splits names into the ones available accepts and the
-// ones still cooling or drained, preserving the input order.
+// ones still cooling, preserving the input order.
 //
 // When available accepts NO name it returns the whole set as available: a
-// cooldown is a suspicion, not a verdict, and neither it nor a drain must
-// ever make the proxy refuse to try anything at all.
+// cooldown is a suspicion, not a verdict, and must never make the proxy
+// refuse to try anything at all.
 func orderByAvailability(names []string, available func(string) bool) (pool, cooled []string) {
 	for _, name := range names {
 		if available(name) {

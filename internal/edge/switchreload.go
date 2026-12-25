@@ -15,7 +15,7 @@ import (
 // edge.switch_carrier_port and retires the nodes it removes.
 //
 // A drained node (edge.switch_drain) is not one of those: it stays a live node
-// of the pool and only ranks like a cooling one in the dial order
+// of the pool and only comes after every undrained node in the dial order
 // (upstreamDialOrder), so nothing below applies to it.
 //
 // A removed node leaves the hash pool at once, but stays in the pool as

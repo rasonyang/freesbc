@@ -1173,9 +1173,19 @@ phone that REGISTERs as "Alice" and calls as "alice" must reach the switch
 holding its binding. When every node is cooling the whole set counts as
 available: a cooldown is a suspicion, not a verdict.
 
-A node in `edge.switch_drain` (`endpoint.drained`) counts as unavailable there,
-exactly like a cooling one, so with no undrained node available a drained one
-can come first. The drain is read nowhere else on the request path: a drained
+The nodes in `edge.switch_drain` (`endpoint.drained`) come after every
+undrained node, and each of the two groups is ordered as above: available nodes
+before cooling ones, and the whole group in hash order when all of it cools. A
+cooling undrained node therefore comes before a drained one: a cooldown is a
+suspicion that lasts 30 s, a drain the operator's statement that the node is
+out of service. The cost is paid when every undrained node is dead and silent:
+an INVITE reaches a drained node only after each node before it has failed (at
+once on a transport error, after 32 s for a silent one), a SUBSCRIBE or MESSAGE
+not at all (only the head of the order is tried), and a REGISTER once the
+REGISTER breakers of the undrained nodes are open. Health is `critical` then,
+and an undrain brings the node back at once.
+
+The drain is read nowhere else on the request path: a drained
 node is live, starts requests and keeps its carrier registrations. It is part
 of the `switchPool`, not of the cooldown table, so no response undrains a node
 and one request sees one state.
