@@ -214,6 +214,9 @@ func (t *linkTracker) follow() bool {
 
 // affects reports whether an event on name may have changed the config.
 func (t *linkTracker) affects(name string) bool {
+	// fsnotify's inotify backend names an event in the root directory
+	// "//name": it joins the watched directory and the file name with a slash.
+	name = filepath.Clean(name)
 	if name == t.abs || (t.target != "" && name == t.target) {
 		t.follow()
 		return true
