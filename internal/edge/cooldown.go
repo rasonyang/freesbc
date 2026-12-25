@@ -177,6 +177,9 @@ type SwitchNodeInfo struct {
 	CooldownRemaining time.Duration
 	// LastFailure is when the node was last penalized; zero if never.
 	LastFailure time.Time
+	// Draining marks a node edge.switch_drain names: a live node nothing new is
+	// hashed to while another is available.
+	Draining bool
 	// Retiring marks a node a reload removed from edge.switch that is not
 	// dropped yet (switchreload.go).
 	Retiring bool

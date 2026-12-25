@@ -11,8 +11,12 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// This file applies a reload of edge.switch and edge.switch_carrier_port and
-// retires the nodes it removes.
+// This file applies a reload of edge.switch, edge.switch_drain and
+// edge.switch_carrier_port and retires the nodes it removes.
+//
+// A drained node (edge.switch_drain) is not one of those: it stays a live node
+// of the pool and only ranks like a cooling one in the dial order
+// (upstreamDialOrder), so nothing below applies to it.
 //
 // A removed node leaves the hash pool at once, but stays in the pool as
 // retiring: its IP is still trusted by the read filter, masked by topology
@@ -102,13 +106,13 @@ func (s *Server) checkRetiringCarriers(nodes map[string]endpoint, next *config.C
 	return errors.Join(errs...)
 }
 
-// swapSwitches makes nodes the hash pool, on a published reload that changed
-// edge.switch or edge.switch_carrier_port (PrepareReload's apply). A removed
-// node retires; a node that stays keeps its cooldown and REGISTER breaker
-// state, which are keyed by name, and takes its new carrier port for new
-// calls only. Every cached DNS answer of a carrier is clamped again, so an
-// address that is now a node's stops being a carrier destination and source
-// at once.
+// swapSwitches makes nodes the live nodes, on a published reload that changed
+// edge.switch, edge.switch_drain or edge.switch_carrier_port (PrepareReload's
+// apply). A removed node retires; a node that stays, drained or not, keeps its
+// cooldown and REGISTER breaker state, which are keyed by name, and takes its
+// new carrier port for new calls only. Every cached DNS answer of a carrier is
+// clamped again, so an address that is now a node's stops being a carrier
+// destination and source at once.
 func (s *Server) swapSwitches(nodes map[string]endpoint) {
 	s.poolMu.Lock()
 	next := s.switches().replace(nodes, time.Now())
@@ -119,7 +123,7 @@ func (s *Server) swapSwitches(nodes map[string]endpoint) {
 	s.poolMu.Unlock()
 	s.carriers.reclamp()
 	s.log.Info("switch nodes reloaded", "switch_nodes", strings.Join(next.names, ","),
-		"retiring", strings.Join(next.retiringNames(), ","))
+		"draining", strings.Join(next.drainedNames(), ","), "retiring", strings.Join(next.retiringNames(), ","))
 }
 
 // sweepRetiring drops every retiring node that left at least

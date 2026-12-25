@@ -37,9 +37,9 @@ type Server struct {
 
 	// boot is the snapshot the plane was built from. Restart-only settings
 	// are read from it and never from the store. The shield reads its hot
-	// settings from the store itself; edge.switch, edge.switch_carrier_port,
-	// edge.carriers and edge.carrier_sources are applied by a reload through
-	// PrepareReload. Written once in New.
+	// settings from the store itself; edge.switch, edge.switch_drain,
+	// edge.switch_carrier_port, edge.carriers and edge.carrier_sources are
+	// applied by a reload through PrepareReload. Written once in New.
 	boot *config.Config
 
 	// tls holds the top-level tls pair shared by the edge's tls and wss
@@ -348,9 +348,9 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 
 // PrepareReload is config.Watch's pre-publish hook, which app wires: it
 // readies the edge for a candidate config whose edge.switch,
-// edge.switch_carrier_port, edge.carriers or edge.carrier_sources differ from
-// the ones it runs. With reread, which the watcher sets for a reload that was
-// asked for and for the bytes such a reload refused, it loads every tls
+// edge.switch_drain, edge.switch_carrier_port, edge.carriers or
+// edge.carrier_sources differ from the ones it runs. With reread, which the
+// watcher sets for a reload that was asked for and for the bytes such a reload refused, it loads every tls
 // carrier's ca_file and client pair again also when none differs: the watcher
 // does not see those files. It checks them against the restart-only settings the
 // process started with. It changes nothing: an error fails the reload and the
@@ -367,14 +367,15 @@ func (s *Server) PrepareReload(next *config.Config, reread bool) (apply func(), 
 	nodes := switchEndpoints(next)
 	// Only the watcher changes the live nodes, so they cannot change
 	// between here and apply.
-	switches := !maps.Equal(s.switches().nodes, nodes)
+	live := s.switches().nodes
+	switches := !maps.Equal(live, nodes)
 	if !carriers && !switches {
 		return nil, nil
 	}
 	if err := config.ValidateReload(s.boot, next); err != nil {
 		return nil, err
 	}
-	if switches {
+	if !sameAddresses(live, nodes) {
 		if err := config.ValidateSwitchSocket(s.boot, next); err != nil {
 			// It names addresses, which can be written with ${VAR} too.
 			return nil, errors.New(next.RedactEnv(s.boot.RedactEnv(err.Error())))
@@ -467,11 +468,14 @@ func (s *Server) CarrierRegistrations() []CarrierRegistrationInfo {
 }
 
 // SwitchNodes reports the passive health of every configured switch node,
-// sorted by address, then of every retiring one (removed by a reload and
-// still in use), sorted by address and marked Retiring.
+// sorted by address and marked Draining when edge.switch_drain names it, then
+// of every retiring one (removed by a reload and still in use), sorted by address and marked Retiring.
 func (s *Server) SwitchNodes() []SwitchNodeInfo {
 	p, now := s.switches(), time.Now()
 	out := s.upstreamCooldown.snapshot(p.names, now)
+	for i := range out {
+		out[i].Draining = p.nodes[out[i].Address].drained
+	}
 	for _, n := range s.upstreamCooldown.snapshot(p.retiringNames(), now) {
 		n.Retiring = true
 		out = append(out, n)
@@ -900,6 +904,7 @@ func (s *Server) Run(ctx context.Context) error {
 		"shared_socket", s.shared,
 		"switches", len(s.switches().names),
 		"switch_nodes", strings.Join(s.switches().names, ","),
+		"draining", strings.Join(s.switches().drainedNames(), ","),
 		// edge.carrier_sources and literal-IP edge.carriers. Empty means only
 		// registered clients may place calls on a public listener.
 		"carrier_sources", s.carriers.snapshot().sourcesString(),

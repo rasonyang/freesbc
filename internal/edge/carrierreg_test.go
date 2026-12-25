@@ -270,14 +270,19 @@ type twoNodeRig struct {
 
 func startTwoNodeRig(t *testing.T) *twoNodeRig {
 	t.Helper()
+	n1, n2 := fmt.Sprintf("127.0.0.1:%d", freePort(t)), fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	return startNodeRig(t, n1, n2)
+}
+
+// startNodeRig is startTwoNodeRig with the given nodes, two or more.
+func startNodeRig(t *testing.T, nodes ...string) *twoNodeRig {
+	t.Helper()
 	carrier := newUDPClient(t)
-	up1, up2 := freePort(t), freePort(t)
-	n1, n2 := fmt.Sprintf("127.0.0.1:%d", up1), fmt.Sprintf("127.0.0.1:%d", up2)
-	yaml := harnessYAML(t, []string{n1, n2}, freePort(t), 0, 0, nextMediaBase(t), "")
+	yaml := harnessYAML(t, nodes, freePort(t), 0, 0, nextMediaBase(t), "")
 	yaml = strings.Replace(yaml, "edge:\n", fmt.Sprintf("edge:\n  carriers: {alpha: \"%s\"}\n", carrier.local), 1)
 	h := newHarness(t, yaml, freePort(t))
-	rig := &twoNodeRig{harness: h, carrier: carrier, n1: n1, n2: n2, sw: map[string]*fakeSwitch{}}
-	for _, n := range []string{n1, n2} {
+	rig := &twoNodeRig{harness: h, carrier: carrier, n1: nodes[0], n2: nodes[1], sw: map[string]*fakeSwitch{}}
+	for _, n := range nodes {
 		rig.sw[n] = startFakeSwitch(t, n)
 		h.upstreams[n] = rig.sw[n]
 	}

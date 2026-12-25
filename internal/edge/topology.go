@@ -152,11 +152,14 @@ func (s side) via(branch string) *sip.ViaHeader {
 // address (edge.switch entry), host the same as "IP:port", which is also
 // the node's name in a switchPool. carrierPort is the port
 // carrier-originated traffic is delivered to on this node
-// (edge.switch_carrier_port, else addr's port).
+// (edge.switch_carrier_port, else addr's port). drained marks a node of
+// edge.switch_drain: it ranks like a cooling one in the dial order
+// (upstreamDialOrder) and is a live node in every other respect.
 type endpoint struct {
 	addr        netip.AddrPort
 	host        string
 	carrierPort uint16
+	drained     bool
 }
 
 // carrierAddr is where carrier traffic for this node goes.
@@ -388,32 +391,43 @@ func (t *topology) isSelfVia(v *sip.ViaHeader) bool {
 }
 
 // switchEndpoints is the switch node set of a config: edge.switch, each
-// node with edge.switch_carrier_port (else its own port) as its carrier port,
-// by name. It performs no DNS: every switch node is a literal address, so a
-// poisoned resolver can never redirect the private leg.
+// node with edge.switch_carrier_port (else its own port) as its carrier port
+// and marked when edge.switch_drain names it, by name. It performs no DNS:
+// every switch node is a literal address, so a poisoned resolver can never
+// redirect the private leg.
 func switchEndpoints(cfg *config.Config) map[string]endpoint {
 	nodes := map[string]endpoint{}
+	drained := cfg.DrainedSwitches()
 	for _, ap := range cfg.Switches() {
 		cp := uint16(cfg.Edge.SwitchCarrierPort)
 		if cp == 0 {
 			cp = ap.Port()
 		}
-		nodes[ap.String()] = endpoint{addr: ap, host: ap.String(), carrierPort: cp}
+		nodes[ap.String()] = endpoint{addr: ap, host: ap.String(), carrierPort: cp, drained: slices.Contains(drained, ap)}
 	}
 	return nodes
 }
 
-// switchPool is one immutable reading of edge.switch and
+// sameAddresses reports whether a and b are the same nodes with the same
+// carrier ports: whether nothing but the drain differs.
+func sameAddresses(a, b map[string]endpoint) bool {
+	return maps.EqualFunc(a, b, func(x, y endpoint) bool {
+		x.drained = y.drained
+		return x == y
+	})
+}
+
+// switchPool is one immutable reading of edge.switch, edge.switch_drain and
 // edge.switch_carrier_port, with the nodes a reload removed that live state
 // may still refer to. Server.pool holds the current one. A request takes it
 // once (Server.switches) and passes it down, so every name a dial order yields
 // is a node of the pool it was computed from. A reload (Server.swapSwitches)
 // and the retiring sweep (Server.sweepRetiring) store a new one.
 type switchPool struct {
-	// nodes is the hash pool, keyed by the node's "IP:port", which is also
-	// the name the cooldown table and the logs use. names is the same set's
-	// names, sorted. nodeHashes is each name's rendezvous hash, parallel to
-	// names.
+	// nodes is every live node, drained ones included, keyed by the node's
+	// "IP:port", which is also the name the cooldown table and the logs use.
+	// names is the same set's names, sorted. nodeHashes is each name's
+	// rendezvous hash, parallel to names.
 	nodes      map[string]endpoint
 	names      []string
 	nodeHashes []uint64
@@ -487,7 +501,12 @@ func (p *switchPool) retiringNames() []string {
 	return slices.Sorted(maps.Keys(p.retiring))
 }
 
-// liveIP reports whether ip is the IP of a live node.
+// drainedNames is the drained nodes' names, sorted.
+func (p *switchPool) drainedNames() []string {
+	return slices.DeleteFunc(slices.Clone(p.names), func(name string) bool { return !p.nodes[name].drained })
+}
+
+// liveIP reports whether ip is the IP of a live node, drained or not.
 func (p *switchPool) liveIP(ip netip.Addr) bool {
 	for _, e := range p.nodes {
 		if e.addr.Addr().Unmap() == ip {
@@ -544,10 +563,11 @@ func upstreamScore(userHash, nodeHash uint64) uint64 {
 
 // upstreamDialOrder is the failover order for a user: the pool's nodes by
 // rendezvous score, highest first, with equal scores ordered by node name, and
-// the nodes available rejects moved to the end (orderByAvailability).
+// the nodes available rejects and the drained ones moved to the end
+// (orderByAvailability).
 //
 // Rendezvous hashing keeps the order a pure function of the user and the
-// node set, and a node change or cooldown moves only that node's users.
+// node set, and a node change, cooldown or drain moves only that node's users.
 func (p *switchPool) upstreamDialOrder(user string, available func(string) bool) []string {
 	if len(p.names) == 0 {
 		return nil
@@ -574,7 +594,9 @@ func (p *switchPool) upstreamDialOrder(user string, available func(string) bool)
 	for i, n := range ranked {
 		names[i] = n.name
 	}
-	pool, cooled := orderByAvailability(names, available)
+	pool, cooled := orderByAvailability(names, func(name string) bool {
+		return !p.nodes[name].drained && available(name)
+	})
 	order := make([]string, 0, len(names))
 	order = append(order, pool...)
 	order = append(order, cooled...)
@@ -592,11 +614,11 @@ func (p *switchPool) selectUpstream(user string, available func(string) bool) (s
 }
 
 // orderByAvailability splits names into the ones available accepts and the
-// ones still cooling, preserving the input order.
+// ones still cooling or drained, preserving the input order.
 //
-// When EVERY name is cooling it returns the whole set as available: a
-// cooldown is a suspicion, not a verdict, and must never make the proxy
-// refuse to try anything at all.
+// When available accepts NO name it returns the whole set as available: a
+// cooldown is a suspicion, not a verdict, and neither it nor a drain must
+// ever make the proxy refuse to try anything at all.
 func orderByAvailability(names []string, available func(string) bool) (pool, cooled []string) {
 	for _, name := range names {
 		if available(name) {
@@ -618,12 +640,12 @@ func (s *Server) switches() *switchPool { return s.pool.Load() }
 // isSwitchIP reports whether ip is a node's IP in the current pool.
 func (s *Server) isSwitchIP(ip netip.Addr) bool { return s.switches().fromUpstream(ip) }
 
-// upstreamOrder is a user's failover order over p, cooldown-aware.
+// upstreamOrder is a user's failover order over p, cooldown- and drain-aware.
 func (s *Server) upstreamOrder(p *switchPool, user string) []string {
 	return p.upstreamDialOrder(user, s.upstreamCooldown.Available)
 }
 
-// selectUpstream is a user's hash-chosen node in p, cooldown-aware.
+// selectUpstream is a user's hash-chosen node in p, cooldown- and drain-aware.
 func (s *Server) selectUpstream(p *switchPool, user string) (string, endpoint, bool) {
 	return p.selectUpstream(user, s.upstreamCooldown.Available)
 }
