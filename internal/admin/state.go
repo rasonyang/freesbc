@@ -59,6 +59,8 @@ type SwitchNode struct {
 	State             string // "healthy" or "cooling_down"
 	CooldownRemaining time.Duration
 	LastFailure       time.Time // zero if never
+	// Draining marks a node edge.switch_drain names.
+	Draining bool
 	// Retiring marks a node a reload removed from edge.switch that a call, a
 	// subscription or a carrier registration still uses.
 	Retiring bool
@@ -286,6 +288,7 @@ func (s *Server) handleOffenders(w http.ResponseWriter, r *http.Request) {
 type SwitchNodeItem struct {
 	Address           string  `json:"address"`
 	CooldownRemaining int     `json:"cooldown_remaining"`
+	Draining          bool    `json:"draining"`
 	LastFailure       *string `json:"last_failure"`
 	Retiring          bool    `json:"retiring"`
 	State             string  `json:"state"`
@@ -323,6 +326,7 @@ func (s *Server) handleSwitchNodes(w http.ResponseWriter, r *http.Request) {
 			State:             n.State,
 			CooldownRemaining: int(n.CooldownRemaining.Seconds()),
 			LastFailure:       rfc3339(n.LastFailure),
+			Draining:          n.Draining,
 			Retiring:          n.Retiring,
 		})
 	}

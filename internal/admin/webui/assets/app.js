@@ -979,13 +979,15 @@
     fillTable("nodes", items, items.length, function (n) {
       var cooling = n.state === "cooling_down";
       var state = badgeCell(cooling ? "cooling down" : n.state, cooling ? "warning" : "success");
-      if (n.retiring) {
-        var r = el("span", "badge", "retiring");
-        r.setAttribute("data-variant", "outline");
-        r.title = "Removed from edge.switch; kept while a call or subscription uses it";
+      var mark = function (word, title) {
+        var b = el("span", "badge", word);
+        b.setAttribute("data-variant", "outline");
+        b.title = title;
         state.appendChild(document.createTextNode(" "));
-        state.appendChild(r);
-      }
+        state.appendChild(b);
+      };
+      if (n.draining) mark("draining", "In edge.switch_drain; nothing new is hashed to it while another node is available");
+      if (n.retiring) mark("retiring", "Removed from edge.switch; kept while a call or subscription uses it");
       return [monoCell(n.address), state,
         cooling ? secCell(n.cooldown_remaining) : el("td", "num", "—"), timeCell(n.last_failure)];
     });

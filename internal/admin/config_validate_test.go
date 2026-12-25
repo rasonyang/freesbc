@@ -241,6 +241,18 @@ func TestConfigValidateSwitchAgainstRunning(t *testing.T) {
 	}) {
 		t.Errorf("validate = %s, want new nodes with a moved private.ip refused", raw)
 	}
+	// A drain (issue #443) brings no new address, so it passes with the move.
+	two := strings.Replace(validCfg, "[10.77.0.10:5060]", "[10.77.0.10:5060, 10.77.0.11:5060]", 1)
+	pair, _ := newTestServerWithFile(t, two)
+	drained := strings.Replace(two, "10.77.0.11:5060]", "10.77.0.11:5060]\n  switch_drain: [10.77.0.11:5060]", 1)
+	_, res, raw = validate(t, pair, strings.Replace(drained, "ip: 10.77.0.2", "ip: 10.77.0.9", 1))
+	if !res.Valid || !slices.Equal(res.RestartRequired, []string{"private"}) {
+		t.Errorf("validate = %s, want a drain with a moved private.ip valid", raw)
+	}
+	_, res, raw = validate(t, pair, strings.Replace(drained, "switch_drain: [", "switch_drain: [10.77.0.10:5060, ", 1))
+	if res.Valid || !slices.ContainsFunc(res.Errors, func(e string) bool { return strings.HasPrefix(e, "edge.switch_drain: ") }) {
+		t.Errorf("validate = %s, want a drain of every node refused", raw)
+	}
 	_, res, raw = validate(t, s, moved)
 	if !res.Valid || !slices.Equal(res.RestartRequired, []string{"private"}) {
 		t.Errorf("validate = %s, want the move alone valid, private to restart", raw)

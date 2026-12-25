@@ -172,6 +172,7 @@ type DiagSwitchNode struct {
 	Address         string `json:"address"`
 	CooldownSeconds int    `json:"cooldown_remaining_seconds"`
 	LastFailure     string `json:"last_failure,omitempty"`
+	Draining        bool   `json:"draining"`
 	Retiring        bool   `json:"retiring"`
 }
 
@@ -568,7 +569,7 @@ func (d *diagnosis) runtime(ctx context.Context, st admin.StatusResponse, sock, 
 				continue
 			}
 			cooling = append(cooling, DiagSwitchNode{Address: clean(n.Address), CooldownSeconds: n.CooldownRemaining,
-				LastFailure: clean(deref(n.LastFailure)), Retiring: n.Retiring})
+				LastFailure: clean(deref(n.LastFailure)), Draining: n.Draining, Retiring: n.Retiring})
 		}
 		list := diagList(cooling, diagMaxSwitchNodes)
 		rt.SwitchNodes = &list

@@ -393,6 +393,7 @@ func oneTypo(a, b []string) bool {
 func editableKey(name string) (config.SchemaKey, error) {
 	for _, owned := range []struct{ key, hint string }{
 		{"edge.switch", "use freesbc switch add, set, delete or update"},
+		{"edge.switch_drain", "use freesbc switch drain or undrain"},
 		{"edge.carriers", "use freesbc carrier add, set, update or delete"},
 		{"edge.carrier_sources", "use freesbc carrier source add, set or delete"},
 	} {

@@ -12,6 +12,7 @@ func redactConfig(cfg *config.Config) any {
 		"rtp":     map[string]any{"min": cfg.RTP.Min, "max": cfg.RTP.Max},
 		"edge": map[string]any{
 			"switch":              cfg.Edge.Switch,
+			"switch_drain":        cfg.Edge.SwitchDrain,
 			"switch_carrier_port": cfg.Edge.SwitchCarrierPort,
 			"listen": map[string]any{"udp": cfg.Edge.Listen.UDP, "tcp": cfg.Edge.Listen.TCP, "tls": cfg.Edge.Listen.TLS,
 				"ws": cfg.Edge.Listen.WS, "wss": cfg.Edge.Listen.WSS},

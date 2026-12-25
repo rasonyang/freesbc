@@ -456,6 +456,23 @@ func TestEditReloadRejected(t *testing.T) {
 		}
 	}
 
+	// A drain (issue #443) brings no new address, so the move beside it does
+	// not make a process refuse the file.
+	two := strings.Replace(editYAML, "10.77.0.10:5060]", "10.77.0.10:5060, 10.77.0.11:5060]", 1)
+	movedYAML := strings.Replace(two, "ip: 10.77.0.2", "ip: 10.77.0.3", 1)
+	parse := func(src string) *config.Config {
+		cfg, err := config.Parse([]byte(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	var drained EditResult
+	drained.classify(parse(two), parse(strings.Replace(movedYAML, "11:5060]", "11:5060]\n  switch_drain: [10.77.0.11:5060]", 1)))
+	if !slices.Equal(warningCodes(drained), []string{WarnRestartPending}) {
+		t.Errorf("private socket and a drain: %+v", drained.Warnings)
+	}
+
 	// A carrier that fits only the listener the same edit adds.
 	old, err := config.Parse([]byte(strings.Replace(editYAML, "udp: 5060", "tcp: 5060", 1)))
 	if err != nil {
