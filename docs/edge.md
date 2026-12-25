@@ -317,7 +317,7 @@ freesbc switch drain 10.77.0.11:5060 --apply
 freesbc switch undrain 10.77.0.11:5060 --apply
 ```
 
-Wait at least one registration interval too: a client moves with its next REGISTER, and calls to a client come from the node that has its registration. When no undrained node is available, requests are tried on the drained one too, and it can come first.
+Wait at least one registration interval too: a client moves with its next REGISTER, and calls to a client come from the node that has its registration. A drained node is tried only after every undrained one, also one that is cooling down, so it never comes first. If every undrained node is dead and silent, a drained node that is up gets little: an INVITE reaches it only after 32 s for each silent node before it, a SUBSCRIBE or MESSAGE not at all, and a REGISTER once the REGISTER breakers of the undrained nodes are open. The health status is `critical` then; `freesbc switch undrain` brings the node back at once.
 
 ## RTCP and call quality in HOMER
 

@@ -1160,28 +1160,80 @@ func drainingNames(s *Server) []string {
 	return out
 }
 
-// A drained node ranks exactly like a cooling one and is a live node in every
-// other respect. Each node has an IP of its own, so nothing passes because a
-// neighbour has the same one.
+// A drained node comes after every undrained one, cooling or not, and is a
+// live node in every other respect. Within the undrained and the drained
+// nodes the order is the one without a drain: available nodes before cooling
+// ones, each in hash order. Each node has an IP of its own, so nothing passes
+// because a neighbour has the same one.
 func TestSwitchPoolDrain(t *testing.T) {
 	a, b, c := "10.0.0.1:5060", "10.0.0.2:5060", "10.0.0.3:5060"
-	all := strings.Join([]string{a, b, c}, ", ")
-	pool := func(drain string) *switchPool {
-		return newSwitchPool(switchEndpoints(clampConfig(t, "{ip: 203.0.113.7}", "10.77.0.2", all+"]\n  switch_drain: ["+drain)), nil)
+	pool := func(nodes []string, drain ...string) *switchPool {
+		return newSwitchPool(switchEndpoints(clampConfig(t, "{ip: 203.0.113.7}", "10.77.0.2",
+			strings.Join(nodes, ", ")+"]\n  switch_drain: ["+strings.Join(drain, ", "))), nil)
 	}
-	full, p := pool(""), pool(b)
 	without := func(names ...string) func(string) bool {
 		return func(name string) bool { return !slices.Contains(names, name) }
 	}
-	for i := range 200 {
-		user := fmt.Sprintf("user%d", i)
-		for _, cooling := range [][]string{nil, {a}, {b}, {a, c}, {a, b, c}} {
-			got := p.upstreamDialOrder(user, without(cooling...))
-			if want := full.upstreamDialOrder(user, without(append(cooling, b)...)); !equalStrings(got, want) {
-				t.Fatalf("%s with %v cooling: order %v, want %v as if b were cooling", user, cooling, got, want)
+	all := []string{a, b, c}
+	var subsets [][]string
+	for mask := range 1 << len(all) {
+		var s []string
+		for i, name := range all {
+			if mask&(1<<i) != 0 {
+				s = append(s, name)
 			}
 		}
+		subsets = append(subsets, s)
 	}
+	// want is the order the rule gives: hash is the user's order with every
+	// node available, split into the undrained and the drained nodes, and
+	// each part ordered by orderByAvailability as a pool without a drain is.
+	want := func(hash, drain []string, available func(string) bool) []string {
+		var order []string
+		for _, drained := range []bool{false, true} {
+			var group []string
+			for _, name := range hash {
+				if slices.Contains(drain, name) == drained {
+					group = append(group, name)
+				}
+			}
+			avail, cooled := orderByAvailability(group, available)
+			order = append(append(order, avail...), cooled...)
+		}
+		return order
+	}
+	full := pool(all)
+	for i := range 200 {
+		user := fmt.Sprintf("user%d", i)
+		hash := full.upstreamDialOrder(user, without())
+		for _, drain := range [][]string{nil, {b}, {b, c}} {
+			p := pool(all, drain...)
+			for _, cooling := range subsets {
+				got := p.upstreamDialOrder(user, without(cooling...))
+				if w := want(hash, drain, without(cooling...)); !equalStrings(got, w) {
+					t.Fatalf("%s, %v drained, %v cooling: order %v, want %v", user, drain, cooling, got, w)
+				}
+				if len(drain) == 0 {
+					avail, cooled := orderByAvailability(hash, without(cooling...))
+					if w := append(slices.Clone(avail), cooled...); !equalStrings(got, w) {
+						t.Fatalf("%s with %v cooling and no drain: order %v, want %v", user, cooling, got, w)
+					}
+				}
+				if len(drain) == 1 && got[2] != b {
+					t.Fatalf("%s with %v cooling: order %v, want the drained node last", user, cooling, got)
+				}
+				if len(drain) == 2 && slices.Contains(cooling, b) != slices.Contains(cooling, c) {
+					if first := got[1]; slices.Contains(cooling, first) {
+						t.Fatalf("%s with %v cooling: order %v, want the drained node that is not cooling first of the two", user, cooling, got)
+					}
+				}
+			}
+		}
+		if got := pool([]string{a, b}, b).upstreamDialOrder(user, without(a)); !equalStrings(got, []string{a, b}) {
+			t.Fatalf("%s with a cooling and b drained: order %v, want [a b]", user, got)
+		}
+	}
+	p := pool(all, b)
 	ip := netip.MustParseAddr("10.0.0.2")
 	if !p.liveIP(ip) || !p.fromUpstream(ip) || len(p.retiring) != 0 {
 		t.Error("the drained node is not a live, trusted node")
@@ -1520,5 +1572,82 @@ func TestSwitchDrainedNodeIsLastResort(t *testing.T) {
 		if h.srv.switches() != pool {
 			t.Error("a failed reload swapped the pool")
 		}
+	}
+}
+
+// With the only undrained node cooling but answering and the drained node
+// silent, a user that hashes to the drained node is answered by the undrained
+// one. Tried first, the silent node would hold an INVITE until Timer B, take
+// the only try of a SUBSCRIBE or MESSAGE, and spend a REGISTER's whole budget.
+// The drained node is a bare socket that reads and never answers.
+func TestSwitchCoolingNodeBeforeDrainedOne(t *testing.T) {
+	a, b := fmt.Sprintf("127.0.0.1:%d", freePort(t)), fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	silent, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.MustParseAddrPort(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Close() })
+	var datagrams atomic.Int64
+	go func() {
+		buf := make([]byte, 65535)
+		for {
+			if _, _, err := silent.ReadFromUDP(buf); err != nil {
+				return
+			}
+			datagrams.Add(1)
+		}
+	}()
+	h := newHarness(t, harnessYAML(t, []string{a, b}, freePort(t), freeTCPPort(t), 0, nextMediaBase(t), harnessCarrierSources), freePort(t))
+	fs := startFakeSwitch(t, a)
+	h.upstreams[a] = fs
+	subscribeAccepted(fs, "notifier-tag")
+	h.run()
+
+	pool := h.srv.switches()
+	user := userForNode(t, pool, nodeIndex(t, pool, b))
+	watchConfig(t, h, h.yaml).mustReload(t, withDrain(h.yaml, b))
+	if got := drainingNames(h.srv); !equalStrings(got, []string{b}) {
+		t.Fatalf("draining = %v, want %s", got, b)
+	}
+	phone := newUDPClient(t)
+	registerUser(t, phone, user, h.publicUDP) // a is available, so it comes first in any order
+	cool := func() {
+		t.Helper()
+		h.srv.upstreamCooldown.Penalize(a, switchCooldown)
+		if h.srv.upstreamCooldown.Available(a) {
+			t.Fatal("the undrained node is not cooling")
+		}
+	}
+
+	cool()
+	invite := phone.buildInvite(user, user, "example.com", phoneOfferSDP(4000))
+	res := phone.do(t, invite, h.publicUDP)
+	if res.StatusCode != 200 || requestByCallID(fs.received(sip.INVITE), invite.CallID().Value()) == nil {
+		t.Fatalf("INVITE: got %d, want 200 from the cooling node", res.StatusCode)
+	}
+	sendAck(t, phone, invite, res, h.publicUDP)
+	if bye := phone.do(t, buildBye(phone, invite, res), h.publicUDP); bye.StatusCode != 200 {
+		t.Fatalf("BYE: got %d, want 200", bye.StatusCode)
+	}
+
+	cool()
+	if res := phone.do(t, phone.buildSubscribe(user, "dialog", 600), h.publicUDP); res.StatusCode != 200 || len(fs.received(sip.SUBSCRIBE)) != 1 {
+		t.Fatalf("SUBSCRIBE: got %d, want 200 from the cooling node", res.StatusCode)
+	}
+
+	cool()
+	if res := phone.do(t, phone.buildMessage(user, user, "hi"), h.publicUDP); res.StatusCode != 200 || len(fs.received(sip.MESSAGE)) != 1 {
+		t.Fatalf("MESSAGE: got %d, want 200 from the cooling node", res.StatusCode)
+	}
+
+	cool()
+	n := len(fs.received(sip.REGISTER))
+	if res := phone.do(t, phone.buildRegister(user, "example.com", 600, authHeader(user)), h.publicUDP); res.StatusCode != 200 || len(fs.received(sip.REGISTER)) != n+1 {
+		t.Fatalf("REGISTER: got %d, want 200 from the cooling node", res.StatusCode)
+	}
+
+	waitForRelease(t, h)
+	if got := datagrams.Load(); got != 0 {
+		t.Errorf("the drained node got %d datagrams, want none", got)
 	}
 }
