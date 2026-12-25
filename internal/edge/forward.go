@@ -281,6 +281,24 @@ func (s *Server) relayResponseHide(orig, fwd *sip.Request, tx sip.ServerTransact
 	return nil
 }
 
+// beforeFinal is adapt, then free once adapt has accepted a final response:
+// free runs before that final goes out. The requester may send its next
+// request the moment it has the final, and nothing still held for this one
+// may refuse it.
+func beforeFinal(adapt func(out *sip.Response) error, free func()) func(out *sip.Response) error {
+	return func(out *sip.Response) error {
+		if adapt != nil {
+			if err := adapt(out); err != nil {
+				return err
+			}
+		}
+		if out.StatusCode >= 200 {
+			free()
+		}
+		return nil
+	}
+}
+
 // forwardAndRelay is the whole stateful-proxy loop for a non-INVITE
 // request: send it on, pump every response back, return the final one.
 //
