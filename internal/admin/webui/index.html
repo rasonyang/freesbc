@@ -230,7 +230,7 @@
         <textarea class="textarea" id="config-text" readonly spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Opening the Config tab loads the file on disk automatically — use Reload to re-fetch."></textarea>
         <div class="alert" id="config-hint">
           <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
-          <div class="alert-title">Only <span class="mono">shield.*</span>, <span class="mono">edge.switch</span>, <span class="mono">edge.switch_carrier_port</span>, <span class="mono">edge.carriers</span> and <span class="mono">edge.carrier_sources</span> apply live</div>
+          <div class="alert-title">Only <span class="mono">shield.*</span>, <span class="mono">edge.switch</span>, <span class="mono">edge.switch_drain</span>, <span class="mono">edge.switch_carrier_port</span>, <span class="mono">edge.carriers</span> and <span class="mono">edge.carrier_sources</span> apply live</div>
           <div class="alert-body">Everything else is read at startup: edit the file, then restart. Keep secrets as <span class="mono">${ENV}</span> references — other operators can read this file.</div>
         </div>
       </div>

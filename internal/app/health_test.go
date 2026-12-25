@@ -360,3 +360,24 @@ func TestHealthAckMissed(t *testing.T) {
 		t.Error("not cleared when the window holds none")
 	}
 }
+
+// A drained node (issue #443) raises no condition and is not one of "every
+// node": the undrained ones cooling is critical, however the drained one is.
+func TestHealthSwitchCooldownDrained(t *testing.T) {
+	h, _ := newTestHealth()
+	pool := func(live, drained bool) healthInputs {
+		d := nodeInfo("10.0.0.2:5060", drained)
+		d.Draining = true
+		return healthInputs{Switch: []edge.SwitchNodeInfo{nodeInfo("10.0.0.1:5060", live), d}}
+	}
+	if got := h.derive(pool(false, true)); len(got) != 0 {
+		t.Errorf("only the drained node cooling = %+v, want no condition", got)
+	}
+	for _, drainedCools := range []bool{false, true} {
+		got := h.derive(pool(true, drainedCools))
+		if c, ok := find(t, got, "switch_cooldown:10.0.0.1:5060"); !ok || len(got) != 1 || c.Severity != admin.HealthCritical ||
+			!strings.Contains(c.Detail, "not drained") {
+			t.Errorf("the undrained node cooling (drained cooling: %v) = %+v, want it alone and critical", drainedCools, got)
+		}
+	}
+}

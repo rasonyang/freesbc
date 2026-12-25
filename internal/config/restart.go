@@ -16,8 +16,8 @@ import (
 // and never again: addresses, listener sets, the edge topology, the
 // certificates loaded at bind and the admin listener. Every top-level
 // section is restart-only except shield, and so is every edge key except
-// switch, switch_carrier_port, carriers and carrier_sources, which a reload
-// applies (ValidateReload).
+// switch, switch_drain, switch_carrier_port, carriers and carrier_sources,
+// which a reload applies (ValidateReload).
 // docs/design.md §4.4 "What is hot vs restart-only" is the same table in
 // prose; keep the two in step.
 var restartOnly = []struct {
@@ -56,17 +56,18 @@ func RestartOnlyChanges(running, next *Config) []string {
 }
 
 // ValidateReload checks the hot edge keys of next (edge.switch,
-// edge.switch_carrier_port, edge.carriers and edge.carrier_sources) against
-// the restart-only settings of running, the snapshot the process started
-// with. next being valid on its own is not enough: a udp carrier needs the udp
+// edge.switch_drain, edge.switch_carrier_port, edge.carriers and
+// edge.carrier_sources) against the restart-only settings of running, the
+// snapshot the process started with. next being valid on its own is not enough: a udp carrier needs the udp
 // listener the process has, not one next adds, a switch node may not be the
 // private socket the process runs, and in the single-IP layout
 // (validateSharedSocket) the switch and the carriers must fit the shared
-// socket the process has. The four keys are checked together, as a carrier is
-// checked against the switch nodes. Neither snapshot is changed.
+// socket the process has. The five keys are checked together, as a carrier and
+// a drained node are checked against the switch nodes. Neither snapshot is
+// changed.
 func ValidateReload(running, next *Config) error {
 	m := *running
-	m.Edge.Switch, m.Edge.SwitchCarrierPort = next.Edge.Switch, next.Edge.SwitchCarrierPort
+	m.Edge.Switch, m.Edge.SwitchDrain, m.Edge.SwitchCarrierPort = next.Edge.Switch, next.Edge.SwitchDrain, next.Edge.SwitchCarrierPort
 	m.Edge.Carriers, m.Edge.CarrierSources = next.Edge.Carriers, next.Edge.CarrierSources
 	// A message may echo a value from either file; both were expanded.
 	m.envRedact = envRedaction{fields: map[string]string{}, values: map[string]string{}}
@@ -75,7 +76,7 @@ func ValidateReload(running, next *Config) error {
 		maps.Copy(m.envRedact.values, r.values)
 	}
 	if err := m.validate(); err != nil {
-		return fmt.Errorf("edge.switch, edge.switch_carrier_port, edge.carriers and edge.carrier_sources do not fit the settings this process started with, which a reload does not change:\n%w", err)
+		return fmt.Errorf("edge.switch, edge.switch_drain, edge.switch_carrier_port, edge.carriers and edge.carrier_sources do not fit the settings this process started with, which a reload does not change:\n%w", err)
 	}
 	return nil
 }
@@ -84,7 +85,8 @@ func ValidateReload(running, next *Config) error {
 // the restart-only keys that move the private SIP socket (Config.PrivateAddr)
 // differ from the ones the process started with, in the same save or an
 // earlier one. The new nodes would apply at once while the process goes on
-// reaching them from the socket it started with, until a restart. running is
+// reaching them from the socket it started with, until a restart. A change of
+// edge.switch_drain alone brings no new address and is none. running is
 // the snapshot the process started with; the caller decides whether the switch
 // nodes change (Server.PrepareReload against its pool, the admin's validate
 // against the published snapshot, SameSwitches).
@@ -117,8 +119,9 @@ func SameSettings(a, b *Config) bool {
 }
 
 // SameSwitches reports whether a and b give the same switch nodes, in any
-// order, each with the same carrier port: whether a reload from a to b leaves
-// the edge's switch pool as it is.
+// order, each with the same carrier port. The drain is not compared: a reload
+// that changes edge.switch_drain alone changes the edge's switch pool, but no
+// address in it (ValidateSwitchSocket).
 func SameSwitches(a, b *Config) bool {
 	nodes := func(c *Config) map[netip.AddrPort]int {
 		m := map[netip.AddrPort]int{}

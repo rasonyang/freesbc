@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1139,5 +1141,384 @@ func TestSwitchReloadRetiringCarrierRegister(t *testing.T) {
 	}
 	if regs := r.srv.CarrierRegistrations(); len(regs) != 0 {
 		t.Errorf("CarrierRegistrations = %+v after the un-REGISTER, want none", regs)
+	}
+}
+
+// withDrain is yaml with edge.switch_drain set to nodes.
+func withDrain(yaml string, nodes ...string) string {
+	return strings.Replace(yaml, "edge:\n", "edge:\n  switch_drain: ["+strings.Join(nodes, ", ")+"]\n", 1)
+}
+
+// drainingNames is the address of every node SwitchNodes marks as draining.
+func drainingNames(s *Server) []string {
+	var out []string
+	for _, n := range s.SwitchNodes() {
+		if n.Draining {
+			out = append(out, n.Address)
+		}
+	}
+	return out
+}
+
+// A drained node ranks exactly like a cooling one and is a live node in every
+// other respect. Each node has an IP of its own, so nothing passes because a
+// neighbour has the same one.
+func TestSwitchPoolDrain(t *testing.T) {
+	a, b, c := "10.0.0.1:5060", "10.0.0.2:5060", "10.0.0.3:5060"
+	all := strings.Join([]string{a, b, c}, ", ")
+	pool := func(drain string) *switchPool {
+		return newSwitchPool(switchEndpoints(clampConfig(t, "{ip: 203.0.113.7}", "10.77.0.2", all+"]\n  switch_drain: ["+drain)), nil)
+	}
+	full, p := pool(""), pool(b)
+	without := func(names ...string) func(string) bool {
+		return func(name string) bool { return !slices.Contains(names, name) }
+	}
+	for i := range 200 {
+		user := fmt.Sprintf("user%d", i)
+		for _, cooling := range [][]string{nil, {a}, {b}, {a, c}, {a, b, c}} {
+			got := p.upstreamDialOrder(user, without(cooling...))
+			if want := full.upstreamDialOrder(user, without(append(cooling, b)...)); !equalStrings(got, want) {
+				t.Fatalf("%s with %v cooling: order %v, want %v as if b were cooling", user, cooling, got, want)
+			}
+		}
+	}
+	ip := netip.MustParseAddr("10.0.0.2")
+	if !p.liveIP(ip) || !p.fromUpstream(ip) || len(p.retiring) != 0 {
+		t.Error("the drained node is not a live, trusted node")
+	}
+	if name, ok := p.switchNodeFor(netip.MustParseAddrPort(b), false); !ok || name != b {
+		t.Errorf("switchNodeFor(b) = %q, %v; want its carrier REGISTER accepted", name, ok)
+	}
+	if got := sweepServer(p).SwitchNodes(); len(got) != 3 || got[0].Draining || !got[1].Draining || got[2].Draining {
+		t.Errorf("SwitchNodes = %+v, want b alone draining", got)
+	}
+}
+
+// PrepareReload takes a change of the drain list alone, also while a move of
+// the private socket waits for a restart, and a process that started with a
+// drained node takes the reload that removes it from both lists.
+func TestSwitchDrainPrepareReload(t *testing.T) {
+	const a, b, c = "10.77.0.10:5060", "10.77.0.11:5060", "10.77.0.12:5060"
+	parse := func(private, switches, drain string) *config.Config {
+		cfg, err := config.Parse(fmt.Appendf(nil, `
+public: {ip: 203.0.113.7}
+private: {ip: %s}
+edge:
+  switch: [%s]
+  switch_drain: [%s]
+  listen: {udp: 5060}
+`, private, switches, drain))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	srv, err := New(config.NewStore(parse("10.77.0.2", a+", "+b, b)), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reload := func(next *config.Config) {
+		t.Helper()
+		apply, err := srv.PrepareReload(next, false)
+		if err != nil || apply == nil {
+			t.Fatalf("PrepareReload = %v, %v; want a change to apply", apply != nil, err)
+		}
+		apply()
+	}
+	if got := drainingNames(srv); !equalStrings(got, []string{b}) {
+		t.Fatalf("draining at startup = %v", got)
+	}
+	if apply, err := srv.PrepareReload(parse("10.77.0.2", b+", "+a, b), false); apply != nil || err != nil {
+		t.Errorf("the same nodes and drain: %v, %v; want nothing to apply", apply != nil, err)
+	}
+	reload(parse("10.77.0.9", a+", "+b, a)) // private.ip moves too
+	if got := drainingNames(srv); !equalStrings(got, []string{a}) {
+		t.Errorf("draining after the move = %v, want a", got)
+	}
+	if _, err := srv.PrepareReload(parse("10.77.0.9", a+", "+c, a), false); err == nil || !strings.Contains(err.Error(), "cannot change while private differs") {
+		t.Errorf("new nodes with a moved private.ip: %v", err)
+	}
+	reload(parse("10.77.0.2", a+", "+b, b))
+	reload(parse("10.77.0.2", a, ""))
+	if got := nodeNames(srv); !equalStrings(got, []string{a, b + " (retiring)"}) || len(drainingNames(srv)) != 0 {
+		t.Errorf("after removing the drained node: %v, draining %v", got, drainingNames(srv))
+	}
+}
+
+// One of three nodes is drained by saving the file, under a call, a client's
+// registration and a carrier registration it holds. Nothing new from a public
+// party goes to it; everything it starts or already has goes on; and the next
+// request follows the save that undrains it. In the first case the nodes share
+// an IP. In the second each has its own, which shows that the drained one is
+// itself trusted and masked.
+func TestSwitchDrainedNode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ips  [3]string
+	}{
+		{"shared IP", [3]string{"127.0.0.1", "127.0.0.1", "127.0.0.1"}},
+		{"own IP", [3]string{"127.0.0.1", "127.0.0.2", "127.0.0.3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var nodes []string
+			for _, ip := range tc.ips {
+				requireLoopbackAlias(t, ip)
+				nodes = append(nodes, fmt.Sprintf("%s:%d", ip, freePort(t)))
+			}
+			drainNodeInUse(t, startNodeRig(t, nodes...), nodes[2])
+		})
+	}
+}
+
+func drainNodeInUse(t *testing.T, r *twoNodeRig, node string) {
+	h, fs := r.harness, r.sw[node]
+	for _, sw := range r.sw {
+		sw.setNoRouteHook(func(req *sip.Request, tx sip.ServerTransaction) bool {
+			res := subscribeResponse(sw, req, "notifier-tag")
+			if req.Method == sip.REFER {
+				res.StatusCode, res.Reason = 202, "Accepted"
+			}
+			_ = tx.Respond(res)
+			return true
+		})
+	}
+	r.carrier.setAnswer(func(req *sip.Request, tx sip.ServerTransaction) {
+		res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+		switch req.Method {
+		case sip.REGISTER:
+			if c, ok := fsip.ContactURI(req); ok {
+				echo := &sip.ContactHeader{Address: c, Params: sip.NewParams()}
+				echo.Params.Add("expires", "120")
+				res.AppendHeader(echo)
+			}
+		case sip.INVITE:
+			res = sip.NewResponseFromRequest(req, 200, "OK", []byte(phoneOfferSDP(4000)))
+			res.To().Params.Add("tag", "carrier-tag")
+			res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+			res.AppendHeader(&sip.ContactHeader{Address: r.carrier.contactURI("gw")})
+		}
+		_ = tx.Respond(res)
+	})
+
+	pool := h.srv.switches()
+	user := userForNode(t, pool, nodeIndex(t, pool, node))
+	target := userForNode(t, pool, nodeIndex(t, pool, node), user)
+	phone, callee := newUDPClient(t), newUDPClient(t)
+	registerUser(t, phone, user, h.publicUDP)
+	registerUser(t, callee, target, h.publicUDP)
+	contacts := fs.contacts()
+	var calleeURI sip.Uri
+	if err := sip.ParseUri(contacts[len(contacts)-1], &calleeURI); err != nil {
+		t.Fatal(err)
+	}
+	callee.setAnswer(func(req *sip.Request, tx sip.ServerTransaction) {
+		body := ""
+		if req.Method == sip.INVITE {
+			body = phoneOfferSDP(4000)
+		}
+		res := sip.NewResponseFromRequest(req, 200, "OK", []byte(body))
+		if fsip.ToTag(req) == "" {
+			res.To().Params.Remove("tag")
+			res.To().Params.Add("tag", "callee-tag")
+		}
+		if body != "" {
+			res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+		}
+		res.AppendHeader(&sip.ContactHeader{Address: callee.contactURI(target)})
+		_ = tx.Respond(res)
+	})
+	tags := make(chan string, 1)
+	fs.setInviteHook(auditTaggedAnswerHook(fs, tags, nil))
+	inv, res, seen, tag := placeCall(t, h, phone, fs, tags, user)
+	given, orig := r.register(t, node)
+
+	w := watchConfig(t, h, h.yaml)
+	w.mustReload(t, withDrain(h.yaml, node))
+	if got := drainingNames(h.srv); !equalStrings(got, []string{node}) {
+		t.Fatalf("draining = %v, want %s", got, node)
+	}
+
+	// Nothing new from a public party reaches the drained node.
+	methods := []sip.RequestMethod{sip.REGISTER, sip.INVITE, sip.SUBSCRIBE, sip.MESSAGE}
+	before := map[sip.RequestMethod]int{}
+	for _, m := range methods {
+		before[m] = len(fs.received(m))
+	}
+	registerUser(t, phone, user, h.publicUDP)
+	next := phone.buildInvite(user, user, "example.com", phoneOfferSDP(4000))
+	nres := phone.do(t, next, h.publicUDP)
+	if nres.StatusCode != 200 {
+		t.Fatalf("a new call: got %d, want 200 from another node", nres.StatusCode)
+	}
+	sendAck(t, phone, next, nres, h.publicUDP)
+	if bye := phone.do(t, buildBye(phone, next, nres), h.publicUDP); bye.StatusCode != 200 {
+		t.Fatalf("BYE: got %d, want 200", bye.StatusCode)
+	}
+	if s := phone.do(t, phone.buildSubscribe(user, "dialog", 600), h.publicUDP); s.StatusCode != 200 {
+		t.Fatalf("a new SUBSCRIBE: got %d, want 200", s.StatusCode)
+	}
+	if m := phone.do(t, phone.buildMessage(user, user, "hi"), h.publicUDP); m.StatusCode != 200 {
+		t.Fatalf("a new MESSAGE: got %d, want 200", m.StatusCode)
+	}
+	// A carrier's call to a DID that hashed to it.
+	r.carrierCall(t, sip.Uri{User: user, Host: "127.0.0.1", Port: portOf(h.publicUDP)})
+	for _, m := range methods {
+		if got := len(fs.received(m)); got != before[m] {
+			t.Errorf("the drained node got %d new %s", got-before[m], m)
+		}
+	}
+
+	// A public party sees no address of the drained node, which names itself
+	// in From.
+	hidden := func(what string, req *sip.Request) {
+		t.Helper()
+		if req == nil {
+			t.Fatalf("%s never arrived", what)
+		}
+		if a := portLeak(req.String(), h.privateSIP, node); a != "" {
+			t.Errorf("%s shows %s:\n%s", what, a, req)
+		}
+		if ip := hostOf(node); ip != "127.0.0.1" && strings.Contains(req.String(), ip) {
+			t.Errorf("%s shows the node's IP:\n%s", what, req)
+		}
+	}
+	start := func(method sip.RequestMethod, ruri sip.Uri, body string) *sip.Response {
+		t.Helper()
+		req := fs.callRequest(ruri, h.privateSIP, body)
+		req.Method, req.CSeq().MethodName = method, method
+		req.From().Address.Host, req.From().Address.Port = hostOf(node), portOf(node)
+		switch method {
+		case sip.SUBSCRIBE:
+			req.RemoveHeader("Content-Type")
+			req.AppendHeader(sip.NewHeader("Event", "presence"))
+			req.AppendHeader(sip.NewHeader("Expires", "600"))
+		case sip.MESSAGE:
+			req.ReplaceHeader(sip.NewHeader("Content-Type", "text/plain"))
+		}
+		res := sendFS(t, fs, req)
+		if res.StatusCode != 200 {
+			t.Fatalf("a new %s from the drained node: got %d, want 200", method, res.StatusCode)
+		}
+		return res
+	}
+	hangUp := func(res *sip.Response) {
+		t.Helper()
+		fs.sendAckTo2xx(t, res)
+		if bye := fs.uacBye(t, res); bye.StatusCode != 200 {
+			t.Fatalf("the drained node's BYE: got %d, want 200", bye.StatusCode)
+		}
+	}
+
+	// A blind transfer of the call it had: the phone's REFER, the node's new
+	// call to the target, its report to the phone and its BYE.
+	refer := inDialogRequest(phone, sip.REFER, 2, inv, res)
+	refer.AppendHeader(sip.NewHeader("Refer-To", "<sip:"+target+"@example.com>"))
+	if got := phone.do(t, refer, h.publicUDP); got.StatusCode != 202 || len(fs.received(sip.REFER)) != 1 {
+		t.Fatalf("REFER on the drained node's call: got %d, want its 202", got.StatusCode)
+	}
+	drain(callee.inbound)
+	transfer := start(sip.INVITE, calleeURI, phoneOfferSDP(fs.rtpPort))
+	hidden("the INVITE at the transfer target", waitInbound(callee, sip.INVITE, 3*time.Second))
+	drain(phone.inbound)
+	if got := sendFS(t, fs, fsReferNotify(t, fs, seen, tag, "SIP/2.0 200 OK\r\n")); got.StatusCode != 200 {
+		t.Fatalf("the refer NOTIFY: got %d, want the phone's 200", got.StatusCode)
+	}
+	hidden("the refer NOTIFY", waitInbound(phone, sip.NOTIFY, 3*time.Second))
+	if bye := fs.inDialog(t, sip.BYE, seen, tag); bye.StatusCode != 200 {
+		t.Fatalf("BYE from the drained node: got %d, want 200", bye.StatusCode)
+	}
+	hidden("the BYE", waitInbound(phone, sip.BYE, 3*time.Second))
+	hangUp(transfer)
+
+	start(sip.SUBSCRIBE, calleeURI, "")
+	hidden("the SUBSCRIBE", waitInbound(callee, sip.SUBSCRIBE, 3*time.Second))
+	start(sip.MESSAGE, calleeURI, "hi")
+	hidden("the MESSAGE", waitInbound(callee, sip.MESSAGE, 3*time.Second))
+
+	// A call to a carrier, the refresh of the registration there, and a
+	// carrier's call to that registration.
+	drain(r.carrier.inbound)
+	out := start(sip.INVITE, sip.Uri{User: "+15551230000", Host: "127.0.0.1", Port: portOf(r.carrier.local)}, phoneOfferSDP(fs.rtpPort))
+	hidden("the INVITE at the carrier", waitInbound(r.carrier, sip.INVITE, 3*time.Second))
+	hangUp(out)
+	if again, _ := r.register(t, node); again.String() != given.String() {
+		t.Errorf("the refresh gave the carrier %s, want %s", again.String(), given.String())
+	}
+	n := len(fs.received(sip.INVITE))
+	r.carrierCall(t, given)
+	if got := fs.waitFor(sip.INVITE, n+1, 3*time.Second); len(got) != n+1 || got[n].Recipient.String() != orig.String() {
+		t.Errorf("the carrier's call to the registration did not reach the drained node")
+	}
+	waitForRelease(t, h)
+
+	// Undrained: the next request is hashed to it again.
+	n = len(fs.received(sip.REGISTER))
+	w.mustReload(t, h.yaml)
+	registerUser(t, phone, user, h.publicUDP)
+	if got := len(fs.received(sip.REGISTER)); got != n+2 {
+		t.Errorf("the undrained node got %d REGISTERs, want 2", got-n)
+	}
+}
+
+// With no other node answering, a request is tried on the drained node, and
+// its final response does not undrain it. A reload that drains every node, or
+// a node that is not in the pool, changes nothing. The other nodes are
+// unreachable (startHarnessSwitches), so the drained one has an IP of its own.
+func TestSwitchDrainedNodeIsLastResort(t *testing.T) {
+	const deadA, deadB = "10.255.255.1:5060", "10.255.255.2:5060"
+	node := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	h, switches := startHarnessSwitches(t, []string{deadA, deadB, node})
+	fs := switches[node]
+	w := watchConfig(t, h, h.yaml)
+	w.mustReload(t, withDrain(h.yaml, node))
+	pool := h.srv.switches()
+
+	phone := newUDPClient(t)
+	call := func(user string) {
+		t.Helper()
+		invite := phone.buildInvite(user, user, "example.com", phoneOfferSDP(4000))
+		res := phone.do(t, invite, h.publicUDP)
+		if res.StatusCode != 200 || requestByCallID(fs.waitFor(sip.INVITE, 1, 3*time.Second), invite.CallID().Value()) == nil {
+			t.Fatalf("INVITE: got %d, want 200 from the drained node", res.StatusCode)
+		}
+		sendAck(t, phone, invite, res, h.publicUDP)
+		if bye := phone.do(t, buildBye(phone, invite, res), h.publicUDP); bye.StatusCode != 200 {
+			t.Fatalf("BYE: got %d, want 200", bye.StatusCode)
+		}
+	}
+	call("user1") // the others fail over to it
+	if h.srv.upstreamCooldown.Available(deadA) || h.srv.upstreamCooldown.Available(deadB) {
+		t.Fatal("an unreachable node was not tried first")
+	}
+	call("user2") // the others are cooling
+	registerUser(t, phone, "user3", h.publicUDP)
+
+	for _, name := range pool.names {
+		h.srv.upstreamCooldown.Recover(name)
+	}
+	if got := drainingNames(h.srv); !equalStrings(got, []string{node}) {
+		t.Errorf("draining after its final responses = %v, want %s", got, node)
+	}
+	for i := range 50 {
+		if order := h.srv.upstreamOrder(h.srv.switches(), fmt.Sprintf("user%d", i)); order[2] != node {
+			t.Fatalf("dial order %v, want the drained node last", order)
+		}
+	}
+	if h.srv.fromRetiringNode(netip.MustParseAddrPort(node)) || !h.srv.isSwitchIP(netip.MustParseAddr("127.0.0.1")) {
+		t.Error("the drained node is not trusted as a live one")
+	}
+
+	for _, bad := range []string{withDrain(h.yaml, deadA, deadB, node), withDrain(h.yaml, "10.255.255.3:5060")} {
+		before := h.store.ReloadStatus().LastErrorAt
+		if err := os.WriteFile(w.path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, 5*time.Second, "the reload to fail", func() bool { return h.store.ReloadStatus().LastErrorAt.After(before) })
+		if e := h.store.ReloadStatus().LastError; !strings.Contains(e, "edge.switch_drain") {
+			t.Errorf("reload error = %q", e)
+		}
+		if h.srv.switches() != pool {
+			t.Error("a failed reload swapped the pool")
+		}
 	}
 }

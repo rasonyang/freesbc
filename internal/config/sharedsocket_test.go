@@ -278,3 +278,25 @@ func TestValidateSwitchSocket(t *testing.T) {
 		}
 	}
 }
+
+// The drain list is checked with the nodes of the same candidate, not with
+// those the process started with (issue #443), and a drain is no change of the
+// switch addresses. An empty list is no key.
+func TestValidateReloadSwitchDrain(t *testing.T) {
+	pool := func(nodes, drain string) *Config {
+		return mustParse(t, strings.Replace(minimalYAML, "[10.77.0.10:5060]", "["+nodes+"]\n  switch_drain: ["+drain+"]", 1))
+	}
+	const a, b, c = "10.77.0.10:5060", "10.77.0.11:5060", "10.77.0.12:5060"
+	running := pool(a+", "+b, b)
+	for _, next := range []*Config{pool(a, ""), pool(a+", "+b, ""), pool(a+", "+b, a), pool(a+", "+c, c)} {
+		if err := ValidateReload(running, next); err != nil {
+			t.Errorf("started with b drained, to %v drained %v: %v", next.Switches(), next.DrainedSwitches(), err)
+		}
+	}
+	if !SameSwitches(running, pool(a+", "+b, "")) || SameSwitches(running, pool(a, "")) {
+		t.Error("SameSwitches does not compare the addresses alone")
+	}
+	if !SameSettings(mustParse(t, minimalYAML), pool(a, "")) || SameSettings(running, pool(a+", "+b, "")) {
+		t.Error("an empty drain list is not the same as no key, or a drain is no setting")
+	}
+}

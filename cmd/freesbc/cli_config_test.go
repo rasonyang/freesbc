@@ -253,6 +253,9 @@ func TestConfigUsageErrors(t *testing.T) {
 	path, body := exampleConfig(t)
 	for _, tc := range []struct{ args, key, hint string }{
 		{"set edge.switch=10.0.0.1:5060", "edge.switch", "use freesbc switch"},
+		{"set edge.switch_drain=10.0.0.1:5060", "edge.switch_drain", "use freesbc switch drain or undrain"},
+		{"set edge.switch_drain[0]=10.0.0.1:5060", "edge.switch_drain", "use freesbc switch drain or undrain"},
+		{"unset edge.switch_drain", "edge.switch_drain", "use freesbc switch drain or undrain"},
 		{"set edge.carriers.fixed=10.0.0.1", "edge.carriers", "use freesbc carrier add, set, update or delete"},
 		{"unset edge.carriers.fixed", "edge.carriers", "freesbc carrier"},
 		{"unset edge.carrier_sources", "edge.carrier_sources", "use freesbc carrier source add, set or delete"},

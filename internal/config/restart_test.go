@@ -16,7 +16,7 @@ import (
 )
 
 // A reload that edits only hot settings (shield, edge.switch,
-// edge.switch_carrier_port, edge.carriers, edge.carrier_sources) reports no
+// edge.switch_drain, edge.switch_carrier_port, edge.carriers, edge.carrier_sources) reports no
 // restart-only change; every other section names its changed key.
 func TestRestartOnlyChanges(t *testing.T) {
 	base := minimalYAML + "tls: { cert: a, key: b }\n"
@@ -34,6 +34,7 @@ func TestRestartOnlyChanges(t *testing.T) {
 		{"tls", strings.Replace(base, "cert: a", "cert: c", 1), []string{"tls"}},
 		{"hot only: switch", strings.Replace(base, "10.77.0.10:5060", "10.77.0.11:5060", 1), nil},
 		{"hot only: switch added", strings.Replace(base, "10.77.0.10:5060", "10.77.0.10:5060, 10.77.0.11:5060", 1), nil},
+		{"hot only: switch_drain", strings.Replace(base, "10.77.0.10:5060]", "10.77.0.10:5060, 10.77.0.11:5060]\n  switch_drain: [10.77.0.11:5060]", 1), nil},
 		{"hot only: switch_carrier_port", strings.Replace(base, "edge:\n", "edge:\n  switch_carrier_port: 5080\n", 1), nil},
 		{"listen", strings.Replace(base, "udp: 5060", "udp: 5070", 1), []string{"edge.listen"}},
 		{"advertise", strings.Replace(base, "listen: { udp: 5060 }", "listen: { udp: 5060 }\n  advertise: { udp: 16060 }", 1), []string{"edge.advertise"}},

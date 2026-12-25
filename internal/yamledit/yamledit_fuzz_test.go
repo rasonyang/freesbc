@@ -113,6 +113,11 @@ func FuzzApply(f *testing.F) {
 	f.Add(uint8(17), []byte{4, 28, 0, 3, 28, 0}, "10.0.0.2:5060", "10.0.0.3:5060")
 	f.Add(uint8(18), []byte{0, 19, 0}, "x", "y")
 	f.Add(uint8(19), []byte{3, 21, 0}, "0:0", "A")
+	// ListAppendLike of a new list beside a block, a flow and a quoted one.
+	f.Add(uint8(5), []byte{7, 5, 3}, "10.0.0.1:5060", "x")
+	f.Add(uint8(6), []byte{7, 24, 22}, "10.0.0.1:5060", "it's")
+	f.Add(uint8(2), []byte{7, 5, 3}, "10.0.0.1:5060", "x")
+	f.Add(uint8(17), []byte{7, 24, 28}, "10.0.0.1:5060", "x")
 
 	f.Fuzz(func(t *testing.T, docIdx uint8, opStream []byte, s1, s2 string) {
 		if len(corpus) == 0 || len(opStream) < 3 {
@@ -130,7 +135,7 @@ func FuzzApply(f *testing.F) {
 		}
 
 		for step := 0; step < steps; step++ {
-			opCode := opStream[step*3] % 7
+			opCode := opStream[step*3] % 8
 			path := fuzzPaths[int(opStream[step*3+1])%len(fuzzPaths)]
 			valSel := opStream[step*3+2]
 
@@ -215,6 +220,11 @@ func FuzzApply(f *testing.F) {
 				}
 				expectFn = func(m map[string]any) (map[string]any, bool) {
 					return treeListRemove(m, path, scalarToAnyVal(scalar))
+				}
+			case 7: // ListAppendLike, beside every path
+				op = ListAppendLike(path, scalar, fuzzPaths[int(valSel)%len(fuzzPaths)])
+				expectFn = func(m map[string]any) (map[string]any, bool) {
+					return treeListAppend(m, path, scalarToAnyVal(scalar))
 				}
 			}
 

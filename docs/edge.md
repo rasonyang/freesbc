@@ -301,13 +301,23 @@ What the pool requires of the switch: a **shared registration database**. Regist
 
 Failover is passive and transport-driven. A node that fails to accept the datagram (an unreachable route, a closed port that resets) is penalised for 30 s and retried only when no healthy alternative remains, never hard-blocked. On UDP a silent node is indistinguishable from a slow one, so a whole REGISTER attempt with zero responses is also penalised; the phone's own retry then skips that node. A node that leaves 3 REGISTER attempts in a row unanswered is not dialed for REGISTER at all for 30 s (then 1 m, then 5 m while it keeps failing); the phone gets `503` with `Retry-After: 30` from FreeSBC instead of waiting out the 32 s budget, and a pool still tries the other nodes first. After the window the next REGISTER is sent as a probe, and any response, a 401 included, closes the breaker. Watch `freesbc_edge_register_unanswered_total`, `freesbc_edge_register_breaker_rejects_total` and `/api/switch-nodes` (`cooling_down` while open). The breaker covers REGISTER only; INVITE keeps the 30 s reorder-only cooldown. Any final response, including a 401 challenge, is a real judgement and ends the attempt series; it is relayed, never retried on another node. The node set is hot; what a reload that adds or removes a node does is in [`edge.switch`](config.md#edgeswitch).
 
-Change the pool with [`freesbc switch`](cli.md#freesbc-switch). A change of the node set carries the warning `switch_pool_rehash`: only the users of a removed node, and those an added node takes over, move to another node.
+Change the pool with [`freesbc switch`](cli.md#freesbc-switch). A change of the node set or of the drained nodes carries the warning `switch_pool_rehash`: only the users of a removed or drained node, and those an added or undrained node takes over, move to another node.
 
 ```sh
 freesbc switch list
 freesbc switch add 10.77.0.11:5060
 freesbc switch update --add-node 10.77.0.12:5060 --remove-node 10.77.0.10:5060   # swap a node in one reload
 ```
+
+To take a node out for maintenance, drain it ([`edge.switch_drain`](config.md#edgeswitch_drain)). New requests go to the other nodes, and the calls it has keep every step they need, transfers included:
+
+```sh
+freesbc switch drain 10.77.0.11:5060 --apply
+# wait until the switch has no calls left, then work on it
+freesbc switch undrain 10.77.0.11:5060 --apply
+```
+
+Wait at least one registration interval too: a client moves with its next REGISTER, and calls to a client come from the node that has its registration. When no undrained node is available, requests are tried on the drained one too, and it can come first.
 
 ## RTCP and call quality in HOMER
 

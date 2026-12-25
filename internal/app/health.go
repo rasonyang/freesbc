@@ -116,10 +116,14 @@ func (h *healthSource) derive(in healthInputs) []admin.HealthCondition {
 	// A retiring node (removed from edge.switch, still used by a call, a
 	// subscription or a carrier registration) is reported, marked, but is
 	// not one of the nodes new requests are hashed over, so it never makes
-	// "every node" cooling.
-	cooling, live := 0, 0
+	// "every node" cooling. A drained node is not one of them either, and the
+	// operator took it out on purpose: it is never reported.
+	cooling, live, drained := 0, 0, 0
 	for _, n := range in.Switch {
-		if n.Retiring {
+		if n.Draining {
+			drained++
+		}
+		if n.Retiring || n.Draining {
 			continue
 		}
 		live++
@@ -128,7 +132,7 @@ func (h *healthSource) derive(in healthInputs) []admin.HealthCondition {
 		}
 	}
 	for _, n := range in.Switch {
-		if n.State != edge.NodeCoolingDown {
+		if n.State != edge.NodeCoolingDown || n.Draining {
 			continue
 		}
 		c := admin.HealthCondition{
@@ -142,6 +146,9 @@ func (h *healthSource) derive(in healthInputs) []admin.HealthCondition {
 		case cooling == live:
 			c.Severity = admin.HealthCritical
 			c.Detail = "every switch node is cooling down"
+			if drained > 0 {
+				c.Detail = "every switch node that is not drained is cooling down"
+			}
 		}
 		out = append(out, c)
 	}

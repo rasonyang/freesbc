@@ -56,20 +56,28 @@ var editWarnings = []func(old, next *Config) []Risk{
 }
 
 func switchPoolRehash(old, next *Config) []Risk {
+	// The nodes users are hashed over: a drained one is not.
 	nodes := func(c *Config) map[netip.AddrPort]bool {
 		m := map[netip.AddrPort]bool{}
 		for _, node := range c.Switches() {
 			m[node] = true
+		}
+		for _, node := range c.DrainedSwitches() {
+			delete(m, node)
 		}
 		return m
 	}
 	if maps.Equal(nodes(old), nodes(next)) {
 		return nil
 	}
+	key := "edge.switch"
+	if SameSwitches(old, next) {
+		key = "edge.switch_drain"
+	}
 	return []Risk{{
 		Code:    "switch_pool_rehash",
-		Key:     "edge.switch",
-		Message: "the set of switch nodes changes: the users of a removed node and those an added node takes over move to another node, every other user stays. The switches need a shared registration database, or a user that moves is unknown to its new node until it registers again",
+		Key:     key,
+		Message: "the set of switch nodes that users are hashed to changes: the users of a removed or drained node and those an added or undrained node takes over move to another node, every other user stays. The switches need a shared registration database, or a user that moves is unknown to its new node until it registers again",
 	}}
 }
 

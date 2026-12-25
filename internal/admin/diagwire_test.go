@@ -81,7 +81,7 @@ func TestDiagRouteWireShapes(t *testing.T) {
 	_, sock := serveWire(t, deps, nil)
 
 	nodes := wireMembers(t, sock, "/api/switch-nodes").([]any)
-	n := wantMembers(t, "switch node", nodes[0], "address", "cooldown_remaining", "last_failure", "retiring", "state")
+	n := wantMembers(t, "switch node", nodes[0], "address", "cooldown_remaining", "draining", "last_failure", "retiring", "state")
 	if n["last_failure"] != nil {
 		t.Errorf("last_failure = %v, want null", n["last_failure"])
 	}

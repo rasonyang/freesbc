@@ -24,6 +24,7 @@ type Op struct {
 	path   Path
 	val    Value
 	scalar Scalar
+	like   Path // ListAppendLike only
 }
 
 // Set sets or creates the value at path. If path already exists, its value is
@@ -50,6 +51,16 @@ func ListAppend(path Path, item Scalar) Op {
 	p := make(Path, len(path))
 	copy(p, path)
 	return Op{kind: opListAppend, path: p, scalar: item}
+}
+
+// ListAppendLike is ListAppend, but a list it creates is written in the style
+// of the sequence at like, a sibling key, and right after it: flow or block,
+// with the indentation of its items and the quotes of its last one. Where like
+// is no such sequence, the list is created as ListAppend does.
+func ListAppendLike(path Path, item Scalar, like Path) Op {
+	op := ListAppend(path, item)
+	op.like = append(Path(nil), like...)
+	return op
 }
 
 // ListRemove removes the first item equal to item from the sequence at path
@@ -103,7 +114,13 @@ func applyOne(src []byte, op Op) ([]byte, error) {
 	case opDelete:
 		out, err = applyDelete(src, li, root, op.path)
 	case opListAppend:
-		out, err = applyListAppend(src, li, root, docEnd, op.path, op.scalar)
+		var done bool
+		if op.like != nil {
+			out, done, err = createListLike(src, li, root, op)
+		}
+		if !done && err == nil {
+			out, err = applyListAppend(src, li, root, docEnd, op.path, op.scalar)
+		}
 	case opListRemove:
 		out, err = applyListRemove(src, li, root, op.path, op.scalar)
 	default:
@@ -588,6 +605,58 @@ func applyListAppend(src []byte, li *lineIndex, root ast.Node, docEnd *token.Tok
 	insertOff := li.lineTermEnd(endLine)
 	lineText := strings.Repeat(" ", dashCol-1) + "- " + formatScalar(item, prefStyle, ctxBlock)
 	return insertBlockAt(src, li, insertOff, lineText), nil
+}
+
+// createListLike creates the list of a ListAppendLike beside op.like. done is
+// false when the list is there already or op.like gives no style to follow.
+func createListLike(src []byte, li *lineIndex, root ast.Node, op Op) (out []byte, done bool, err error) {
+	n := len(op.path)
+	if root == nil || len(op.like) != n || op.path[n-1].IsIndex {
+		return nil, false, nil
+	}
+	for i := range n - 1 {
+		if op.path[i] != op.like[i] {
+			return nil, false, nil
+		}
+	}
+	res, err := resolvePath(root, op.path)
+	if err != nil {
+		return nil, false, err
+	}
+	if res.found {
+		return nil, false, nil
+	}
+	beside, err := resolvePath(root, op.like)
+	if err != nil || !beside.found || beside.entry == nil || beside.inFlow {
+		return nil, false, nil // applyListAppend reports what it cannot edit
+	}
+	seq, ok := beside.node.(*ast.SequenceNode)
+	parent, isMap := beside.parent.(*ast.MappingNode)
+	if !ok || !isMap || parent.IsFlowStyle || len(seq.Values) == 0 {
+		return nil, false, nil
+	}
+	if err := checkMappingMergeKey(parent, op.path[:n-1]); err != nil {
+		return nil, false, err
+	}
+	keyCol := beside.entry.Key.GetToken().Position.Column
+	if li.hasNonSpacePrefixOnLine(beside.entry.Key.GetToken().Position.Line, keyCol) {
+		return nil, false, nil
+	}
+	_, insertOff, ok := li.entryExtent(beside.entry)
+	if !ok {
+		return nil, false, ErrInvalidYAML
+	}
+	quotes := tokenQuoteStyle(seq.Values[len(seq.Values)-1].GetToken())
+	block := strings.Repeat(" ", keyCol-1) + formatMappingKey(op.path[n-1].Key) + ":"
+	if seq.IsFlowStyle {
+		block += " " + formatFlowList([]Scalar{op.scalar}, quotes, ctxFlowSeq)
+	} else {
+		if len(seq.Entries) == 0 || seq.Entries[0].Start == nil || seq.Entries[0].Start.Position == nil {
+			return nil, false, ErrInvalidYAML
+		}
+		block += li.lineBreak() + strings.Repeat(" ", seq.Entries[0].Start.Position.Column-1) + "- " + formatScalar(op.scalar, quotes, ctxBlock)
+	}
+	return insertBlockAt(src, li, insertOff, block), true, nil
 }
 
 func applyListRemove(src []byte, li *lineIndex, root ast.Node, path Path, item Scalar) ([]byte, error) {

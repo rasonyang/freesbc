@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/freesbc/freesbc/internal/app"
 )
@@ -18,7 +19,10 @@ func init() {
 			"        add nodes to the pool, or make it exactly these nodes\n" +
 			"  freesbc switch delete IP:PORT... [-c freesbc.yaml] [--if-exists] [--dry-run]\n" +
 			"        [--confirm-risk CODE[,CODE]]\n" +
+			"  freesbc switch drain|undrain IP:PORT... [-c freesbc.yaml] [--dry-run]\n" +
+			"        [--confirm-risk CODE[,CODE]]   take nodes out of service for maintenance, or bring them back\n" +
 			"  freesbc switch update [--add-node IP:PORT]... [--remove-node IP:PORT]...\n" +
+			"        [--drain-node IP:PORT]... [--undrain-node IP:PORT]...\n" +
 			"        [--carrier-port N | --no-carrier-port] [-c freesbc.yaml] [--dry-run]\n" +
 			"        [--confirm-risk CODE[,CODE]]   several changes in one edit, such as a node swap\n",
 		AllowJSON: true,
@@ -28,6 +32,8 @@ func init() {
 			{Name: "add", AllowJSON: true, Run: func(ctx *cliCtx) int { return switchNodesCmd(ctx, app.SwitchAdd) }},
 			{Name: "set", AllowJSON: true, Run: func(ctx *cliCtx) int { return switchNodesCmd(ctx, app.SwitchSet) }},
 			{Name: "delete", AllowJSON: true, Run: switchDeleteCmd},
+			{Name: "drain", AllowJSON: true, Run: func(ctx *cliCtx) int { return switchNodesCmd(ctx, app.SwitchDrain) }},
+			{Name: "undrain", AllowJSON: true, Run: func(ctx *cliCtx) int { return switchNodesCmd(ctx, app.SwitchUndrain) }},
 			{Name: "update", AllowJSON: true, Run: switchUpdateCmd},
 		},
 	})
@@ -51,6 +57,9 @@ func switchListCmd(ctx *cliCtx) int {
 		for _, node := range pool.Nodes {
 			fmt.Fprintln(stdout, node)
 		}
+		if len(pool.Draining) > 0 {
+			fmt.Fprintf(stdout, "draining: %s\n", strings.Join(pool.Draining, ", "))
+		}
 		if pool.CarrierPort != nil {
 			fmt.Fprintf(stdout, "carrier port: %v\n", pool.CarrierPort)
 		} else {
@@ -73,7 +82,13 @@ func switchGetCmd(ctx *cliCtx) int {
 	if err != nil {
 		return ctx.failed(err, nil, nil)
 	}
-	return ctx.Out.ok(node, nil, func(stdout io.Writer) { fmt.Fprintln(stdout, node.Node) })
+	return ctx.Out.ok(node, nil, func(stdout io.Writer) {
+		if node.Draining {
+			fmt.Fprintf(stdout, "%s (draining)\n", node.Node)
+			return
+		}
+		fmt.Fprintln(stdout, node.Node)
+	})
 }
 
 func switchNodesCmd(ctx *cliCtx, edit func(app.EditOptions, []string) (app.EditResult, error)) int {
@@ -115,6 +130,8 @@ func switchUpdateCmd(ctx *cliCtx) int {
 	}
 	fs.Func("add-node", "add the node `IP:PORT` to the pool (repeatable)", appendTo(&up.AddNodes))
 	fs.Func("remove-node", "remove the node `IP:PORT` from the pool (repeatable)", appendTo(&up.RemoveNodes))
+	fs.Func("drain-node", "drain the node `IP:PORT`, which can be one --add-node adds (repeatable)", appendTo(&up.DrainNodes))
+	fs.Func("undrain-node", "bring the drained node `IP:PORT` back (repeatable)", appendTo(&up.UndrainNodes))
 	port := fs.Int("carrier-port", 0, "port on each node that receives carrier traffic")
 	fs.BoolVar(&up.NoCarrierPort, "no-carrier-port", false, "send carrier traffic to each node's own port")
 	pos, exit, ok := ctx.parseFlags(fs)
@@ -122,7 +139,7 @@ func switchUpdateCmd(ctx *cliCtx) int {
 		return exit
 	}
 	if len(pos) != 0 {
-		return ctx.usageError("takes flags only", "name the nodes with --add-node and --remove-node")
+		return ctx.usageError("takes flags only", "name the nodes with --add-node, --remove-node, --drain-node and --undrain-node")
 	}
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "carrier-port" {
