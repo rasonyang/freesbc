@@ -280,7 +280,7 @@ func TestAuditCancelBeforeInviteSentIsNotLost(t *testing.T) {
 	if d.track(&inviteAttempt{req: req, cancel: func() {}}) {
 		t.Error("a new attempt may start after the caller cancelled")
 	}
-	if e, ok := tab.early(fsip.CallID(req), "caller"); !ok || e != d {
+	if e, ok := tab.early(fsip.CallID(req), "caller", 1); !ok || e != d {
 		t.Error("the cancelled record is no longer found by Call-ID and From tag")
 	}
 	_ = seriesCancelled

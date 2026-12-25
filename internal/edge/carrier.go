@@ -191,12 +191,12 @@ func (s *Server) inviteToCarrier(req *sip.Request, tx sip.ServerTransaction, sna
 
 	ctx, cancel := context.WithTimeout(context.Background(), s.inviteBudget())
 	defer cancel()
+	defer fc.release()
 
 	d, ok := s.beginDialog(fc, req, tx, planePrivate, true)
 	if !ok {
 		return
 	}
-	defer d.endUnlessUp()
 	d.setCarrier(carrier)
 	d.setSRTP(s.legSRTPPolicy(snap, carrier, ""))
 

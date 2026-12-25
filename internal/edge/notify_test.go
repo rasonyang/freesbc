@@ -257,7 +257,7 @@ func TestNotifyTalkOnEarlyDialogReachesBrowser(t *testing.T) {
 	}
 
 	callID := fsip.CallID(invite)
-	early, ok := h.srv.dialogs.early(callID, fsip.FromTag(invite))
+	early, ok := h.srv.dialogs.early(callID, fsip.FromTag(invite), fsip.CSeqNumber(invite))
 	if !ok {
 		t.Fatal("no early dialog while the browser rings")
 	}
@@ -275,7 +275,7 @@ func TestNotifyTalkOnEarlyDialogReachesBrowser(t *testing.T) {
 	// Nothing about the call moved: the early dialog is the same record,
 	// still early, with the same media session, and no port was taken or
 	// released.
-	after, ok := h.srv.dialogs.early(callID, fsip.FromTag(invite))
+	after, ok := h.srv.dialogs.early(callID, fsip.FromTag(invite), fsip.CSeqNumber(invite))
 	if !ok || after != early {
 		t.Fatal("the NOTIFY disturbed the early dialog")
 	}

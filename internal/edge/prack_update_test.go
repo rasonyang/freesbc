@@ -287,7 +287,7 @@ func TestReliable183PrackRelayed(t *testing.T) {
 	if !relayReaches(t, fsRTP, sbcPrivate, phoneRTP, rtpPacket(0, 200, 160)) {
 		t.Error("early media switch -> phone never arrived")
 	}
-	d, ok := h.srv.dialogs.early(invite.CallID().Value(), fsip.FromTag(invite))
+	d, ok := h.srv.dialogs.early(invite.CallID().Value(), fsip.FromTag(invite), fsip.CSeqNumber(invite))
 	if !ok {
 		t.Fatal("the early dialog is gone before the 2xx")
 	}

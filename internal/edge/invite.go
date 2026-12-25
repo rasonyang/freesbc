@@ -159,6 +159,7 @@ func (s *Server) rejectInvite(fc *inviteFlow, req *sip.Request, tx sip.ServerTra
 func (s *Server) rejectInviteAs(fc *inviteFlow, req *sip.Request, tx sip.ServerTransaction, code int, reason string, why inviteReject, src failSource) {
 	s.metrics.InviteRejected(why)
 	s.inviteFailed(fc, code, reason, "", src)
+	fc.release()
 	s.reject(req, tx, code, reason)
 }
 
@@ -207,6 +208,7 @@ func (s *Server) rejectBusy(fc *inviteFlow, req *sip.Request, tx sip.ServerTrans
 	s.inviteFailedAt(fc, 503, "Service Unavailable", "", failEdge, failLevel)
 	res := sip.NewResponseFromRequest(req, 503, "Service Unavailable", nil)
 	res.AppendHeader(sip.NewHeader("Retry-After", strconv.Itoa(retryAfter)))
+	fc.release()
 	s.respond(req, tx, res)
 }
 
@@ -244,12 +246,14 @@ func inviteRetryAfter(rl config.RateLimit) int {
 //     first so a refused call takes no slot and no rate token;
 //   - 503 + Retry-After once shutdown has begun, for every direction;
 //   - 482 when the INVITE merges with one still in progress (RFC 3261
-//     §8.2.2.2: same Call-ID and From tag as a transaction the proxy is
-//     already working on);
+//     §8.2.2.2: same Call-ID, From tag and CSeq as a transaction the proxy
+//     is already working on);
 //   - 503 + Retry-After when shield.max_sessions calls already hold a slot;
-//   - 503 + Retry-After when shield.invite_rate_limit is exhausted. The
-//     refused INVITE's record is ended before the response, so its slot is
-//     free again by the time the peer sees the 503.
+//   - 503 + Retry-After when shield.invite_rate_limit is exhausted.
+//
+// The record is held by fc, which ends it before any final other than a 2xx
+// (inviteFlow.release), so its slot is free again by the time the peer sees
+// the response.
 func (s *Server) beginDialog(fc *inviteFlow, req *sip.Request, tx sip.ServerTransaction, callerPlane plane, carrierCall bool) (*dialog, bool) {
 	cfg := s.store.Current()
 	if carrierCall && s.drain.on() {
@@ -270,11 +274,11 @@ func (s *Server) beginDialog(fc *inviteFlow, req *sip.Request, tx sip.ServerTran
 			"rejecting call: session cap reached", "limit", limit)
 		return nil, false
 	}
+	fc.hold(d.endUnlessUp)
 	if cfg.Shield.InviteRateLimit != "" {
 		// Validated at load; a parse failure here would mean a snapshot
 		// that skipped validation, and then no limit applies.
 		if rl, err := config.ParseRateLimit(cfg.Shield.InviteRateLimit); err == nil && !s.inviteLimiter.Allow(rl) {
-			d.end(endShutdown) // never confirmed: frees the slot, counts nothing
 			s.rejectBusy(fc, req, tx, inviteRetryAfter(rl), rejectInviteRate,
 				"rejecting call: new-INVITE rate limit reached", "limit", cfg.Shield.InviteRateLimit)
 			return nil, false
@@ -351,7 +355,7 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 			s.rejectInvite(fc, req, tx, 503, "Service Unavailable", rejectEarlyCap)
 			return
 		}
-		defer release()
+		fc.hold(release)
 	} else {
 		s.metrics.CarrierRequest(carrier, dirInbound, req.Method.String())
 	}
@@ -360,6 +364,7 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 	// never just the attempt in flight.
 	ctx, cancel := context.WithTimeout(context.Background(), s.inviteBudget())
 	defer cancel()
+	defer fc.release()
 
 	// One record from here to teardown: the dialog owns the media session,
 	// and end() is the single exit whether the call connects or not.
@@ -367,7 +372,6 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 	if !ok {
 		return
 	}
-	defer d.endUnlessUp()
 	if carrier != "" {
 		d.setCarrier(carrier)
 	}
@@ -557,6 +561,7 @@ func (s *Server) giveUp(ctx context.Context, d *dialog, fc *inviteFlow, req *sip
 		s.rejectInviteAs(fc, req, tx, 408, "Request Timeout", rejectTimeout, failTimeout)
 	case ctx.Err() != nil || d.wasCancelled():
 		s.inviteFailed(fc, 487, "Request Terminated", "", failCancel)
+		fc.release()
 		s.reject(req, tx, 487, "Request Terminated")
 	default:
 		// No final response from the far end: a transaction timeout or a
@@ -567,8 +572,8 @@ func (s *Server) giveUp(ctx context.Context, d *dialog, fc *inviteFlow, req *sip
 
 // admitEarly counts a new unanswered call from a public source, refusing
 // it when the source already has maxEarlyPerSource in flight. release
-// uncounts it, and runs when the INVITE handler returns: by then the call
-// is either up or gone.
+// uncounts it, and runs when the call is either up or over
+// (inviteFlow.release).
 func (s *Server) admitEarly(src netip.Addr) (release func(), ok bool) {
 	s.earlyMu.Lock()
 	defer s.earlyMu.Unlock()
@@ -633,12 +638,12 @@ func (s *Server) inviteToClient(req *sip.Request, tx sip.ServerTransaction) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), s.inviteBudget())
 	defer cancel()
+	defer fc.release()
 
 	d, ok := s.beginDialog(fc, req, tx, planePrivate, false)
 	if !ok {
 		return
 	}
-	defer d.endUnlessUp()
 	d.setSRTP(s.legSRTPPolicy(nil, "", binding.Transport))
 
 	// An offerless INVITE is forwarded as it is; the offer is the
@@ -791,6 +796,7 @@ func (s *Server) rejectInviteMedia(fc *inviteFlow, req *sip.Request, tx sip.Serv
 	default:
 		s.metrics.InviteRejected(rejectMediaFailed)
 	}
+	fc.release()
 	code, reason := s.rejectMedia(req, tx, err)
 	s.inviteFailed(fc, code, reason, "", failEdge)
 }

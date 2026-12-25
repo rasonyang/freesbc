@@ -191,6 +191,11 @@ func (s *Server) relayInviteResponse(l *inviteLeg, res *sip.Response) error {
 			}
 		}
 		if !is2xx {
+			if res.StatusCode >= 300 {
+				// Here and not earlier: a response dropped above is not a
+				// final, and the call goes on with its record.
+				l.fc.release()
+			}
 			return nil
 		}
 		if !s.commit(l, res) {
@@ -275,10 +280,15 @@ func (s *Server) pumpInvite(ctx context.Context, l *inviteLeg) pumpResult {
 			// Refuse the requesting side once: this 488 is its final. A 2xx
 			// has already been ACKed and BYEd by relayInviteResponse; a
 			// provisional leaves the far side ringing, so its INVITE is
-			// CANCELled (RFC 3261 §16.7 step 10).
+			// CANCELled (RFC 3261 §16.7 step 10). The attempt is taken before
+			// the 488, which ends the record that holds it.
+			is2xx := res.StatusCode/100 == 2
+			if !is2xx {
+				s.cancelAttempt(l)
+			}
 			s.rejectInvite(l.fc, l.req, l.tx, 488, "Not Acceptable Here", rejectMediaFailed)
-			if res.StatusCode/100 != 2 {
-				s.abandonAttempt(l)
+			if !is2xx {
+				s.drainCancelledInvite(l)
 			}
 			return pumpResult{responded: true, finalised: true}, true
 		}
@@ -549,11 +559,17 @@ func (s *Server) sendCancel(a *inviteAttempt) {
 }
 
 // abandonAttempt ends the forwarded INVITE of a call being given up on:
-// CANCELs it unless that has already been done (the caller's own CANCEL
-// takes the attempt first), then drains for the final the CANCEL provokes.
+// CANCELs it, then drains for the final the CANCEL provokes.
 func (s *Server) abandonAttempt(l *inviteLeg) {
+	s.cancelAttempt(l)
+	s.drainCancelledInvite(l)
+}
+
+// cancelAttempt CANCELs the forwarded INVITE of a call being given up on,
+// unless that has already been done (the caller's own CANCEL takes the
+// attempt first).
+func (s *Server) cancelAttempt(l *inviteLeg) {
 	if a, sendNow := l.dialog().cancelSeries(cancelBackstop); sendNow {
 		go s.sendCancel(a)
 	}
-	s.drainCancelledInvite(l)
 }
