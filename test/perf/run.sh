@@ -94,7 +94,6 @@ usage() { sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 
 [[ $TOPOLOGY != compose || -n $GO_VERSION ]] || die "cannot read the go line from $HERE/../../go.mod"
 
-# ---------------------------------------------------------------- up / down
 case ${1:-} in
 up)
 	[[ $TOPOLOGY == compose ]] || die "up/down manage the compose rig only"
@@ -107,7 +106,6 @@ down)
 -h|--help|help) usage; exit 0 ;;
 esac
 
-# ---------------------------------------------------------------- options
 RATE="" CONC="" DUR=30 HOLD=10 USERS="" STEP="" NOMEDIA=0 INTERVAL=2 TARGET="" WSURL="" WCONNS=20
 while getopts "r:t:H:c:u:s:ni:T:w:W:h" o; do
 	case $o in
@@ -147,7 +145,6 @@ RO="$REMOTE_PERF/out/$RUN_NAME"          # the same directory as the roles see i
 SUMMARY="$RUN_DIR/summary.txt"
 exec > >(tee "$SUMMARY") 2>&1
 
-# ---------------------------------------------------------------- inputs
 # Users: one per line, SIPp -inf SEQUENTIAL.
 awk -v n="$USERS" 'BEGIN { print "SEQUENTIAL"; for (i = 1; i <= n; i++) printf "u%06d\n", i }' > "$RUN_DIR/users.csv"
 
@@ -177,7 +174,6 @@ for f in uac_call carrier_in_uac switch_uac_carrier; do
 done
 SC_DIR="$RO/sipp"
 
-# ---------------------------------------------------------------- roles
 BG_PIDS=""
 kill_role() { # EXEC pattern
 	local ex=$1 pat=$2
@@ -206,7 +202,6 @@ stop_roles() {
 trap 'stop_roles' EXIT
 trap 'echo; note "interrupted"; exit 130' INT TERM
 
-# ---------------------------------------------------------------- sampler
 METRICS="$RUN_DIR/metrics.csv"
 echo "ts,cpu_s,rss_bytes,open_fds,goroutines,heap_inuse_bytes,ports_in_use,active_calls,active_regs,webrtc_sessions,edge_sessions,rtp_pkts_rx,rtp_pkts_tx,rtp_bytes_rx,rtp_bytes_tx,port_alloc_fail,invite_rejects,admission_drops,shield_drops,udp_rcvbuf_errors,udp_pub_drops,udp_priv_drops,udp_pub_rxq_bytes,udp_priv_rxq_bytes" > "$METRICS"
 sample_once() {
@@ -221,7 +216,6 @@ start_sampler() {
 	SAMPLER_PID=$!
 }
 
-# ---------------------------------------------------------------- profiles
 # profile_step RATE: in the background, PROFILE_DELAY s into the step, save a
 # CPU profile (PROFILE_SECS) and a 5 s execution trace taken at the same time,
 # then a goroutine dump and a heap profile, as pprof/rRATE-*. The step loop
@@ -247,7 +241,6 @@ profile_step() {
 	PROFILE_PID=$!
 }
 
-# ---------------------------------------------------------------- SIPp
 # sipp_run EXEC LOCAL_IP LABEL SCENARIO_XML RATE TOTAL HOLD_MS TARGET extra...
 sipp_run() {
 	local ex=$1 lip=$2 label=$3 xml=$4 rate=$5 total=$6 holdms=$7 target=$8
@@ -300,7 +293,7 @@ HOLD_MS=$((HOLD * 1000))
 MEDIA_KEY=(-key pcap "$PCAP")
 # rtp_stream pool size (see uac_call.xml). 1000 concurrent calls
 # with the default 20 tasks/thread made one thread per 20 calls; that is fine,
-# but pin it so runs are comparable. Overridable on the command line.
+# but pin it so runs are comparable.
 RTP_THREADTASKS=${RTP_THREADTASKS:-100}
 
 preregister() {
@@ -332,7 +325,6 @@ one_load() {
 	esac
 }
 
-# ---------------------------------------------------------------- run
 note "scenario=$SCEN topology=$TOPOLOGY out=$RUN_DIR"
 if ! out=$($SAMPLE_CMD 2>/dev/null) || [[ -z $out ]]; then
 	note "WARNING: cannot scrape FreeSBC metrics with: $SAMPLE_CMD (is it running? ADMIN_URL/ADMIN_PASS?); resource columns will be empty"
@@ -401,7 +393,6 @@ sample_once
 [[ -n ${SAMPLER_PID:-} ]] && kill "$SAMPLER_PID" 2>/dev/null && SAMPLER_PID=""
 T_END=$(date +%s)
 
-# ---------------------------------------------------------------- summary
 echo
 echo "================ summary: $SCEN ($((T_END - T_START)) s) ================"
 echo "run dir: $RUN_DIR"

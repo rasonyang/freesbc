@@ -122,7 +122,6 @@ admin:
 	}()
 
 	dialAdminCN := func() (string, error) {
-		// Empty ServerName: client sends no SNI.
 		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", adminAddr,
 			&tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true})
 		if err != nil {
@@ -161,7 +160,6 @@ admin:
 		return string(body)
 	}
 
-	// Wait for admin HTTPS to come up.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		select {

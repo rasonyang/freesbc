@@ -49,7 +49,7 @@ func classify(b []byte) muxKind {
 const (
 	dtlsBufferSize = 1 << 16  // handshake flights are small and bursty
 	srtpBufferSize = 1 << 20  // ~1 MB of audio backlog is already far too much
-	maxPacketSize  = 1500 + 8 // MTU plus room for an SRTP tag on an already-full packet
+	maxPacketSize  = 1500 + 8 // MTU plus slack
 )
 
 // demux reads a WebRTC leg's single connection and fans packets out to a

@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// fmtp handling.
-//
 // An a=fmtp value is free text written by the other leg. Copying it across
 // verbatim would let that leg put anything into the body the proxy builds
 // for the far side — an address, a port, or a bare CR that a lenient

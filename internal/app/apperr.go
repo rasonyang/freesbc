@@ -196,7 +196,6 @@ func labelLine(src []byte, key string) int {
 	return 0
 }
 
-// envLookup returns the value of an environment variable and whether it is set.
 type envLookup = func(name string) (string, bool)
 
 // LoadEnvLookup returns the ${VAR} lookup function for config loading. Entries

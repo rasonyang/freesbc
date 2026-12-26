@@ -19,7 +19,6 @@ func warningCodes(env jsonEnvelope) []string {
 	return out
 }
 
-// switchCmd splits args at spaces and adds the file.
 func switchCmd(path, args string) []string {
 	return append(append([]string{"switch"}, strings.Fields(args)...), "-c", path)
 }
@@ -80,7 +79,6 @@ func TestSwitchGolden(t *testing.T) {
 			if got := warningCodes(env); !slices.Equal(got, want) {
 				t.Errorf("warnings %v, want %v", got, want)
 			}
-			// delete undoes add.
 			if added, ok := strings.CutPrefix(tc.args, "add "); ok {
 				runJSON(t, 0, "", switchCmd(path, "delete "+added)...)
 				if fileText(t, path) != tc.body {

@@ -51,7 +51,6 @@ func (p *stubProcess) askReload(context.Context) (<-chan config.ReloadStatus, er
 	return ch, nil
 }
 
-// set changes the stub's state.
 func (p *stubProcess) set(f func()) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -68,7 +67,6 @@ func shortSocket(t *testing.T) string {
 	return filepath.Join(dir, "control.sock")
 }
 
-// serveControl runs a control server for cfg until the test ends.
 func serveControl(t *testing.T, cfg, sock string, store *config.Store, deps admin.Deps) {
 	t.Helper()
 	srv := admin.New(nil, nil, store, deps, slog.New(slog.NewTextHandler(io.Discard, nil)), cfg)
@@ -144,7 +142,6 @@ func sumOf(t *testing.T, path string) string {
 	return config.Sum(data)
 }
 
-// run runs a runtime command with --json against the socket.
 func runRuntime(t *testing.T, sock, cfg string, args ...string) (int, jsonEnvelope) {
 	t.Helper()
 	args = append(args, "--json", "-c", cfg, "--socket", sock)
@@ -164,7 +161,6 @@ func (p *stubProcess) run(t *testing.T, args ...string) (int, jsonEnvelope) {
 	return runRuntime(t, p.sock, p.cfg, args...)
 }
 
-// wantError checks the exit code and the first error.
 func wantError(t *testing.T, code int, env jsonEnvelope, exit int, errCode string) {
 	t.Helper()
 	if code != exit || env.OK || len(env.Errors) == 0 || env.Errors[0].Code != errCode || env.Result != nil {
@@ -262,7 +258,6 @@ func TestStatusWait(t *testing.T) {
 	wantError(t, code, env, ExitUnreachable, "no_response")
 }
 
-// A process that starts after the command is found.
 func TestStatusWaitFindsLateProcess(t *testing.T) {
 	sock := shortSocket(t)
 	cfg := writeFile(t, t.TempDir(), "freesbc.yaml", "x: 1\n")
@@ -685,7 +680,6 @@ func TestRuntimeShowsNoPasswordHash(t *testing.T) {
 		}
 	}
 
-	// The repair.
 	writeFile(t, filepath.Dir(cfg), "freesbc.yaml", good)
 	if code, env := runRuntime(t, sock, cfg, "reload", "--wait", "5s"); code != ExitOK {
 		t.Errorf("after the repair: exit %d, %+v", code, env.Errors)
@@ -775,7 +769,6 @@ func TestApply(t *testing.T) {
 	}
 }
 
-// What needs a restart is refused before the write.
 func TestApplyNeedsRestart(t *testing.T) {
 	p := startApplyStub(t, "shield: { ban: 1h }\n")
 	before := fileText(t, p.cfg)

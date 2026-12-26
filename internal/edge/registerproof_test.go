@@ -13,11 +13,6 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// Tests for the proof a 2xx to a public REGISTER must carry before FreeSBC
-// records a binding or clears strikes (issue #303; recordBinding and
-// registerOutcome in register.go and regguard.go). Timing-based over real
-// UDP loopback: re-run once before treating a flake as failure.
-
 // startProofHarness is startHarnessStrict with the log kept, a registrar
 // that never challenges (so a credential-less REGISTER draws a 200, as with
 // accept-blind-reg) and, when allowMismatch is set,
@@ -101,7 +96,6 @@ func TestRegisterProofNoContactCreatesNoBinding(t *testing.T) {
 	}
 }
 
-// A credential-less 200 for a source with no binding creates none.
 func TestRegisterProofNoCredentialCreatesNoBinding(t *testing.T) {
 	h, rec := startProofHarness(t, false)
 	c := newUDPClient(t)
@@ -162,7 +156,6 @@ func TestRegisterProofAuthAORMismatchGate(t *testing.T) {
 	})
 }
 
-// The username is compared case-insensitively.
 func TestRegisterProofUsernameCaseInsensitive(t *testing.T) {
 	h, _ := startProofHarness(t, false)
 	c := newUDPClient(t)
@@ -204,8 +197,6 @@ func TestRegisterProofMatchingCreatesAndRefreshes(t *testing.T) {
 	}
 }
 
-// A refresh from another source IP does not count as 1b: with no credential
-// it binds nothing new.
 func TestRegisterProofRefreshNeedsSameSource(t *testing.T) {
 	h, _ := startProofHarness(t, false)
 	c := newUDPClient(t)
@@ -269,8 +260,7 @@ func TestRegisterProofStrikeClearing(t *testing.T) {
 		t.Fatalf("strikes = %d after unproven 2xx, want %d", got, before)
 	}
 
-	// Matching credential, even with no Contact is not enough to bind but
-	// the credential is what clears.
+	// Matching credential.
 	if res := c.do(t, proofRegister(c, "1001", "1001", true), h.publicUDP); res.StatusCode != 200 {
 		t.Fatalf("REGISTER: %d", res.StatusCode)
 	}
@@ -297,8 +287,6 @@ func TestRegisterProofRefreshClearsNothing(t *testing.T) {
 	}
 }
 
-// Un-REGISTER and wildcard un-REGISTER keep working without a credential
-// being re-proved.
 func TestRegisterProofUnregisterUnchanged(t *testing.T) {
 	h, _ := startProofHarness(t, false)
 	c := newUDPClient(t)
@@ -320,7 +308,6 @@ func TestRegisterProofUnregisterUnchanged(t *testing.T) {
 	}
 }
 
-// The metric is exported from zero with exactly the fixed reasons.
 func TestRegisterProofMetricExportedFromZero(t *testing.T) {
 	h, _ := startProofHarness(t, false)
 	got := proofRejects(h)

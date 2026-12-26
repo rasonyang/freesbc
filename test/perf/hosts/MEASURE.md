@@ -23,8 +23,6 @@ roughly comparable to somewhat lower. Record `lscpu` (model, frequency) and `una
 runs Ubuntu 24.04 with a 6.x kernel (Debian 10 is EOL, the kit is tested on Ubuntu). GOMEMLIMIT is 6GiB
 (`B_GOMEMLIMIT`), no MemoryMax.
 
-**Expectation, stated before measuring.** Earlier single-host numbers (before sipgo v1.6.0) put about 450
-media calls at 80% of 2 cores, so 1000 concurrent media calls (M03) may push 4 vCPU near its limit.
 Report honestly whether the 1000-call plateau held, with CPU%, loss and failed calls; do not tune to rescue it.
 M02 finds the actual maximum on this box.
 
@@ -429,8 +427,8 @@ cd /opt/freesbc && . test/perf/hosts/env.sh sipp && ssh sbc sudo sbc-cores all
 nohup test/perf/hosts/m08.sh <N70> 8 > results/m08.log 2>&1 &
 ```
 
-It runs `run.sh -i 30 -c N70 -H 240 -t 28800 -u N70 call` (hold 240 s, under the 300 s a pcap hold is good
-for; metrics every 30 s), hostmon on B every 60 s, and an hourly goroutine and heap snapshot to
+It runs `run.sh -i 30 -c N70 -H 240 -t 28800 -u N70 call` (metrics
+every 30 s), hostmon on B every 60 s, and an hourly goroutine and heap snapshot to
 `results/<date>/soak/`. Poll rarely (every 30 to 60 minutes): `tail -n 3 results/m08.log`,
 `tail -n 2 test/perf/out/*-call/metrics.csv | cut -d, -f1-8`, `pgrep -f test/perf/run.sh`.
 Spot reclaim of any host ends the soak: note the time, restart it, and report the interrupted attempt.

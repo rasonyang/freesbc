@@ -13,7 +13,7 @@
   adding new ones (a new Call-ID per REGISTER would hit the 10-per-AoR cap).
   The switch UAS runs with -deadcall_wait 2 so it accepts the reused Call-ID.
   FreeSBC forwards each REGISTER to the switch UAS, which answers 200 and
-  grants 86400 s. Bindings held = users x distinct contacts; the
+  grants 86400 s. The
   per-AoR cap is 10 and the total cap 20000.
 
   Run:  sipp -sf register.xml -inf users.csv -key expires 3600 -m <users> -cid_str '%u@%s' ...

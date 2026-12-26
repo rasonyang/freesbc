@@ -321,7 +321,6 @@ func TestNonASCIIBeforeAndOnEditedLine(t *testing.T) {
 		t.Fatalf("mismatch:\ngot:\n%s\nwant:\n%s", out, want)
 	}
 
-	// Verify Locate and Get on non-ASCII lines too.
 	loc, err := Locate(out, Path{Key("edge"), Key("switch"), Index(2)})
 	if err != nil {
 		t.Fatalf("Locate: %v", err)
@@ -337,7 +336,6 @@ func TestNonASCIIBeforeAndOnEditedLine(t *testing.T) {
 		t.Fatalf("Get = %q, want 198.51.100.99:5060", got)
 	}
 
-	// Verify decoded tree matches.
 	wantTree := decodeAny(t, src).(map[string]any)
 	wantTree["edge"].(map[string]any)["carriers"].(map[string]any)["träger"] = "198.51.100.99:5060"
 	wantTree["edge"].(map[string]any)["switch"] = []any{"café", "日本語", "10.0.0.5:5060"}

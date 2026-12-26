@@ -18,7 +18,7 @@ import (
 	"github.com/freesbc/freesbc/internal/edge"
 )
 
-// edgeRunYAML is a v2 config for Run tests: public UDP on pubPort at
+// edgeRunYAML is a config for Run tests: public UDP on pubPort at
 // 127.0.0.1, the switch at 127.0.0.1:upPort (never contacted before a call
 // arrives). private.ip is a non-local placeholder: tests override the fixed
 // private socket with edge.WithPrivateAddr (see setPrivate). The RTP range
@@ -58,14 +58,7 @@ func TestCheckExamples(t *testing.T) {
 // proves it is actually serving (a dialog-less BYE to the public listener is answered 481), and checks
 // that cancelling the context is a clean shutdown (nil error) that releases
 // the listener.
-//
-// It used to sleep 200 ms and cancel, which passed just as well when the
-// listener had not bound yet: it never showed that startup succeeded.
 func TestRunStartsAndStopsOnCancel(t *testing.T) {
-	// The SIP port comes from the kernel and is closed again before Run
-	// binds it, so another socket can take it in between. That shows up as
-	// a bind error from Run before the server answers; retry on fresh
-	// ports rather than flake.
 	for attempt := 1; ; attempt++ {
 		sipPort, privPort, upPort := freeUDPPort(t), freeUDPPort(t), freeUDPPort(t)
 		setPrivate(t, privPort)

@@ -3,13 +3,6 @@ package edge
 // Audit tests for the edge trust classification (issue #10): "is this
 // FreeSWITCH" is decided by the local socket a datagram reached, never by
 // the source address it carries.
-//
-// Loopback reproduces the defect without spoofing. Every endpoint in the
-// harness shares 127.0.0.1, so a socket that has talked to the PRIVATE bind
-// has, to the old source-keyed classification, exactly the identity of
-// FreeSWITCH — and the same socket can then send to a PUBLIC listener,
-// which is what a spoofed source (or FreeSWITCH's own socket) does on a
-// real network: same source address:port, different local socket.
 
 import (
 	"bytes"
@@ -22,9 +15,8 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// warmPrivateSource makes the fake FreeSWITCH's socket a known private-plane
-// source: it sends an INVITE (answered 404, no such contact) to the private
-// bind, which is exactly the traffic that filled the old source cache.
+// warmPrivateSource sends an INVITE (answered 404, no such contact) to the
+// private bind.
 func warmPrivateSource(t *testing.T, h *harness) {
 	t.Helper()
 	nonMatch := sip.Uri{User: "9999", Host: "127.0.0.1", Port: portOf(h.privateSIP), UriParams: sip.NewParams()}
@@ -36,8 +28,7 @@ func warmPrivateSource(t *testing.T, h *harness) {
 
 // After a socket has sent to the private bind, the same socket (same source
 // address and port) sending to a PUBLIC listener is still a public client:
-// its REGISTER is forwarded to the registrar like any phone's — not refused
-// 403 as "FreeSWITCH does not register through its own edge proxy" — and
+// its REGISTER is forwarded to the registrar like any phone's, and
 // the shield applies to it: a scanner banned for a datagram it sent to a
 // public listener is banned even though the same socket has been seen on
 // the private bind.

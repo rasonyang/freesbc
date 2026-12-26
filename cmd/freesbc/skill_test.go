@@ -193,7 +193,6 @@ func commandFlags(cmd *command, at []string) map[string]bool {
 
 var usageFlag = regexp.MustCompile(`(?m)^  -([a-z0-9-]+)`)
 
-// TestSkillExitCodesMatchTable holds the skill's table equal to codeExitTable.
 func TestSkillExitCodesMatchTable(t *testing.T) {
 	b, err := os.ReadFile("SKILL.md")
 	if err != nil {

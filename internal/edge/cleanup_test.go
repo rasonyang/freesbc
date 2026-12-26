@@ -14,7 +14,7 @@ import (
 	"github.com/freesbc/freesbc/internal/sip/sdp"
 )
 
-// TestCaseE_NoLeaksAfterCalls is acceptance criterion 11: after a run of
+// TestCaseE_NoLeaksAfterCalls: after a run of
 // calls and registrations, nothing is left behind — no media ports, no
 // dialogs, no registration bindings, and no goroutines beyond the ones the
 // still-running proxy legitimately owns.
@@ -194,15 +194,12 @@ func TestMalformedOffersRejected(t *testing.T) {
 		t.Errorf("oversize SDP accepted with %d", res.StatusCode)
 	}
 
-	// The proxy is still alive and healthy after all of that.
 	if res := phone.do(t, phone.buildInvite("1001", "2002", "example.com", phoneOfferSDP(30098)), h.publicUDP); res.StatusCode != 200 {
 		t.Fatalf("proxy unhealthy after malformed input: %d", res.StatusCode)
 	}
 	waitForReleaseEventually(t, h)
 }
 
-// waitForReleaseEventually is waitForRelease without the dialog check, for
-// tests that deliberately leave a call up.
 func waitForReleaseEventually(t *testing.T, h *harness) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -232,7 +229,7 @@ func TestCancelPropagatesUpstream(t *testing.T) {
 	// Build the CANCEL from a snapshot taken BEFORE the INVITE is handed
 	// to the transaction layer: sipgo mutates the request it is sending
 	// (headers, params), so reading it from this goroutine afterwards is a
-	// genuine data race. RFC 3261 §9.1 only requires the CANCEL to carry
+	// genuine data race. RFC 3261 §9.1 makes the CANCEL carry
 	// the INVITE's top Via branch, which is already set here.
 	cancelReq := buildCancelFor(invite)
 
@@ -290,11 +287,10 @@ func TestCancelPropagatesUpstream(t *testing.T) {
 	waitForRelease(t, h)
 }
 
-// TestCancelACKsUpstream487 is the upstream leg's half of the cancel
-// bug: the caller gives up mid-ring, FreeSBC relays the CANCEL, and
-// FreeSWITCH's 487 — sent after the CANCEL already ended the call — must
-// still be ACKed (RFC 3261 §17.1.1.3), or FreeSWITCH retransmits it until
-// Timer H and logs "ACK missed".
+// TestCancelACKsUpstream487: the caller gives up mid-ring, FreeSBC relays the
+// CANCEL, and FreeSWITCH's 487 — sent after the CANCEL already ended the
+// call — must still be ACKed (RFC 3261 §17.1.1.3), or FreeSWITCH retransmits
+// it until Timer H and logs "ACK missed".
 //
 // The switch's INVITE transaction is deliberately gone by the time the
 // CANCEL arrives (the hook returns without a final and sipgo destroys it),
@@ -374,10 +370,7 @@ func TestCancelACKsUpstream487(t *testing.T) {
 	h.fs.sendResponse(t, res487)
 
 	// Only the transaction layer's ACK counts, and it is the one that echoes
-	// the INVITE's own branch. The caller ACKs the 487 FreeSBC itself sent
-	// it, in a transaction of its own, and FreeSBC relays that ACK upstream
-	// with a fresh branch — so a check that just counts ACKs would see the
-	// relayed one and pass with the bug still in place.
+	// the INVITE's own branch.
 	branch, _ := res487.Via().Params.Get("branch")
 	if acks := h.fs.waitForAckBranch(branch, 3*time.Second); len(acks) != 1 {
 		t.Errorf("FreeSWITCH saw %d ACKs carrying its INVITE's branch, want 1 — it would retransmit its 487 until Timer H", len(acks))

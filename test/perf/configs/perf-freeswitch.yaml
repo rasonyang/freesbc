@@ -23,7 +23,7 @@ private:
 # LIMIT rtp: (max-min+1)/2 calls per plane, and the default shield.max_sessions.
 # 20000-29999 = 5000 calls. Keep it above rate x hold; a real switch answers
 # slower than the SIPp UAS, so more calls are in flight than at the same rate
-# against the UAS. For ~24000 calls use 10000-59999 and set max_sessions to
+# against the UAS. For 25000 calls use 10000-59999 and set max_sessions to
 # match (see perf-wide.yaml).
 rtp: 20000-29999
 

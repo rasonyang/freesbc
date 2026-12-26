@@ -31,7 +31,6 @@ func Index(i int) Segment {
 // Path is a sequence of segments from the document root.
 type Path []Segment
 
-// KeyPath builds a Path composed solely of mapping keys.
 func KeyPath(keys ...string) Path {
 	p := make(Path, len(keys))
 	for i, k := range keys {
@@ -40,7 +39,6 @@ func KeyPath(keys ...string) Path {
 	return p
 }
 
-// String formats the path in human-readable dotted/bracketed notation.
 func (p Path) String() string {
 	var b strings.Builder
 	for i, s := range p {
@@ -528,8 +526,6 @@ func checkMappingMergeKey(m *ast.MappingNode, path Path) error {
 	return nil
 }
 
-// checkSubtreeNoAnchorAliasMerge checks that no anchor, alias or merge key
-// appears anywhere inside node (used when replacing or deleting a subtree).
 func checkSubtreeNoAnchorAliasMerge(node ast.Node, path Path) error {
 	if node == nil {
 		return nil

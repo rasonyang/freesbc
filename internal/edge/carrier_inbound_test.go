@@ -54,8 +54,6 @@ func startCarrierRig(t *testing.T, carriers, carrierSources string, tweak func(*
 	return &carrierRig{harness: h, cs: cs, yaml: render}
 }
 
-// carrierHeaders returns the values of the X-FreeSBC-Carrier headers req
-// carries.
 func carrierHeaders(req *sip.Request) []string {
 	var out []string
 	for _, h := range req.GetHeaders("X-FreeSBC-Carrier") {
@@ -462,7 +460,7 @@ func switchRequest(t *testing.T, f *fakeSwitch, method sip.RequestMethod, ruri s
 	}
 }
 
-// What the switch originates is classified by Request-URI alone: a carrier
+// What the switch originates is classified by Request-URI: a carrier
 // entry → carrier path (a carrier with no resolved address is 503;
 // carrier_outbound_test.go has the proxying), a client token → client path,
 // FreeSBC itself → OPTIONS answered, anything else → 404; a method a

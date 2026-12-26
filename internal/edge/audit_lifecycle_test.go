@@ -1,7 +1,5 @@
 package edge
 
-// Regression tests for the edge INVITE/CANCEL lifecycle (issue #26).
-
 import (
 	"context"
 	"fmt"
@@ -213,7 +211,7 @@ func TestAuditCancelHookDoesNotBlock487(t *testing.T) {
 
 // A transaction finalises once. FreeSWITCH answers 200 with SDP FreeSBC
 // cannot anchor: the phone is refused 488, and nothing else — no second
-// final (the old path followed the 488 with a 503) is sent or counted.
+// final is sent or counted.
 func TestAuditUnanchorable2xxSendsOneFinal(t *testing.T) {
 	h := startHarness(t, false)
 	h.fs.setInviteHook(func(req *sip.Request, tx sip.ServerTransaction) bool {

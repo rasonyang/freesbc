@@ -34,8 +34,7 @@ type diagStub struct {
 	ports    int
 }
 
-// serveDiag serves d as the process running cfg. loaded says the process has
-// loaded the file as it is now, unless d.reload says otherwise.
+// serveDiag serves d as the process running cfg.
 func serveDiag(t *testing.T, cfg string, d diagStub) (sock string) {
 	t.Helper()
 	sock = shortSocket(t)

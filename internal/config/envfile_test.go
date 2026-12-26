@@ -129,7 +129,6 @@ func TestEnvFileOverlayDoesNotMutateProcessEnv(t *testing.T) {
 	}
 }
 
-// EnvRedactor hides a value in the spellings a process writes it in.
 func TestEnvRedactorSpellings(t *testing.T) {
 	const file = "public: { ip: \"${V}\" }\n"
 	for _, tc := range []struct{ value, text, want string }{

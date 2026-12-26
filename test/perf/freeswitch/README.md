@@ -68,7 +68,7 @@ nothing needs creating. Each REGISTER is forwarded by FreeSBC verbatim, the
 200 comes back, and FreeSBC records the live binding that admits the INVITE.
 Calls land in context `perfload` with no challenge.
 
-To load the digest round trip instead (the production setup), do both of
+To load the digest round trip instead (the production setup), do all of
 these, none of which is shipped here: create a directory user per generated
 name (a script that writes `<conf>/directory/default/uNNNNNN.xml` with one
 shared password), switch the profile to the production `internal.xml`
@@ -83,7 +83,7 @@ with `Authorization`) to `sipp/register.xml` and `sipp/uac_call.xml`, run with
 | About 6 CPS from one generator, SIPp retransmission timeouts | `shield.rate_limit` default `20/s per_ip`. `perf-freeswitch.yaml` raises it to 1000000/s. |
 | INVITEs vanish with no response | Admission: the source IP:port has no live registration (`freesbc_edge_admission_drops_total{reason="invite_not_admitted"}`). `call` pre-registers from `LOADGEN_IP:GEN_PORT`; do not list the generator in `carrier_sources` unless you mean the carrier path. |
 | 503 on a share of calls at a high rate | At most 64 unanswered INVITEs per public source IP (`invite_rejects_total{reason="early_cap"}`). With an answer latency of L seconds, one generator IP cannot start more than about 64/L calls per second. Lower `-r` or add generator IPs (each pre-registers from its own IP:port). |
-| 503 `session_cap`, or `freesbc_media_port_allocation_failure_total` | `shield.max_sessions` and the `rtp` range hold (max-min+1)/2 calls (5000 for `20000-29999`). Size them above rate x hold, with room for the 32 s teardown tail. |
+| 503 `session_cap`, or `freesbc_media_port_allocation_failure_total` | `shield.max_sessions` and the `rtp` range hold (max-min+1)/2 calls (5000 for `20000-29999`). Size them above rate x hold. |
 | 503 from FreeSWITCH (not FreeSBC) | `max-sessions` or `sessions-per-second` in `switch.conf.xml`. |
 | FreeSBC drops all switch traffic | The FreeSWITCH source IP is not in `edge.switch`, or FreeSWITCH replies from another address than the one listed. |
 | `/metrics` scrape empty | `admin.listen` is loopback; run the sampler on the FreeSBC host (`SBC_EXEC="ssh sbc"`) or tunnel it. |

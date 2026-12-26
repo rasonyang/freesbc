@@ -19,7 +19,7 @@ Principles of the schema:
 3. Defaults.
 4. Validation. All problems are collected and reported together. Messages never echo an expanded environment value.
 
-`check` stops after step 4: it opens no `tls` file, binds nothing and does not test whether an address is assigned to this host. `check --deploy --local-addresses` tests those too, and warns about an `edge.switch` node that is not reached from `private.ip` ([cli.md](cli.md#freesbc-check)).
+`check` stops after step 4; `--deploy` and `--local-addresses` go further ([cli.md](cli.md#freesbc-check)).
 
 Under systemd, `${VAR}` values come from an [environment file](install.md#environment-file).
 
@@ -57,7 +57,7 @@ The private SIP socket has no key of its own. In the two-address layout it is `p
 
 #### 1:1 NAT checklist
 
-When `public.bind` differs from `public.ip`, or `edge.advertise` gives a listener a port other than its own (NAT mode either way), `freesbc check` prints, `freesbc init` prints after writing the file, and `freesbc run` logs at WARN (`NAT: the router must forward ...`) the advertised endpoint and the ports the router must forward to `public.bind`: every configured `edge.listen` port (`udp` over UDP; `tcp`, `tls`, `ws`, `wss` over TCP) and the whole `rtp` range over UDP. Each has the same number on both sides, except a listener with an `edge.advertise` port, which is shown `external->internal` (`udp/16060->5060`). The `rtp` range is never translated: it must be forwarded 1:1, with the same numbers. Nothing else binds `public.bind` (the admin API has its own `admin.listen`, the private socket is `private.ip`). Responses follow Via/rport and work without a forward, but in-dialog requests (the 2xx ACK, BYE) follow Contact and Record-Route to `public.ip:<port>`; a missing forward therefore shows as every call ending at 32 s with `reason=ack_timeout` (see [Troubleshooting](troubleshooting.md#lost-ack-reasonack_timeout)).
+When `public.bind` differs from `public.ip`, or `edge.advertise` gives a listener a port other than its own (NAT mode either way), `freesbc check` prints, `freesbc init` prints after writing the file, and `freesbc run` logs at WARN (`NAT: the router must forward ...`) the advertised endpoint and the ports the router must forward to `public.bind`: every configured `edge.listen` port (`udp` over UDP; `tcp`, `tls`, `ws`, `wss` over TCP) and the whole `rtp` range over UDP. Each has the same number on both sides, except a listener with an `edge.advertise` port, which is shown `external->internal` (`udp/16060->5060`). The `rtp` range is never translated: it must be forwarded 1:1, with the same numbers. Responses follow Via/rport and work without a forward, but in-dialog requests (the 2xx ACK, BYE) follow Contact and Record-Route to `public.ip:<port>`; a missing forward therefore shows as every call ending at 32 s with `reason=ack_timeout` (see [Troubleshooting](troubleshooting.md#lost-ack-reasonack_timeout)).
 
 ```
 NAT mode: advertised public endpoint = 203.0.113.7 (udp/16060 tcp/16060 tcp/7443 (wss) udp/16800-16900 (rtp))
@@ -264,7 +264,7 @@ A request from a `carrier_sources` address that matches no `carriers` entry gets
 
 ### `shield`
 
-Every key is hot. "Per source" means per IPv4 address or IPv6 /64 (normally one subscriber LAN, so a ban blocks every host in it, a registered client included). Behind a reverse proxy on the same host it is the client the proxy reports ([edge.md](edge.md#behind-a-reverse-proxy-on-the-same-host)). What each protection counts, exempts and does not catch is in [Admission and abuse controls](edge.md#admission-and-abuse-controls) and [Known limitations](edge.md#known-limitations).
+"Per source" means per IPv4 address or IPv6 /64 (normally one subscriber LAN, so a ban blocks every host in it, a registered client included). Behind a reverse proxy on the same host it is the client the proxy reports ([edge.md](edge.md#behind-a-reverse-proxy-on-the-same-host)). What each protection counts, exempts and does not catch is in [Admission and abuse controls](edge.md#admission-and-abuse-controls) and [Known limitations](edge.md#known-limitations).
 
 | Key | Default | Rules |
 |---|---|---|
@@ -356,9 +356,9 @@ Every route is served on `admin.listen`. "Session or Basic" means a `freesbc_ses
 | POST | `/api/config/validate` | Check a candidate file, write nothing (below). | session or Basic |
 
 - Health: a condition is `degraded` or `critical`, and the overall status is the worst active one. Conditions: `switch_cooldown:<ip:port>` (not for a drained node; critical when every undrained node is cooling), `carrier_dns:<name>`, `config_reload_failed`, `config_restart_required`, `rtp_ports` (90 % of pairs degraded, clears below 80 %; 100 % critical, back to degraded below 95 %), `shield_ban_cap` (clears after 60 s without a new refused ban), `ack_missed:public` / `ack_missed:private` (3 or more 2xx ACKs missing from that side within 10 min), `admin_plain_remote`, `tls_cert_expiry` (degraded under 30 days, critical once expired), `tls_cert_renewed` and `tls_cert_disk_error` (see [`tls`](#tls)). The thresholds are fixed, not config keys.
-- Audit log: drain changes and sign-ins go to the log as `admin audit` lines and into the ring behind `GET /api/audit`; failures also count in `freesbc_admin_auth_failures_total{reason}`. Only the connecting IP is recorded, never the user, password, header or hash; behind a reverse proxy that is the proxy's address, since `X-Forwarded-For` is not trusted here.
+- Audit log: drain changes, reload requests, sign-ins and log-outs go to the log as `admin audit` lines and into the ring behind `GET /api/audit`; failures also count in `freesbc_admin_auth_failures_total{reason}`. Only the connecting IP (on the control socket, `unix:uid=<n>`) is recorded, never the user, password, header or hash; behind a reverse proxy that is the proxy's address, since `X-Forwarded-For` is not trusted here.
 
-`POST /api/config/validate` checks a candidate without writing anything. The body is the candidate YAML file (at most 1 MiB); it is checked as `freesbc check` does and then, unlike `check`, against the config the process started with, as a reload is (only the check of a carrier at a removed node's IP is the reload's alone). The response is always `200` JSON:
+`POST /api/config/validate` checks a candidate without writing anything. The body is the candidate YAML file (at most 1 MiB); it is checked as `freesbc check` does and then, unlike `check`, against the config the process started with, as a reload is (the check of a carrier at a removed node's IP and the load of the `tls` carriers' files are the reload's alone). A checked candidate gets `200` JSON, valid or not:
 
 ```json
 {"valid": true, "errors": [], "restart_required": ["edge.listen"]}
@@ -377,8 +377,6 @@ Two rules select on the scrape job name: `FreeSBCDown` and `FreeSBCScrapeAbsent`
 `freesbc_admin_health_status` is the worst active health severity: 0 when no condition is active, 1 when only degraded conditions are active, 2 when any critical condition is active. Only `shield_ban_cap`, `config_reload_failed`, `tls_cert_expiry` and `tls_cert_renewed` overlap rules shipped in the same file. `config_restart_required`, `rtp_ports` and `ack_missed:<plane>` have series of their own but no shipped rule; `switch_cooldown:<ip:port>`, `carrier_dns:<name>`, `tls_cert_disk_error` and `admin_plain_remote` have no dedicated series. The health catch-alls exist so those conditions still alert.
 
 `FreeSBCAckTimeout` and `FreeSBCRTPSilence` use `> 2` in 15 minutes (at least three calls) because one is routine: a lost ACK from a single client behind a SIP ALG (`reason=ack_timeout`: the callee gave up or FreeSBC's 32 s backstop fired), or one call whose BYE was lost and the silence watchdog reclaimed after 5 minutes (`reason=rtp_silence`). A burst points at a NAT, ALG or path problem.
-
-`FreeSBCBanTableNearFull` (warning, `for: 5m`) fires above 80% of a ban table's cap; `FreeSBCBanTableFull` (critical) fires when `freesbc_shield_ban_adds_rejected_total` grew in 10 minutes, that is, bans are being refused.
 
 `FreeSBCCarrierInviteFailure` uses a count threshold (`> 5` in 15 minutes) because a single 5xx or timeout is routine on a busy trunk. The underlying counter also includes edge-generated rejections on the carrier leg — drain, session and invite-rate caps, no target or public side, and media-capacity failures — so the alert means repeated outbound carrier-call setup failures, not necessarily carrier-side 5xx answers.
 
@@ -410,11 +408,11 @@ hep:
 | `node_name` | empty | Capture node name (HEP chunk `0x13`), at most 255 bytes. |
 | `redact_auth` | `true` | Masks the value of `Authorization` and `Proxy-Authorization` in the mirrored copy; the forwarded message is unchanged. |
 
-There is no password key: HOMER 11 ignores the HEP auth key. The sender dials on the first packet, so a collector that is down at startup does not stop FreeSBC; copies are dropped, never queued without bound (`freesbc_hep_packets_dropped_total`, `freesbc_hep_errors_total`). Every `hep` key is restart-only.
+There is no password key: HOMER 11 ignores the HEP auth key. The sender dials on the first packet, so a collector that is down at startup does not stop FreeSBC; copies are dropped, never queued without bound (`freesbc_hep_packets_dropped_total`, `freesbc_hep_errors_total`).
 
 ## Reload classes
 
-`config.Watch` watches the file's parent directory (200 ms debounce, symlink-aware) and publishes each valid file as an immutable snapshot. An invalid file, or one whose switch nodes or carriers the running edge cannot take (see [`edge.switch`](#edgeswitch) and [`edge.carriers`](#edgecarriers)), is logged and the previous snapshot stays. The running process never writes the file. Edit it with `freesbc config`, `freesbc carrier` and `freesbc switch` ([cli.md](cli.md#editing-the-config-file)) or by hand (run `freesbc check` first), and the watcher does the reload. `freesbc reload` asks for one without an edit.
+`config.Watch` watches the file's parent directory (200 ms debounce, symlink-aware) and publishes each valid file as an immutable snapshot. An invalid file, or one whose switch nodes or carriers the running edge cannot take (see [`edge.switch`](#edgeswitch) and [`edge.carriers`](#edgecarriers)), is logged and the previous snapshot stays. The running process never writes the file. Edit it with `freesbc config`, `freesbc carrier` and `freesbc switch` ([cli.md](cli.md#editing-the-config-file)) or by hand (run `freesbc check` first), and the watcher does the reload. [`freesbc reload`](cli.md#freesbc-reload) asks for one without an edit.
 
 | Setting | Class |
 |---|---|
@@ -428,22 +426,8 @@ There is no password key: HOMER 11 ignores the HEP auth key. The sender dials on
 
 A reload that edits a restart-only setting is still published, so its hot settings apply, and logs a warning listing the changed keys. The running process keeps its startup values for the restart-only settings until it restarts.
 
-To change a hot key and know that it is live, add `--apply`: `freesbc config set shield.ban=2h --apply` exits 0 only when the running process has loaded the change, and refuses a restart-only key before it writes anything ([cli.md](cli.md#--apply-is-the-change-live)). `freesbc reload` makes the process load the file again, carrier certificates included, and says how that went ([cli.md](cli.md#freesbc-reload)); `freesbc status` asks without loading. The same state is the `reload` object of `GET /api/status` ([fields](design.md#133-admin-http-api)), banners on every WebUI tab, the health conditions `config_reload_failed` and `config_restart_required`, and the metrics `freesbc_config_reload_failed` (0 or 1) and `freesbc_config_restart_required` (count of pending keys).
+To change a hot key and know that it is live, add [`--apply`](cli.md#--apply-is-the-change-live). The reload state is in `freesbc status`, the `reload` object of `GET /api/status` ([fields](design.md#133-admin-http-api)), banners on every WebUI tab, the health conditions `config_reload_failed` and `config_restart_required`, and the metrics `freesbc_config_reload_failed` (0 or 1) and `freesbc_config_restart_required` (count of pending keys).
 
 ## Constants
 
-Not configurable. They live in code until there is a concrete need to tune one.
-
-| Constant | Value | Where |
-|---|---|---|
-| Private SIP port | 5060 | `config.PrivateSIPPort` |
-| Default carrier port | 5060 (5061 for a `tls` carrier) | `config.DefaultCarrierPort`, `config.DefaultCarrierTLSPort` |
-| Retry-After of a session-cap 503 | 5 s | `sessionCapRetryAfter`, `internal/edge/invite.go` |
-| Session-cap and invite-rate WARN spacing | 10 s per reason | `capWarnEvery`, `internal/edge/invite.go` |
-| RTP silence teardown | 5 min | `rtpSilenceTimeout`, `internal/edge/edge.go` |
-| Switch node cooldown | 30 s | `switchCooldown`, `internal/edge/edge.go` |
-| Switch node REGISTER breaker | 3 unanswered, then 30 s / 1 m / 5 m | `registerBreakerThreshold`, `registerBreakerBackoff`, `internal/edge/cooldown.go` |
-| Carrier DNS cache | 300 s (10 s for a failed or empty lookup) | `carrierDNSTTL`, `carrierDNSNegTTL`, `internal/edge/carrierdns.go` |
-| Carrier DNS lookup timeout | 3 s | `carrierLookupTimeout`, `internal/edge/carrierdns.go` |
-
-`docs/design.md` §15.2 lists every other timeout.
+Timeouts and caps that are not keys are in [`design.md` §15.2](design.md#152-timeouts-in-one-place).

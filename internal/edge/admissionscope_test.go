@@ -12,8 +12,6 @@ import (
 // A UDP-sourced admission ban silences the IP on UDP only: a TCP
 // connection and its REGISTER from the same IP still work, because a UDP
 // source can be forged and must not cut off a victim's stream clients.
-// Timing-based over real loopback: re-run once before treating a flake as
-// failure.
 func TestAdmissionBanFromUDPLeavesStreamsAlone(t *testing.T) {
 	h := startStreamHarness(t, streamOpts{tcp: true})
 	setAdmissionBan(h, "2/5m")

@@ -72,7 +72,7 @@ func TestCheckScannerBanNeedsConnection(t *testing.T) {
 	}
 }
 
-// TestScannerBanRespectsRateLimit is the T-04 (F-03) red test: a scanner UA
+// A scanner UA
 // is a client-controlled "ban me" signal, so it must not skip the rate
 // limiter — with the source's budget exhausted, the scanner packet is a
 // plain rate drop and creates NO ban.
@@ -192,8 +192,7 @@ func TestSocketBanFloodLeavesIPTableFree(t *testing.T) {
 }
 
 // Ban keys are unmapped, so a lookup by the 4in6 form of an IPv4 address
-// finds that address's ban. (The admin unban this finding was about has
-// since been removed.)
+// finds that address's ban.
 func TestBannedUnmaps4in6(t *testing.T) {
 	s := testShield(t, shieldCfg)
 	s.Check(netip.MustParseAddr("198.51.100.70"), "friendly-scanner", "tcp")

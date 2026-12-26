@@ -54,13 +54,11 @@ type InitOptions struct {
 	// ReadPassword reads one line without echo (interactive admin prompt).
 	ReadPassword func() (string, error)
 
-	// Detectors.
 	PrivateIPToward func(sw netip.AddrPort) (netip.Addr, error)
 	DefaultRouteIP  func() (netip.Addr, error)
 	LookupPublicIP  func(ctx context.Context) (netip.Addr, error)
 }
 
-// ErrInitFileExists is returned when the target file is already there.
 var ErrInitFileExists = errors.New("already exists; refusing to overwrite")
 
 // HashAdminPassword returns a bcrypt hash that satisfies the
@@ -73,7 +71,6 @@ func HashAdminPassword(password string) (string, error) {
 	return string(h), nil
 }
 
-// InitResult is the structured outcome of InitConfig.
 type InitResult struct {
 	Path        string              `json:"path"`
 	Written     bool                `json:"written"`
@@ -177,7 +174,6 @@ func InitConfig(ctx context.Context, o InitOptions) (InitResult, error) {
 		}
 	}
 
-	// public.ip: explicit, else the echo service, else public.bind.
 	ipText := o.PublicIP
 	if ipText == "" {
 		def := ""

@@ -2,7 +2,7 @@
 // parse of the parts of an offer/answer an SBC acts on, codec intersection
 // without transcoding, and construction of the bodies the proxy emits.
 //
-// It holds no policy. WHICH codecs a deployment relays is the decision of
+// WHICH codecs a deployment relays is the decision of
 // the plane that relays them and lives there.
 //
 // Parsing is built on github.com/pion/sdp/v3; no received SDP text is
@@ -45,9 +45,6 @@ const (
 )
 
 var (
-	// ErrTooLarge and friends are returned for input that breaks a limit.
-	// They are distinguishable so the caller can log the class of
-	// rejection without echoing attacker-controlled bytes.
 	ErrTooLarge  = errors.New("sdp: body exceeds size limit")
 	ErrNoAudio   = errors.New("sdp: no audio media section")
 	ErrNoAddress = errors.New("sdp: no usable connection address")
@@ -84,7 +81,7 @@ type Codec struct {
 	PayloadType uint8
 	Name        string // as written, e.g. "opus", "PCMU", "telephone-event"
 	ClockRate   uint32
-	Channels    int    // 0 when the rtpmap omitted it
+	Channels    int    // 0 means 1
 	FMTP        string // canonical allowlisted fmtp parameters, without the payload type
 }
 
@@ -237,8 +234,7 @@ type Session struct {
 
 // Section is what an answer needs to decline one offered m= section: its
 // media type and transport protocol. Both are checked against a fixed
-// grammar before they are kept, because they are echoed into the body
-// built for the other leg.
+// grammar before they are kept, because they are echoed into the answer.
 type Section struct {
 	Media string   // "audio", "video", ...: letters only, lower-cased
 	Proto []string // e.g. ["RTP","AVP"]; one of knownProtos
@@ -341,8 +337,8 @@ func ParseWithOptions(body []byte, opts ParseOptions) (*Session, error) {
 
 // knownProtos is every transport an answer may echo when it declines a
 // section. An unknown one is answered as RTP/AVP: the proto of a rejected
-// stream is moot, and echoing an unvetted token would carry the other
-// leg's text across.
+// stream is moot, and echoing an unvetted token would put received text
+// into the answer.
 var knownProtos = map[string]bool{
 	"RTP/AVP": true, "RTP/AVPF": true, "RTP/SAVP": true, "RTP/SAVPF": true,
 	"UDP/TLS/RTP/SAVP": true, "UDP/TLS/RTP/SAVPF": true,

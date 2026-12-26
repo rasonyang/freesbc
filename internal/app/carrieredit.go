@@ -171,8 +171,6 @@ func (e rawCarrier) view(name string) CarrierEntry {
 	}
 }
 
-// editDocument is the decoded file, for a command that reads lists and maps
-// the operator fills in.
 func editDocument(src []byte, lookup envLookup, envFile string) (map[string]any, error) {
 	doc, err := config.DecodeAny(src)
 	if err != nil {

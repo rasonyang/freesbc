@@ -17,6 +17,7 @@
  * `calc(var(--spacing) * 4)` here means exactly `p-4` in a Tailwind codebase.
  *
  * Components consume tokens only. A literal colour outside this file is a bug.
+ * Rules for using them: docs/admin-ui.md.
  */
 
 :root {
@@ -65,13 +66,6 @@
 }
 
 /* ---- 2. FreeSBC extension: status ------------------------------------- */
-/*
- * Same recipe as shadcn --destructive (red-600 / red-400): a darker step on
- * light, a lighter step on dark, so each reads as text on --background and
- * --card. Used as text, icons, dots and 12% tints, never as large fills.
- * Status colours mean state (up / degraded / down) and are never reused as
- * chart series colours.
- */
 :root {
   --success: light-dark(oklch(0.527 0.154 150.069), oklch(0.792 0.209 151.711)); /* green-700 / green-400 */
   --warning: light-dark(oklch(0.555 0.163 48.998),  oklch(0.828 0.189 84.429));  /* amber-700 / amber-400 */

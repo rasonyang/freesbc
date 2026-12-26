@@ -12,11 +12,6 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// Tests for NOTIFY through the edge proxy (issue #81): FreeSWITCH carries
-// BroadSoft remote call control (Event: talk answers a ringing phone,
-// Event: hold holds a call) in an in-dialog NOTIFY, and the proxy must
-// forward it to the client and relay the client's answer back.
-
 // notifyAnsweredHeader marks a NOTIFY response the CLIENT built, so a test
 // can tell the client's answer from one FreeSBC generated itself.
 const notifyAnsweredHeader = "X-Notify-Answered-By"

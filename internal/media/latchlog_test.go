@@ -149,8 +149,7 @@ func TestLatchSanityGate(t *testing.T) {
 	a, b, stranger := dialSide(t, s, SideA), dialSide(t, s, SideB), dialSide(t, s, SideA)
 	aC := dialRTCP(t, s, SideA)
 
-	// Junk on an empty loose latch: short, wrong version, STUN-shaped, and
-	// an RTCP packet on the RTP port that is too short for RTP.
+	// Junk on an empty loose latch.
 	junk := [][]byte{
 		[]byte("evil"),
 		append([]byte{0x40}, make([]byte, 20)...),       // version 1
@@ -339,9 +338,6 @@ func TestLatchMoveLogged(t *testing.T) {
 // LatchFallback, when the latch follows the live stream back (a fallback
 // move). The lock-out is bounded at about LatchFallback of packets (~50 at
 // 20 ms), not the rest of the call.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
 func TestLatchMoveLockOutIsBounded(t *testing.T) {
 	const P = 24102
 	log := &capLog{}

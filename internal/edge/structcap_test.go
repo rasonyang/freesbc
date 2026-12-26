@@ -16,10 +16,6 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// Tests for the structural caps on public messages (issue #405,
-// structcap.go). Timing-based over real UDP loopback: re-run once before
-// treating a flake as failure.
-
 // capBaseHeaders is the number of headers capRequest writes itself, one of
 // them a Via.
 const capBaseHeaders = 7

@@ -74,7 +74,6 @@ arch=$(docker version -f '{{.Server.Arch}}' 2>/dev/null); arch=${arch:-arm64}
 rm -rf "${WORK:?}"; mkdir -p "$WORK"; cd "$WORK" || exit 1
 (cd "$REPO" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o "$WORK/freesbc" ./cmd/freesbc) || exit 1
 
-# --- configs --------------------------------------------------------------
 docker create --name $P-tmp --platform linux/amd64 "$IMG" >/dev/null && docker cp $P-tmp:$STOCK base && docker rm $P-tmp >/dev/null || exit 1
 for n in sw cli car; do
   cp -r base "$n"
@@ -227,7 +226,6 @@ admin:
   password_hash: '$2y$10$lOPnLgx6oS7k/OkRmVkngOMdq3j/DeDNkz7HeEuvvrN4RQZw1W4LG'   # "labpw"
 Y
 
-# --- topology -------------------------------------------------------------
 docker network create --subnet 10.77.0.0/24 $P-priv >/dev/null
 docker network create --subnet 203.0.113.0/24 $P-pub >/dev/null
 fs() { # name, network, ip, config dir

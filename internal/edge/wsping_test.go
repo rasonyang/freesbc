@@ -17,11 +17,6 @@ import (
 	"github.com/gobwas/ws"
 )
 
-// These tests cover the ws/wss keep-alive and the frame gate (wsping.go).
-// The ping interval and pong deadline are shortened through
-// Server.streamLim, as the other stream tests shorten theirs.
-
-// wsPingTune pings every 200 ms and allows 150 ms for the pong.
 func wsPingTune(l *streamLimits) {
 	l.ping = 200 * time.Millisecond
 	l.pong = 150 * time.Millisecond
@@ -155,8 +150,6 @@ func TestWSPingUnansweredClosesConnection(t *testing.T) {
 	case <-time.After(lim.ping + lim.pong + 3*time.Second):
 		t.Fatal("the connection is still open")
 	}
-	// Timing-based over real loopback: re-run once before treating a
-	// flake as failure.
 	if took, bound := time.Since(stop), lim.ping+lim.pong+500*time.Millisecond; took > bound {
 		t.Errorf("closed %v after the last pong, want within %v", took, bound)
 	}
@@ -458,7 +451,6 @@ func TestWSFramerCountsPongs(t *testing.T) {
 	}
 }
 
-// recWriteConn records the Writes made on it.
 type recWriteConn struct {
 	net.Conn
 	writes [][]byte

@@ -17,8 +17,6 @@ import (
 	"time"
 )
 
-// deployPEM writes a self-signed certificate and its key into dir and
-// returns the two paths.
 func deployPEM(t *testing.T, dir, name string, notAfter time.Time) (certPath, keyPath string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -52,8 +50,6 @@ func deployPEM(t *testing.T, dir, name string, notAfter time.Time) (certPath, ke
 	return certPath, keyPath
 }
 
-// deployConfig writes a config whose bind addresses are 127.0.0.1 (local)
-// and extra, the yaml text appended to it.
 func deployConfig(t *testing.T, extra string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "freesbc.yaml")
@@ -71,8 +67,6 @@ edge:
 	return p
 }
 
-// TestCheckDeploySuccess: a good pair is reported (subject, SANs, issuer,
-// not-after), a leaf under 30 days warns, and no private key is printed.
 func TestCheckDeploySuccess(t *testing.T) {
 	dir := t.TempDir()
 	cert, key := deployPEM(t, dir, "soon", time.Now().Add(10*24*time.Hour))
@@ -152,7 +146,6 @@ func TestCheckDeployFailures(t *testing.T) {
 	}
 }
 
-// TestCheckDeployCollectsAllFailures: one run names every broken file.
 func TestCheckDeployCollectsAllFailures(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "absent.pem")

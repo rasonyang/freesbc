@@ -60,7 +60,6 @@ func TestLocationRefreshKeepsToken(t *testing.T) {
 	}
 }
 
-// Two devices for one user are two bindings with two tokens.
 func TestLocationMultipleDevices(t *testing.T) {
 	l := NewLocation()
 	a, _ := l.Put(binding("1001@example.com", "desk-phone", "198.51.100.5:5060", time.Hour))

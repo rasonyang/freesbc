@@ -18,8 +18,7 @@ import (
 // failed or refused WebSocket upgrade request on a public tls, ws or wss
 // listener strikes its source in shield.admission_ban. The suite's clients
 // are all on 127.0.0.1, which is a local address, so a test that needs a
-// remote source says so with nonLocal. Timing-based over real loopback:
-// re-run once before treating a flake as failure.
+// remote source says so with nonLocal.
 
 // nonLocal makes every address non-local, so 127.0.0.1 is an ordinary
 // remote source rather than a same-host proxy.
@@ -100,7 +99,7 @@ func upgradeStatus(t *testing.T, transport, addr, req string) string {
 }
 
 // refusedUpgrade sends a request that is not a WebSocket upgrade and checks
-// that sipgo answered it with an HTTP error, as before the strike existed.
+// that sipgo answered it with an HTTP error.
 func refusedUpgrade(t *testing.T, transport, addr string) {
 	t.Helper()
 	st := upgradeStatus(t, transport, addr, plainGET)

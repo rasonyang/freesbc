@@ -89,7 +89,6 @@ func startStreamHarness(t *testing.T, o streamOpts) *harness {
 	return h
 }
 
-// streamAddr returns the public address of a stream transport.
 func (h *harness) streamAddr(transport string) string {
 	switch transport {
 	case "tcp":
@@ -236,10 +235,6 @@ func (c *rawConn) expectServing(t *testing.T, transport string, n int) {
 		t.Fatalf("probe: status %q err %v, want 481", st, err)
 	}
 }
-
-// ---------------------------------------------------------------------
-// Registration, calls, flows
-// ---------------------------------------------------------------------
 
 var streamTransportsUnderTest = []string{"tcp", "tls"}
 
@@ -421,7 +416,6 @@ func TestStreamNeverDialsClient(t *testing.T) {
 	}
 }
 
-// A dropped connection removes the binding made over it.
 func TestStreamCloseDropsBindings(t *testing.T) {
 	for _, tr := range streamTransportsUnderTest {
 		t.Run(tr, func(t *testing.T) {
@@ -484,10 +478,6 @@ func TestStreamReRegisterOnNewConnectionReplacesBinding(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------
-// Trust
-// ---------------------------------------------------------------------
-
 // A TCP listener on the same port NUMBER as the private UDP socket is still
 // public: a connection to it that forges X-FreeSBC-Arrival, from the
 // switch's own IP, is not the switch.
@@ -533,10 +523,6 @@ func TestStreamTCPOnPrivatePortNeverGetsPrivateTrust(t *testing.T) {
 		t.Errorf("sessions = %d, want 0", n)
 	}
 }
-
-// ---------------------------------------------------------------------
-// Keep-alive and framing
-// ---------------------------------------------------------------------
 
 // The RFC 5626 double-CRLF ping is answered with a single CRLF, counts as no
 // parse failure, and leaves the connection serving.
@@ -652,10 +638,6 @@ func TestStreamOversizedMessageRefused(t *testing.T) {
 		})
 	}
 }
-
-// ---------------------------------------------------------------------
-// Caps, timeouts, shield
-// ---------------------------------------------------------------------
 
 // The per-source and global connection caps refuse the connection over them,
 // on every stream transport, and free a slot when a connection closes.
@@ -889,7 +871,6 @@ func TestStreamBannedSource(t *testing.T) {
 	}
 }
 
-// The stream metrics are exported from zero.
 func TestStreamMetricsFromZero(t *testing.T) {
 	snap := NewMetrics().Snapshot()
 	for _, tr := range streamTransports {
@@ -908,10 +889,6 @@ func TestStreamMetricsFromZero(t *testing.T) {
 		}
 	}
 }
-
-// ---------------------------------------------------------------------
-// Framers
-// ---------------------------------------------------------------------
 
 func TestSIPFramer(t *testing.T) {
 	msg := func(clen int, body string) string {
@@ -1016,7 +993,7 @@ func TestWSFramer(t *testing.T) {
 }
 
 // FuzzStreamFramer feeds arbitrary bytes to both framers. They must never
-// panic, and where a stream is closed for must not depend on how its bytes
+// panic, and whether a stream is closed must not depend on how its bytes
 // were cut into reads.
 func FuzzStreamFramer(f *testing.F) {
 	f.Add([]byte("OPTIONS sip:x SIP/2.0\r\nContent-Length: 3\r\n\r\nabc\r\n\r\n"), 5)
@@ -1058,10 +1035,6 @@ func TestStreamKeyGroupsIPv6By64(t *testing.T) {
 		t.Errorf("4in6 key = %v", k)
 	}
 }
-
-// ---------------------------------------------------------------------
-// Hardening: slow-loris timer, keep-alive idling, accept errors, ws frames
-// ---------------------------------------------------------------------
 
 // rawRegister is a complete REGISTER for 1001 sent over a raw stream.
 func rawRegister(transport string) string {

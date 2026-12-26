@@ -52,8 +52,6 @@ func TestAuditAuthLimiterHoldsUnderConcurrency(t *testing.T) {
 	}
 }
 
-// Once authFailMaxIPs distinct IPs have failed, the whole table is cleared,
-// which resets an attacker's own exhausted budget.
 func TestAuditAuthLimiterCapDoesNotResetAttacker(t *testing.T) {
 	var l authLimiter
 	now := time.Unix(1_700_000_000, 0)
@@ -63,7 +61,6 @@ func TestAuditAuthLimiterCapDoesNotResetAttacker(t *testing.T) {
 	if !l.over("198.51.100.1", now) {
 		t.Fatal("attacker not over budget after authFailLimit failures")
 	}
-	// Distinct IPv6 /128s from one /64; each starts a new window.
 	for i := 0; i < authFailMaxIPs; i++ {
 		l.reserve(fmt.Sprintf("2001:db8::%x", i+1), now.Add(time.Second))
 	}

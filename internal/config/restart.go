@@ -14,10 +14,7 @@ import (
 
 // restartOnly lists the settings a running process reads once, at startup,
 // and never again: addresses, listener sets, the edge topology, the
-// certificates loaded at bind and the admin listener. Every top-level
-// section is restart-only except shield, and so is every edge key except
-// switch, switch_drain, switch_carrier_port, carriers and carrier_sources,
-// which a reload applies (ValidateReload).
+// certificates loaded at bind and the admin listener.
 // docs/design.md §4.4 "What is hot vs restart-only" is the same table in
 // prose; keep the two in step.
 var restartOnly = []struct {
@@ -40,10 +37,6 @@ var restartOnly = []struct {
 // RestartOnlyChanges reports which restart-only settings differ between the
 // snapshot the process started with and next, as sorted config keys. An empty
 // result means next changes only hot settings.
-//
-// A reload that changes a restart-only setting is still published, so its hot
-// settings apply at once, but the running planes keep acting on their startup
-// values until the process restarts.
 func RestartOnlyChanges(running, next *Config) []string {
 	var out []string
 	for _, f := range restartOnly {

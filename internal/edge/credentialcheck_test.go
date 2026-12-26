@@ -10,10 +10,6 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// Tests for the call-path credential check (issue #288; credentialcheck.go).
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
-
 // registerAs registers user from c, proved by a credential for authUser.
 func registerAs(t *testing.T, h *harness, c *client, user, authUser string) {
 	t.Helper()
@@ -299,7 +295,7 @@ func TestCredentialForgedFromVictimSocketChangesNothing(t *testing.T) {
 	}
 }
 
-// Location: HasDigestUser is an exact match, and a refresh without a
+// Location: a refresh without a
 // credential keeps the stored username while one with a credential replaces it.
 func TestLocationDigestUser(t *testing.T) {
 	l := NewLocation()

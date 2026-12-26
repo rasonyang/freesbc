@@ -89,8 +89,6 @@ func TestSharedSocketRefusals(t *testing.T) {
 	mustParse(t, strings.Replace(sharedYAML, "listen: { udp: 5060 }", "listen: { udp: 5060 }\n  carriers: { pstn: sip.example.net }", 1))
 }
 
-// A separate-address config keeps every old behaviour: not shared, the
-// default max_sessions is the full pair count, a translated udp port is fine.
 func TestSeparateAddressesNotShared(t *testing.T) {
 	c := mustParse(t, minimalYAML)
 	if c.SharedSocket() {

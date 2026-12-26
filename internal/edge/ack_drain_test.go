@@ -10,9 +10,6 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
-
 // TestNon2xxAckIsAbsorbedWithoutAckMissed: the switch challenges the INVITE
 // with 407 and the caller's hop-by-hop ACK reuses the INVITE branch, so
 // sipgo hands it to the server transaction. Nothing may park on it: no
@@ -88,7 +85,7 @@ func TestAckReusingInviteBranchTo2xxIsForwarded(t *testing.T) {
 	waitForRelease(t, h)
 }
 
-// TestDrainAcksBoundAfter2xx is #170's remaining part: after a 2xx final the
+// TestDrainAcksBoundAfter2xx: after a 2xx final the
 // drainAcks goroutine ends at ack2xxWait, not with the transaction (Timer L,
 // 32 s); after a non-2xx it still lives until the transaction's Done.
 func TestDrainAcksBoundAfter2xx(t *testing.T) {

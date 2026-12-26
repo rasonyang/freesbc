@@ -183,8 +183,7 @@ func TestNegotiate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Which codecs an SBC is willing to relay is plane policy and lives in
-	// the proxy package; every codec in this offer is one it relays, so the
+	// Every codec in this offer is one the edge relays, so the
 	// parsed list is the negotiation input here.
 	filtered := offer.Audio.Codecs
 	if len(filtered) != 4 {

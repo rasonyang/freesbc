@@ -304,14 +304,9 @@ func (p *PlanePool) Stats() (inUse, total int) {
 		lo++
 	}
 	total = (hi-lo+1)/2 - len(p.ExcludedPairs(lo, hi))
-	// the rtp port range is not validated for max > min, so an
-	// inverted range is reachable and would report a negative capacity.
 	if total < 0 {
 		total = 0
 	}
-	// Only reservations inside the CURRENT range count. After a reload
-	// that moves or shrinks the range, live calls keep their old ports
-	// until they end; counting those could exceed the new capacity.
 	p.mu.Lock()
 	for port := range p.inUse {
 		if port >= lo && port+1 <= hi {

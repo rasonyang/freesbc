@@ -137,8 +137,7 @@ func carrierToken(node, contact string) string {
 }
 
 // carrierDest is where a request for a carrier is sent: the first resolved
-// address of its edge.carriers entry. There is no failover across a DNS
-// name's targets inside FreeSBC; the switch fails over between gateways.
+// address of its edge.carriers entry.
 func (c *carrierSnapshot) carrierDest(name string) (string, bool) {
 	addrs := c.addrs[name]
 	if len(addrs) == 0 {
@@ -233,8 +232,8 @@ func (s *Server) registerToCarrier(req *sip.Request, tx sip.ServerTransaction, i
 			out.AppendHeader(c)
 		}
 	}
-	// The Request-URI, Authorization and Call-ID are untouched: the digest
-	// the switch computed covers them.
+	// The Request-URI and Authorization are untouched: the digest the switch
+	// computed covers the Request-URI.
 
 	s.metrics.CarrierRequest(carrier, dirOutbound, "REGISTER")
 	ctx, cancel := context.WithTimeout(context.Background(), registerTimeout)

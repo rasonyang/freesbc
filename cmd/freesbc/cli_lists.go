@@ -52,7 +52,6 @@ func bansCmd(ctx *cliCtx) int {
 		})
 }
 
-// runList runs one list command; row gives the text cells of an item.
 func runList[T any](ctx *cliCtx, list func(context.Context, app.RuntimeOptions, int) (app.ListResult[T], error),
 	head []string, row func(T) []string) int {
 	fs := ctx.newFlagSet()

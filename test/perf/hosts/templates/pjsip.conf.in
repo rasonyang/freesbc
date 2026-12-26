@@ -3,8 +3,7 @@
 ; without digest from one IP, FreeSBC's private IP. Do not use it as a
 ; production layout (examples/switch/asterisk/ is that, and docs/edge.md
 ; explains why identifying by FreeSBC's IP is unsafe there).
-; Containment: its own port (5080), a context with no Dial and no bridge, and a
-; security group that admits 5080/udp and the RTP range only from @B_PRIV_IP@.
+; Containment: its own port (5080) and a context with no Dial and no bridge.
 ;
 ; The endpoint, its aors and the identify live in pjsip_perf_users.conf,
 ; written by provision.sh (one aor per generated user, u000001.. and w000001..).

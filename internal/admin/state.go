@@ -30,7 +30,7 @@ type CarrierRegistration struct {
 
 // Ban is one live shield ban.
 type Ban struct {
-	Source string // IP, or IP:port for a UDP socket ban
+	Source string // IPv4 address, IPv6 /64 prefix, or IP:port for a UDP socket ban
 	Kind   string // "ip", "udp_ip" or "udp_socket"
 	Reason string // "scanner", "register", "admission", "malformed" or "connection"
 	Since  time.Time
@@ -61,8 +61,7 @@ type SwitchNode struct {
 	LastFailure       time.Time // zero if never
 	// Draining marks a node edge.switch_drain names.
 	Draining bool
-	// Retiring marks a node a reload removed from edge.switch that a call, a
-	// subscription or a carrier registration still uses.
+	// Retiring marks a node a reload removed from edge.switch.
 	Retiring bool
 }
 
@@ -86,7 +85,6 @@ type Carrier struct {
 }
 
 const (
-	// A limit larger than maxPageLimit is clamped, not refused.
 	defaultPageLimit = 100
 	maxPageLimit     = 1000
 	maxUserFilter    = 256
@@ -114,7 +112,6 @@ func pageParams(w http.ResponseWriter, r *http.Request) (limit, offset int, ok b
 	return limit, offset, true
 }
 
-// stateGET admits only GET and a configured closure.
 func stateGET(w http.ResponseWriter, r *http.Request, configured bool) bool {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
@@ -208,7 +205,6 @@ func (s *Server) handleCarrierRegistrations(w http.ResponseWriter, r *http.Reque
 }
 
 // BanItem is one entry in /api/shield/bans. Since is null for a zero time.
-// The fields are in the order of their members, as a map would write them.
 type BanItem struct {
 	Kind      string  `json:"kind"`
 	Reason    string  `json:"reason"`
@@ -282,9 +278,7 @@ func (s *Server) handleOffenders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"items": items, "total": total, "limit": limit})
 }
 
-// SwitchNodeItem is one entry of /api/switch-nodes. The fields of this and
-// the carrier types are in the order of their names, which is the order the
-// routes have always written them in.
+// SwitchNodeItem is one entry of /api/switch-nodes.
 type SwitchNodeItem struct {
 	Address           string  `json:"address"`
 	CooldownRemaining int     `json:"cooldown_remaining"`

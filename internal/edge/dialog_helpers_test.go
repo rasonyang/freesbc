@@ -1,8 +1,7 @@
 package edge
 
-// Test-only views of the dialog table. Production code never looks a call
-// up by Call-ID alone — every in-dialog path matches both tags — but a
-// test that placed one call knows its Call-ID and nothing else.
+// Test-only views of the dialog table: a test that placed one call knows its
+// Call-ID and nothing else.
 
 // confirmed returns the confirmed record for a Call-ID, if there is one.
 func (t *dialogTable) confirmed(callID string) (*dialog, bool) {

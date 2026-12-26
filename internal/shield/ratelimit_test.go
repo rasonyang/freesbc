@@ -36,12 +36,10 @@ func TestRateLimiterPerIPIsolation(t *testing.T) {
 	r.now = func() time.Time { return now }
 	a := netip.MustParseAddr("203.0.113.1")
 	b := netip.MustParseAddr("203.0.113.2")
-	// exhaust a
 	r.allow(a, 1, time.Second, true)
 	if r.allow(a, 1, time.Second, true) {
 		t.Fatal("a exhausted")
 	}
-	// b unaffected
 	if !r.allow(b, 1, time.Second, true) {
 		t.Fatal("b must have its own bucket")
 	}

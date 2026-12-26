@@ -24,10 +24,6 @@ import (
 // These tests draw ports from 24700-24999, which the other audit_ files
 // leave free.
 
-// Start must be a one-shot transition out of legAllocated. A second Start
-// used to launch a second establish over the same socket, whose ICE agent
-// replaced the first in l.agent and was never closed; a Start after Close
-// launched an establish nobody would ever tear down.
 func TestAuditMED012StartIsOneShot(t *testing.T) {
 	pool := newAuditPool("public", 24700, 24739, "127.0.0.1")
 	id, err := ProcessDTLSIdentity()
@@ -81,8 +77,7 @@ func TestAuditMED012StartIsOneShot(t *testing.T) {
 
 // With the signalled fingerprint in its config, the leg checks it inside
 // the DTLS handshake: a peer presenting another certificate never gets a
-// leg in legEstablished, no SRTP keys, and no relay. Before the fix the
-// handshake accepted any certificate and the check ran only afterwards.
+// leg in legEstablished, no SRTP keys, and no relay.
 func TestAuditMED002HandshakeRejectsMismatchedFingerprint(t *testing.T) {
 	// actpass: FreeSBC is the DTLS server; passive: FreeSBC is the client.
 	for _, setup := range []string{"actpass", "passive"} {
@@ -200,8 +195,7 @@ func TestAuditMED002MediaFlowsOnlyAfterVerify(t *testing.T) {
 	}
 }
 
-// staticcheck SA1019 flagged the WebRTC leg's use of pion constructors
-// marked for removal. This keeps the package's non-test code on the
+// This keeps the package's non-test code on the
 // options-based APIs without needing staticcheck in the test run.
 func TestAuditP1007NoDeprecatedPionAPIs(t *testing.T) {
 	deprecated := map[string]bool{
@@ -291,10 +285,8 @@ func auditBrowserICE(ctx context.Context, tb testing.TB, browser *ice.Agent, leg
 	return dm
 }
 
-// Relatch used to take only an IP and forget the destination, so after an
-// authorised media-address change the side received nothing until it sent
-// first — never, for a recvonly peer or an IVR waiting to hear audio. It
-// now re-seeds the send-to address from the signalled c=/m=.
+// Relatch re-seeds the send-to address from the signalled c=/m=: a recvonly
+// peer, or an IVR waiting to hear audio, never sends first.
 func TestAuditMED005RelatchKeepsSendingToNewAddress(t *testing.T) {
 	// A loopback lab: the pool allows loopback destinations.
 	pool := NewPlanePool("audit", func() PlaneParams {
@@ -363,9 +355,7 @@ func TestAuditMED003LoopbackSeedFollowsPoolPolicy(t *testing.T) {
 	}
 }
 
-// The Session relay read into a 1500-byte buffer while the WebRTC path
-// uses maxPacketSize (1508), and ReadFromUDP silently truncates: a larger
-// datagram was forwarded cut short. Now every relay reads up to
+// ReadFromUDP silently truncates, so the relay reads up to
 // maxPacketSize and drops anything larger rather than forward a
 // truncation.
 func TestAuditP1012RelayBufferMatchesMaxPacketSize(t *testing.T) {
@@ -449,9 +439,8 @@ func TestAuditMED007RelayPathInPlaceAllocatesNothing(t *testing.T) {
 	}
 }
 
-// Stats named side A "public" and side B "private", which is the edge
-// proxy's orientation only: the plane is not otherwise public or private. The counters are now per side, with the orientation documented
-// per plane.
+// "public" and "private" are the edge proxy's orientation only: the counters
+// are per side.
 func TestAuditMED013StatsAreSideNeutral(t *testing.T) {
 	var names []string
 	var walk func(reflect.Type)
@@ -479,10 +468,6 @@ func TestAuditMED013StatsAreSideNeutral(t *testing.T) {
 	}
 }
 
-// allocatePair held the pool mutex across the whole bind sweep, so one
-// slow sweep (a range full of ports other processes hold) stalled every
-// Stats, release and allocation on the plane. The mutex now covers only
-// the reservation; the bind runs outside it.
 func TestAuditMED010BindRunsOutsidePoolLock(t *testing.T) {
 	pool := newAuditPool("audit", 24940, 24959, "127.0.0.1")
 	entered := make(chan int, 1)

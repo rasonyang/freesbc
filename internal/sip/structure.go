@@ -84,7 +84,6 @@ var limitMax = [NumLimits]int{
 	limitHeaders:     maxHeaders,
 }
 
-// String is the limit's name.
 func (l Limit) String() string {
 	if l < 0 || l >= NumLimits {
 		return "unknown"

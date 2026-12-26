@@ -69,9 +69,7 @@ var (
 	reMatcher = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|!=|=)\s*"((?:[^"\\]|\\.)*)"`)
 	// reGrouping finds the label list of a by(), without(), on(),
 	// ignoring(), group_left() or group_right() clause, with the clause
-	// keyword in submatch 1. by/without/on/ignoring labels must belong to
-	// a freesbc_* metric of the same expr; group_left/group_right labels
-	// belong to the join's other side and are skipped.
+	// keyword in submatch 1.
 	reGrouping = regexp.MustCompile(`\b(by|without|on|ignoring|group_left|group_right)\s*\(([^)]*)\)`)
 )
 
@@ -301,7 +299,6 @@ func validateAlertExpr(alert, expr string, declared map[string]map[string]bool, 
 	return errs
 }
 
-// checkAlertExpr reports every validateAlertExpr failure on t.
 func checkAlertExpr(t *testing.T, alert, expr string, declared map[string]map[string]bool, reasons map[string]bool) {
 	t.Helper()
 	for _, err := range validateAlertExpr(alert, expr, declared, reasons) {

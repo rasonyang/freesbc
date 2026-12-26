@@ -1,10 +1,5 @@
 package edge
 
-// Helpers shared by the audit_*_test.go files. They
-// reuse the package's existing harness and add only what the audit tests
-// need to observe: pool usage, the dialog table, owned goroutines, and a
-// fake switch whose BYE handler a test chooses.
-
 import (
 	"context"
 	"net"
@@ -30,8 +25,6 @@ func auditReplaceConfig(h *harness, mut func(c *config.Config)) {
 	h.store.Replace(&c)
 }
 
-// auditDialogEntries is the number of records in the dialog table in any
-// state (ActiveCalls counts confirmed ones only).
 func auditDialogEntries(h *harness) int {
 	h.srv.dialogs.mu.Lock()
 	defer h.srv.dialogs.mu.Unlock()
@@ -197,9 +190,7 @@ func auditRegisterPhone(t *testing.T, h *harness, phone *client, user string) si
 }
 
 // auditSwapFakeSwitch replaces the harness's fake FreeSWITCH with one whose
-// BYE handler the test supplies. It is startFakeSwitch with that single
-// difference; the handler must be registered before the switch serves, which
-// is why the existing switch cannot simply be re-hooked.
+// BYE handler the test supplies.
 func auditSwapFakeSwitch(t *testing.T, h *harness, bye func(f *fakeSwitch, req *sip.Request, tx sip.ServerTransaction)) {
 	t.Helper()
 	h.fs.stop()

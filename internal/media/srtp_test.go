@@ -108,7 +108,7 @@ func TestSRTPContextBadKeyLength(t *testing.T) {
 	}
 }
 
-// TestSRTPReplayDropped (T-08/F-09) is the RFC 3711 §3.3.2/§3.4.2 replay
+// TestSRTPReplayDropped is the RFC 3711 §3.3.2 replay
 // guard: decrypting the SAME ciphertext twice must fail the second time —
 // a captured valid packet must never be re-injected into the stream.
 func TestSRTPReplayDropped(t *testing.T) {

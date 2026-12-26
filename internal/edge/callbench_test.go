@@ -40,8 +40,7 @@ import (
 // carrier_sources, so every INVITE is admitted as a registered client's
 // (the client-to-switch path), not as a carrier's.
 //
-// Ports come from the edge SIP band (25000-27999) and the edge media band
-// (28000-32399). Run:
+// Run:
 //
 //	go test ./internal/edge -run '^$' -bench 'BenchmarkEdgeCall' -benchmem
 

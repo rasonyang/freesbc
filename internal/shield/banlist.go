@@ -20,8 +20,7 @@ const banCap = 65536
 // pruneLoop keeps clearing expired entries regardless.
 const sweepEvery = time.Second
 
-// Ban reasons recorded at insert. Rate limiting and REGISTER enumeration
-// only drop.
+// Ban reasons recorded at insert. Rate limiting only drops.
 const (
 	BanReasonScanner  = "scanner"
 	BanReasonRegister = "register"

@@ -72,7 +72,6 @@ type side struct {
 	upTransport string
 }
 
-// withNames returns s with advHost and upTransport filled in.
 func (s side) withNames() side {
 	s.advHost = s.advIP.String()
 	s.upTransport = strings.ToUpper(s.transport)
@@ -314,7 +313,6 @@ func (t *topology) publicSide(transport string) (side, bool) {
 // token (contactTokenParam): tokenOf looks up that exact key only.
 const recordRouteMarker = "fsbc-rr"
 
-// hasRecordRouteMarker reports whether u carries recordRouteMarker.
 func hasRecordRouteMarker(u sip.Uri) bool {
 	return u.UriParams != nil && u.UriParams.Has(recordRouteMarker)
 }
@@ -362,10 +360,7 @@ func (t *topology) isSelf(u sip.Uri) bool {
 }
 
 // isSelfVia reports whether a Via header names one of FreeSBC's own
-// signaling addresses. RFC 3261 §16.7 step 3 requires a proxy to check
-// this before removing the top Via from a response: popping blindly destroys
-// the requester's own Via when the far end does not send the full stack, and
-// sofia's 100 Trying carries only the topmost Via.
+// signaling addresses (popOwnVia).
 func (t *topology) isSelfVia(v *sip.ViaHeader) bool {
 	if v == nil {
 		return false
@@ -496,12 +491,10 @@ func (p *switchPool) without(drop []string) *switchPool {
 	return newSwitchPool(p.nodes, retiring)
 }
 
-// retiringNames is the retiring nodes' names, sorted.
 func (p *switchPool) retiringNames() []string {
 	return slices.Sorted(maps.Keys(p.retiring))
 }
 
-// drainedNames is the drained nodes' names, sorted.
 func (p *switchPool) drainedNames() []string {
 	return slices.DeleteFunc(slices.Clone(p.names), func(name string) bool { return !p.nodes[name].drained })
 }
@@ -517,8 +510,9 @@ func (p *switchPool) liveIP(ip netip.Addr) bool {
 }
 
 // fromUpstream reports whether a datagram's transport source address is one
-// of the switch nodes, live or retiring. It is NOT a trust decision on its
-// own: an address is forgeable and a public listener can be sent anything.
+// of the switch nodes, live or retiring. Except on the shared socket
+// (Server.shared) it is NOT a trust decision on its own: an address is
+// forgeable and a public listener can be sent anything.
 // On the private bind the local socket has already made the datagram
 // FreeSWITCH-facing and this merely keeps every other host out. Never a Via
 // or From host, which the sender controls.
@@ -541,7 +535,6 @@ func hashUpstreamUser(user string) uint64 {
 	return h.Sum64()
 }
 
-// hashUpstreamNode maps a node name ("IP:port") to its rendezvous hash.
 func hashUpstreamNode(name string) uint64 {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(name))

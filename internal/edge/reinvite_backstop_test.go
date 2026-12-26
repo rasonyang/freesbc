@@ -12,7 +12,7 @@ import (
 // Issue #71: a far end that answers a re-INVITE with only a 183 and never
 // a final must not leave the requester hanging or the forwarded re-INVITE
 // open. At the backstop the requester gets 408 and the far end a CANCEL
-// (RFC 3261 §16.8), so a later re-INVITE is not refused with 491 (§14.1).
+// (RFC 3261 §16.8), so a later re-INVITE is not refused (§14.2).
 func TestReInviteBackstopAnswers408AndCancels(t *testing.T) {
 	h := startHarness(t, false)
 	tags := make(chan string, 1)

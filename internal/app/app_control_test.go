@@ -15,10 +15,6 @@ import (
 	"github.com/freesbc/freesbc/internal/admin"
 )
 
-// TestRunControlSocketNoAdmin verifies that app.Run without an admin: section
-// serves the local control socket, reports an absolute config_path (without
-// resolving symlinks), exposes loaded TLS metadata when edge.listen.tls is
-// configured, allows drain, and removes the socket file on shutdown.
 func TestRunControlSocketNoAdmin(t *testing.T) {
 	sockDir, err := os.MkdirTemp("/tmp", "fsbc")
 	if err != nil {

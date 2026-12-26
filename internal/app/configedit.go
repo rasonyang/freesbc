@@ -85,7 +85,7 @@ type editPlan struct {
 }
 
 // editFunc decides an edit on the bytes read under the lock. old is nil when
-// they do not validate. lookup is the ${VAR} lookup of the edit.
+// they do not validate.
 type editFunc func(src []byte, old *config.Config, lookup envLookup) (editPlan, error)
 
 // lockWait bounds the whole wait for the file's lock.

@@ -27,7 +27,7 @@ webui/
   assets/login.js     login form submit, error messages; loaded defer
 ```
 
-Dependencies run one way: `tokens.css ← ui.css ← index.html ← app.js` (and `← login.html ← login.js`). `login.html`, `login.js`, `tokens.css`, `ui.css` and `theme.js` are the only files served without auth; everything else stays behind it (design.md §13.4).
+Dependencies run one way: `tokens.css ← ui.css ← index.html ← app.js` (and `← login.html ← login.js`). `login.html`, `login.js`, `tokens.css`, `ui.css` and `theme.js` are the only files served without auth; everything else stays behind it (design.md §13.7).
 A component never defines a base colour; a page never styles itself; script
 never writes a colour.
 
@@ -92,7 +92,7 @@ Tailwind v4 defaults, so a class in a Tailwind codebase maps 1:1.
 |---|---|
 | Spacing | `calc(var(--spacing) * n)`, n = the Tailwind number (`* 4` = `p-4` = 16 px). Use 1, 1.5, 2, 2.5, 3, 4, 6, 8, 10. |
 | Radius | `--radius-sm/md/lg/xl`. Controls and badges `md`, alerts `lg`, cards `xl`, dots `9999px`. |
-| Type | Body `--text-sm` (14 px). Page title `--text-2xl` semibold. Card title `--text-base` semibold. Stat value `--text-2xl` semibold. Captions `--text-xs`. Nothing else. |
+| Type | Body `--text-sm` (14 px). Page title `--text-2xl` semibold. Card title `--text-base` semibold. Stat value `--text-2xl` semibold. Captions `--text-xs`. |
 | Weight | 400 body, 500 labels and buttons, 600 titles and values. |
 | Font | `--font-sans` (system stack) and `--font-mono`. No web fonts: no outside request, and the console must work offline. |
 | Shadow | `--shadow-xs` on cards and controls. `--shadow-lg` only for something that floats. |
@@ -184,7 +184,7 @@ The data on this console is SIP state, so these rules are the core of
   (below the 5 s interval). The session banner clears on the next successful
   response.
 - **The State tab** lists `GET /api/registrations`, `/api/carrier-registrations`, `/api/shield/bans`, `/api/switch-nodes` and `/api/carriers` as five cards, each with its own empty state and count badge. It is fetched when opened and on Reload, not polled, and the five requests fail independently (the status line says how many). Registrations have a user search (debounced) and bans show `ban_adds_rejected`; both page 50 at a time with Previous and Next. Node and carrier state is a badge with a word (`cooling down`, `failing`), never colour alone; a drained node has a second, `outline` badge `draining`, and a node a reload removed that is still in use has `retiring`.
-- **The Audit tab** lists `GET /api/audit` (newest first; sign-ins and drain changes) when it is opened and on Reload; it is not polled. The result is a badge (`ok` success, anything else warning).
+- **The Audit tab** lists `GET /api/audit` (newest first) when it is opened and on Reload; it is not polled. The result is a badge (`ok` success, anything else warning).
 - **The header health badge** shows `GET /api/health`'s status as a word
   (`OK`, `Degraded`, `Critical`, plus the condition count) in the existing
   `success`, `warning` and `destructive` badge variants, so no new token is
@@ -195,7 +195,7 @@ The data on this console is SIP state, so these rules are the core of
   history from `GET /api/health/history` (newest first), fetched when the tab
   opens, on Reload and after each poll while the tab is visible. Empty states
   say so ("No active conditions", "No events").
-- **Sign-out.** The header has a Log out button (`.btn`, outline or ghost, with a label; an icon-only form needs `aria-label`) that sends `POST /api/logout` and then goes to `/login`. A 401 from any API call shows the session banner with a link to `/login`, not "reload the page".
+- **Sign-out.** The header has a Log out button (`.btn`, outline or ghost, with a label; an icon-only form needs `aria-label`) that sends `POST /api/logout` and then goes to `/login`. A 401 from any API call shows the session banner with a link to `/login`.
 - **Restart-only facts say so** where they are shown (listeners, the config
   hint), so nobody expects an edit to rebind a socket.
 
@@ -250,7 +250,7 @@ and leave the shadcn tokens alone:
   `connect-src 'self'`.
 - `localStorage` holds only the theme choice. Never store API data or the
   config.
-- Every response is `Cache-Control: no-store` (`recoverMW`). Don't override
+- Every response but `/healthz` is `Cache-Control: no-store` (`recoverMW`). Don't override
   it per route.
 
 ## Checklist for a UI change

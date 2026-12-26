@@ -20,7 +20,7 @@ Take every address from `/opt/freesbc/test/perf/hosts/plan.env` (`. plan.env`); 
 - Do not change sshd configuration or authorized_keys mechanisms (no AuthorizedKeysCommand, no extra keys). If ssh between hosts fails, report it to the operator and wait.
 - Do not touch cloud resources or security groups, or reboot/shut down anything. Do not delete results. No system changes beyond what this role needs.
 - You may inspect `sbc` and `switch` and help their agents; say so in their `notes.md` (or yours) when you change anything there.
-- `gh` is allowed for exactly one thing: `gh issue comment 109 --repo rasonyang/freesbc --body-file <scrubbed file>` (the day report from `daily-report.sh`, and the soak report when the soak has ended). Before posting, grep the file for public IPv4s, keys and passwords (`grep -nEi '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|password|secret|token|BEGIN'`; 172.30.* is fine); if anything matches, do not post, fix the file.
+- `gh` is allowed for exactly one thing: `gh issue comment 109 --repo rasonyang/freesbc --body-file <scrubbed file>` (the day report from `daily-report.sh`, and the soak report when the soak has ended). Before posting, grep the file for public IPv4s, keys and passwords (`grep -nEi '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|password|secret|token|BEGIN'`; 172.16.* and 172.30.* are fine); if anything matches, do not post, fix the file.
 - Operator-only: plan.env edits after a recreate, image creation, releasing instances.
 
 ## Logging

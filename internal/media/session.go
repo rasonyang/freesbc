@@ -73,8 +73,7 @@ const LearnDelay = 3 * time.Second
 // source (rankSignalled or better, never rankAny) of no higher rank than the
 // latch may take it over. Without it a few stray packets from the exact SDP
 // address would replace a live stream from another port of the same IP for
-// the rest of the call. A stream that is still flowing is never
-// taken over by a same-IP source. Once the latch fell back away from a
+// the rest of the call. Once the latch fell back away from a
 // rankExact source, dest sends to the SDP address (the peer proved it
 // listens there) so an echoing peer cannot make the two sources alternate.
 const LatchFallback = time.Second
@@ -94,9 +93,8 @@ const LatchProbation = 3
 const LatchProbationIdle = 2 * time.Second
 
 // latch tracks the remote endpoint of one UDP stream. An inbound packet
-// that latches fixes where the stream's reverse direction is sent; after
-// that only a better-vouched source (see latchRank) or an authorised
-// relatch moves it (RTP-hijack hardening).
+// that latches fixes where the stream's reverse direction is sent; latchRank
+// says what may move it after that.
 //
 // Addresses are netip values, so the per-packet path allocates nothing.
 type latch struct {
@@ -157,8 +155,6 @@ type candidate struct {
 	last time.Time
 }
 
-// newLatchPair builds one side's RTP and RTCP latches with the same mode
-// and pool policy, the RTCP latch tied to the RTP one (besideRTP).
 func newLatchPair(mode LatchMode, allowLoopback bool, policy DestPolicy) (rtp, rtcp *latch) {
 	rtp = &latch{mode: mode, allowLoopback: allowLoopback, policy: policy}
 	rtcp = &latch{mode: mode, allowLoopback: allowLoopback, policy: policy, rtcp: true, rtpPair: rtp}
@@ -206,11 +202,10 @@ func (l *latch) pinnedOK(ip netip.Addr) bool {
 // to the new address before (or without) its first packet, as it must for
 // a recvonly peer or an IVR that waits to hear audio. The next packet from
 // the new expected IP re-latches as usual. Used only for authorized
-// media-address changes (re-INVITE, a new answer); unsolicited packets
-// still cannot move a latch.
+// media-address changes (re-INVITE, a new answer).
 //
 // An addr with no usable port re-arms the source check only; one whose
-// IP is invalid (an FQDN the caller did not resolve) clears it.
+// IP is invalid clears it.
 func (l *latch) relatch(addr netip.AddrPort) {
 	l.mu.Lock()
 	l.expected = addr.Addr()
@@ -234,12 +229,10 @@ func (l *latch) relatch(addr netip.AddrPort) {
 // and the first packet that latches still overrides the destination, which
 // carries the stream through a NAT that rewrote the port (symmetric RTP).
 //
-// A seed never latches, and once a real packet has latched, SDP does not
-// move it; only a better-vouched source (latchRank) or an authorized
-// re-INVITE does.
+// A seed never latches, and never moves a latch.
 //
 // Only a unicast address is ever installed as a destination (see
-// seedableDestination): the unspecified address (RFC 3264 §8.4 hold),
+// unicastMediaAddr): the unspecified address (RFC 3264 §8.4 hold),
 // multicast, broadcast and link-local addresses are ignored outright, and
 // a loopback address only arms the source check unless the pool allows
 // loopback — otherwise a public client's SDP could make the SBC's media
@@ -591,7 +584,6 @@ type SessionConfig struct {
 // (from SDP) → Start → Close, or automatic teardown on RTP silence,
 // observable via Done. Safe for concurrent use.
 type Session struct {
-	// pools[side] is the pool that side's pair came from (AllocateAcross).
 	pools   [2]*PlanePool
 	pairs   [2]*portPair
 	rtp     [2]*latch
@@ -621,7 +613,6 @@ const (
 	sessClosed
 )
 
-// Stats returns the session's packet counters, per side.
 func (s *Session) Stats() Stats { return s.counters.snapshot() }
 
 // AllocateAcross binds side A from poolA and side B from poolB. This is
@@ -755,7 +746,7 @@ func (s *Session) Relatch(side Side, addr netip.AddrPort) {
 // Valid to call after the session closed.
 func (s *Session) SendTarget(side Side) netip.AddrPort { return s.rtp[side].dest() }
 
-// Done is closed when the session ends (Close or silence timeout).
+// Done is closed when the session ends.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
 // Cause says why the session closed; CloseNone until Done is closed.

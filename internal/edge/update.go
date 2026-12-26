@@ -14,8 +14,7 @@ import (
 var errOfferPending = errors.New("proxy: another offer is pending in this dialog")
 
 // updateExchange is the offer/answer of one UPDATE that carries SDP
-// (RFC 3311). It runs on the re-INVITE helpers (rebuildInDialogOffer,
-// rebuildInDialogAnswer, applyReInvite). A non-2xx answer changes nothing.
+// (RFC 3311). A non-2xx answer changes nothing.
 //
 // In an early dialog the exchange belongs to one fork (fork is set); the
 // session is the one allocated for the INVITE and the fork's state is

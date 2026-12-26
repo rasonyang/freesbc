@@ -46,7 +46,6 @@ type keyedAddr struct {
 	addr  netip.Addr
 }
 
-// ownAddresses are public.ip, public.bind, private.ip and the switch nodes.
 func (c *Config) ownAddresses() []keyedAddr {
 	out := []keyedAddr{{"public.ip", c.Public.IP, c.PublicIP()}}
 	if c.Public.Bind != c.Public.IP {
@@ -62,7 +61,6 @@ func (c *Config) ownAddresses() []keyedAddr {
 	return out
 }
 
-// loopbackPlane is whether the public plane is itself on loopback.
 func (c *Config) loopbackPlane() bool {
 	return c.PublicIP().IsLoopback() || c.PublicBind().IsLoopback()
 }

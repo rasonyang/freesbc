@@ -1,16 +1,5 @@
 package edge
 
-// upstreams_test.go exercises the multi-FreeSWITCH pool end to end: the
-// hash placement of a user's registrations and calls (D1/D5), the dialog
-// record beating that hash once a call is up (D5), and the passive
-// cooldown driving failover on both the REGISTER path (D2/D6) and the
-// INVITE path (D6).
-//
-// The dead node in the failover tests is 192.0.2.1:5060, TEST-NET-1: the
-// UDP socket is bound to 127.0.0.1 and a send to a non-local destination
-// fails immediately with EINVAL, so the failover is triggered
-// deterministically rather than by waiting for a timeout.
-
 import (
 	"fmt"
 	"testing"
@@ -66,11 +55,7 @@ func nodeIndex(t *testing.T, topo *switchPool, name string) int {
 	return -1
 }
 
-// waitForCall waits for the dialog record a 2xx commits. Both INVITE paths
-// relay the final response BEFORE they commit the dialog, so a test that
-// sends the next in-dialog request immediately would race the commit and
-// could be routed by the no-record fallback instead of the record it means
-// to exercise.
+// waitForCall waits for the dialog record a 2xx commits.
 func waitForCall(t *testing.T, h *harness, callID string) dialogRoute {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -188,7 +173,7 @@ func TestUpstreamHashPlacement(t *testing.T) {
 	waitForRelease(t, h)
 }
 
-// TestUpstreamDialogStickiness is the record-beats-hash case (D5), the
+// TestUpstreamDialogStickiness is the record-beats-hash case, the
 // guarantee that a dialog never migrates between switches mid-call.
 //
 // The phone registers through the node its hash names (fs-a), so that is
@@ -254,8 +239,7 @@ func TestUpstreamDialogStickiness(t *testing.T) {
 	}
 
 	// The record the proxy committed for this dialog names fs-b — that is
-	// what the assertions below depend on, so wait for it rather than race
-	// it.
+	// what the assertions below depend on.
 	rec := waitForCall(t, h, fsip.CallID(invite))
 	if rec.privateRemote != addrB {
 		t.Fatalf("dialog PrivateRemote = %q, want fs-b's address %q", rec.privateRemote, addrB)
@@ -330,10 +314,9 @@ func phoneUASBye(t *testing.T, c *client, invite *sip.Request, toTag string) *si
 	return bye
 }
 
-// TestUpstreamRegisterCooldownFailsOver proves the passive penalty (D6) on
+// TestUpstreamRegisterCooldownFailsOver proves the passive penalty on
 // the REGISTER path with the one failure a UDP proxy can see at once: a
-// transport error. fs-a is 192.0.2.1:5060, so the datagram cannot leave
-// the socket; the REGISTER must be carried by fs-b, and fs-a must be
+// transport error. The REGISTER must be carried by fs-b, and fs-a must be
 // cooling afterwards — the next user that hashes to fs-a must start its
 // dial order at fs-b.
 func TestUpstreamRegisterCooldownFailsOver(t *testing.T) {

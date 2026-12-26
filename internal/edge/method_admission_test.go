@@ -11,13 +11,6 @@ import (
 	"github.com/freesbc/freesbc/internal/shield"
 )
 
-// A public request with an unhandled method (PUBLISH or any unknown method,
-// onNoRoute) is answered 405 + Allow only for an admitted source (issue #406):
-// a live registration, a carrier source, or a To tag naming a live dialog.
-// Any other public source gets silence, nothing reaches the switch, the drop
-// counts as method_not_admitted, enters dropSummary, and strikes the source
-// under shield.admission_ban. Requests on the private socket keep the 405.
-
 func buildUnhandled(c *client, method sip.RequestMethod, callID string) *sip.Request {
 	req := sip.NewRequest(method, sip.Uri{User: "1001", Host: "example.com"})
 	from := &sip.FromHeader{Address: sip.Uri{User: "1001", Host: "example.com"}, Params: sip.NewParams()}
@@ -62,7 +55,6 @@ func assert405WithAllow(t *testing.T, what string, res *sip.Response) {
 	}
 }
 
-// method_not_admitted is exported from zero in Metrics.Snapshot().
 func TestMethodNotAdmittedExportedFromZero(t *testing.T) {
 	v, ok := NewMetrics().Snapshot().AdmissionDrops["method_not_admitted"]
 	if !ok || v != 0 {
@@ -106,7 +98,6 @@ func TestUnhandledMethodUnregisteredSourceDropped(t *testing.T) {
 	}
 }
 
-// A live registration source still gets 405 + Allow with no drop or strike.
 func TestUnhandledMethodRegisteredSourceGets405(t *testing.T) {
 	h := startHarnessStrict(t, false, false)
 	phone := newUDPClient(t)
@@ -123,7 +114,6 @@ func TestUnhandledMethodRegisteredSourceGets405(t *testing.T) {
 	}
 }
 
-// A carrier source still gets 405 + Allow with no drop or strike.
 func TestUnhandledMethodCarrierSourceGets405(t *testing.T) {
 	carrier := newUDPClient(t)
 	rig := startCarrierRig(t, fmt.Sprintf("alpha: 127.0.0.1:%d", portOf(carrier.local)), "", nil)
@@ -165,7 +155,6 @@ func TestUnhandledMethodInDialogGets405(t *testing.T) {
 	}
 }
 
-// A switch request on the private socket keeps the 405 + Allow.
 func TestUnhandledMethodSwitchGets405(t *testing.T) {
 	h := startHarnessStrict(t, false, false)
 	ruri := sip.Uri{User: "1001", Host: "127.0.0.1", Port: portOf(h.privateSIP)}
@@ -180,9 +169,6 @@ func TestUnhandledMethodSwitchGets405(t *testing.T) {
 	}
 }
 
-// Repeated method_not_admitted drops ban the source under shield.admission_ban.
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
 func TestUnhandledMethodRepeatedDropsBanSource(t *testing.T) {
 	h := startHarnessStrict(t, false, false)
 	setAdmissionBan(h, "3/5m")

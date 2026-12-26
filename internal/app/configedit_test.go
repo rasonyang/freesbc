@@ -353,7 +353,6 @@ func TestEditProblemsNameLinesOnDisk(t *testing.T) {
 	})
 }
 
-// One edit under a running process is one reload.
 func TestEditReloadsRunningProcessOnce(t *testing.T) {
 	for attempt := 1; ; attempt++ {
 		setPrivate(t, freeUDPPort(t))

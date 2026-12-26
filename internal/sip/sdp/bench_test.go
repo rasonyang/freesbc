@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// Micro-benchmarks for SDP parse and build (issue #109). They run only
-// under -bench.
-
 const benchFP = "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89"
 
 var benchOffers = []struct{ name, body string }{

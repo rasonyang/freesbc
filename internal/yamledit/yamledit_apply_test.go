@@ -19,10 +19,6 @@ func loadExampleYAML(t *testing.T) []byte {
 	return b
 }
 
-// assertLineDiff checks that out differs from in only at the expected line
-// splice: in[:keepPrefixLines] == out[:keepPrefixLines] and
-// in[len(in)-keepSuffixLines:] == out[len(out)-keepSuffixLines:], and the
-// replaced middle equals wantMiddle.
 func assertExactSplice(t *testing.T, in, out []byte, firstChangedLine1, origEndLine1 int, wantMiddle string) {
 	t.Helper()
 	eol := "\n"
@@ -57,7 +53,6 @@ func assertExactSplice(t *testing.T, in, out []byte, firstChangedLine1, origEndL
 	}
 }
 
-// splitLinesPreserve splits s into lines keeping each line's terminator.
 func splitLinesPreserve(s, eol string) []string {
 	var lines []string
 	for len(s) > 0 {
@@ -95,13 +90,11 @@ func TestGoldenExampleYAML(t *testing.T) {
 		// Inserted after line 94 (# client_key:) and before line 95 (# carrier_sources:).
 		assertExactSplice(t, example, out, 95, 94, "    telco: 198.51.100.50:5060\n")
 
-		// Verify semantic diff (invariant 2).
 		want := decodeAny(t, example).(map[string]any)
 		want["edge"].(map[string]any)["carriers"].(map[string]any)["telco"] = "198.51.100.50:5060"
 		if got := decodeAny(t, out); !reflect.DeepEqual(got, want) {
 			t.Fatalf("decoded tree mismatch")
 		}
-		// Idempotent re-apply returns identical input (invariant 3).
 		again, err := Apply(out, Set(KeyPath("edge", "carriers", "telco"), StringValue("198.51.100.50:5060")))
 		if err != nil || !bytes.Equal(again, out) {
 			t.Fatalf("re-apply should be no-op: err=%v", err)
@@ -185,7 +178,6 @@ func TestGoldenExampleYAML(t *testing.T) {
 		if got := decodeAny(t, out); !reflect.DeepEqual(got, want) {
 			t.Fatalf("decoded tree mismatch")
 		}
-		// Deleting again is a no-op.
 		again, err := Apply(out, Delete(KeyPath("edge", "carriers", "carrier-a")))
 		if err != nil || !bytes.Equal(again, out) {
 			t.Fatalf("re-delete should be no-op: err=%v", err)
@@ -240,7 +232,6 @@ func TestGoldenExampleYAML(t *testing.T) {
 		assertExactSplice(t, example, added, 43, 43,
 			"  switch: [10.77.0.10:5060, 10.77.0.11:5060]  # literal IP:port; more than one = hash-user pool\n")
 
-		// Remove first node.
 		remFirst, err := Apply(added, ListRemove(
 			KeyPath("edge", "switch"),
 			String("10.77.0.10:5060"),
@@ -251,7 +242,6 @@ func TestGoldenExampleYAML(t *testing.T) {
 		assertExactSplice(t, example, remFirst, 43, 43,
 			"  switch: [10.77.0.11:5060]  # literal IP:port; more than one = hash-user pool\n")
 
-		// Remove last remaining node -> leaves [].
 		remLast, err := Apply(remFirst, ListRemove(
 			KeyPath("edge", "switch"),
 			String("10.77.0.11:5060"),
@@ -262,7 +252,6 @@ func TestGoldenExampleYAML(t *testing.T) {
 		assertExactSplice(t, example, remLast, 43, 43,
 			"  switch: []  # literal IP:port; more than one = hash-user pool\n")
 
-		// Append back into [].
 		readded, err := Apply(remLast, ListAppend(
 			KeyPath("edge", "switch"),
 			String("10.77.0.10:5060"),
@@ -352,7 +341,6 @@ func TestBlockSequenceAppendAndRemove(t *testing.T) {
 		"    - 10.77.0.11:5060\n" +
 		"  srtp: optional\n")
 
-	// Append to block list.
 	added, err := Apply(src, ListAppend(KeyPath("edge", "switch"), String("10.77.0.12:5060")))
 	if err != nil {
 		t.Fatalf("ListAppend: %v", err)
@@ -374,7 +362,6 @@ func TestBlockSequenceAppendAndRemove(t *testing.T) {
 		t.Fatalf("after removing item 1:\ngot:\n%s\nwant:\n%s", rem1, wantAfterRem1)
 	}
 
-	// Remove remaining two items -> leaves [].
 	remAll, err := Apply(rem1,
 		ListRemove(KeyPath("edge", "switch"), String("10.77.0.11:5060")),
 		ListRemove(KeyPath("edge", "switch"), String("10.77.0.12:5060")),
@@ -482,12 +469,10 @@ func TestEmptyFlowMapOnSeparateLineAndImplicitNullParents(t *testing.T) {
 
 	t.Run("implicit_null_list_append_and_remove", func(t *testing.T) {
 		src := []byte("carrier_sources:\n")
-		// ListRemove on implicit null is a no-op.
 		noop, err := Apply(src, ListRemove(KeyPath("carrier_sources"), String("198.51.100.0/24")))
 		if err != nil || !bytes.Equal(noop, src) {
 			t.Fatalf("ListRemove on implicit null: out=%q err=%v", noop, err)
 		}
-		// ListAppend turns implicit null into a flow list.
 		out, err := Apply(src, ListAppend(KeyPath("carrier_sources"), String("198.51.100.0/24")))
 		if err != nil {
 			t.Fatalf("ListAppend on implicit null: %v", err)
@@ -585,7 +570,6 @@ func TestEmptyFlowMapOnSeparateLineAndImplicitNullParents(t *testing.T) {
 			t.Fatalf("LocateLabel on comment-only: got %+v, %v", loc, err)
 		}
 
-		// Delete of absent key on comment-only document is a no-op.
 		delOut, err := Apply(header, Delete(KeyPath("x")))
 		if err != nil || !bytes.Equal(delOut, header) {
 			t.Fatalf("Delete on comment-only: out=%q err=%v", delOut, err)
@@ -642,9 +626,6 @@ func TestEmptyFlowMapOnSeparateLineAndImplicitNullParents(t *testing.T) {
 }
 
 func TestApplyScalarTableRoundTrip(t *testing.T) {
-	// End-to-end table test from issue #414 "Done when": write each string as
-	// a scalar, as a list item, and as a mapping field via Apply, and decode
-	// back to the exact same string.
 	inputs := []struct {
 		name string
 		val  string

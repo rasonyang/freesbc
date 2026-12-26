@@ -132,14 +132,10 @@ const (
 	legClosed                       // torn down
 )
 
-// setState is the only writer of state and err. The first error recorded
+// The first error recorded
 // wins, and a leg closed before it was established is stamped as failed
 // retroactively, so a caller that wakes on Ready never reads "up" for a
 // leg whose resources are already gone.
-//
-// Callers read err via Err, which waits on ready first — the channel close
-// is the happens-before edge that makes the value visible; the lock is
-// what keeps the write itself from racing a concurrent Close.
 func (l *WebRTCLeg) setState(s legState, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -201,8 +197,7 @@ type WebRTCLegConfig struct {
 	ICEFailedTimeout       time.Duration
 }
 
-// Sentinels classifying how a browser leg failed. Every failure path below
-// wraps one of them, so a caller can tell the cases apart with errors.Is.
+// Sentinels classifying how a browser leg failed.
 var (
 	// ErrWebRTCNotReady is returned by accessors called before the
 	// handshake completes.
@@ -312,7 +307,7 @@ type WebRTCRemote struct {
 	// Setup is the answer's a=setup: "active" (the browser is the DTLS
 	// client, FreeSBC the server — what an answerer to actpass normally
 	// picks) or "passive" (FreeSBC is the client). An absent a=setup
-	// means "active" (RFC 4145 §4). "actpass" and "holdconn" are not
+	// is taken as "active". "actpass" and "holdconn" are not
 	// roles an answer may take, and are refused.
 	Setup string
 	// FingerprintHash/FingerprintValue are the answer's a=fingerprint,
@@ -378,8 +373,8 @@ func (l *WebRTCLeg) SetRemote(r WebRTCRemote) error {
 // reports which.
 func (l *WebRTCLeg) Ready() <-chan struct{} { return l.ready }
 
-// Err returns the establishment error, or nil once the leg is up. It is
-// only meaningful after Ready is closed.
+// Err waits for Ready, then returns the establishment error, or nil when
+// the leg is up.
 func (l *WebRTCLeg) Err() error {
 	<-l.ready
 	return l.loadErr()
@@ -456,16 +451,13 @@ func (l *WebRTCLeg) keep(store func()) bool {
 // ICE connection-state timers for a browser leg. They are explicit rather
 // than pion defaults so the consent-expiry budget is visible here: an
 // ICE-Lite peer is Disconnected after 10 s without a check and Failed 25 s
-// after that (35 s total), matching pion/ice's ICE-Lite defaults and
-// RFC 7675's consent expiry.
+// after that (35 s total), matching pion/ice's ICE-Lite defaults.
 const (
 	iceDisconnectedTimeout = 10 * time.Second
 	iceFailedTimeout       = 25 * time.Second
 )
 
 func (l *WebRTCLeg) establish(ctx context.Context) error {
-	// --- ICE-Lite ---
-	//
 	// A lite agent never sends connectivity checks; it answers them and
 	// lets the full-ICE peer nominate. Host candidates are the only kind
 	// it may offer (RFC 5245 §4.2). The signaling plane advertises the
@@ -529,7 +521,6 @@ func (l *WebRTCLeg) establish(ctx context.Context) error {
 		return fmt.Errorf("%w: ice accept: %w", ErrICEFailed, err)
 	}
 
-	// --- DTLS over the same socket ---
 	dm := newDemux(iceConn)
 	if !l.keep(func() { l.demux, l.srtpEP = dm, dm.srtp }) {
 		_ = dm.Close()
@@ -619,7 +610,6 @@ func (l *WebRTCLeg) establish(ctx context.Context) error {
 		}
 	}
 
-	// --- SRTP keying (RFC 5764 §4.2) ---
 	if err := l.deriveSRTP(dtlsConn); err != nil {
 		return err
 	}
@@ -944,7 +934,7 @@ func (l *WebRTCLeg) Close() error {
 // newICECredentials generates a ufrag/pwd pair of the lengths WebRTC normally
 // uses (4 and 24 characters).
 //
-// These are secrets: an attacker who learns the pwd can answer
+// These are secrets: an attacker who learns the pwd can pass
 // connectivity checks and hijack the media path. They must never be logged
 // at normal levels.
 func newICECredentials() (ufrag, pwd string, err error) {

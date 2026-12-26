@@ -9,18 +9,12 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// maxMessageBody caps a MESSAGE body at the size RFC 3428 §5 tells a
-// sender to stay under (1300 bytes, so a message fits a UDP datagram), so a
-// registered client cannot push large payloads at the switch.
+// maxMessageBody caps a MESSAGE body at the size RFC 3428 §8 tells a sender to
+// keep the whole request under (1300 bytes, so a message fits a UDP datagram),
+// so a registered client cannot push large payloads at the switch.
 const maxMessageBody = 1300
 
-// onMessage proxies a SIP MESSAGE (RFC 3428), the pager-mode instant
-// message. Bodies are untouched.
-//
-//   - A MESSAGE in a dialog (To tag), and any MESSAGE from the switch, goes
-//     to onInDialog.
-//   - A public out-of-dialog MESSAGE must pass admitPublicOutOfDialog and
-//     goes to the switch node hashed from the sender.
+// onMessage proxies a SIP MESSAGE (RFC 3428; docs/design.md §7.8a).
 //
 // The body cap applies to every message the edge would forward, but after
 // admission, so an unregistered source still gets silence.

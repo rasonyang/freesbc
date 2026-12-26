@@ -42,7 +42,7 @@ func TestStoreConcurrentAccess(t *testing.T) {
 	wg.Wait()
 }
 
-// validConfig is a parsed minimal v2 config; each call returns a fresh one.
+// validConfig is a parsed minimal config; each call returns a fresh one.
 func validConfig() *Config {
 	c, err := Parse([]byte(minimalYAML))
 	if err != nil {

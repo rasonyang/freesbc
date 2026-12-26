@@ -39,13 +39,11 @@ type SDESKey struct {
 	Salt  []byte
 }
 
-// String names the suite only, never the key.
 func (k SDESKey) String() string { return "sdes-key{" + string(k.Suite) + "}" }
 
 // GoString keeps %#v from printing the key.
 func (k SDESKey) GoString() string { return k.String() }
 
-// Format redacts the key under every verb.
 func (k SDESKey) Format(f fmt.State, _ rune) { _, _ = fmt.Fprint(f, k.String()) }
 
 // ErrSDESKey is returned for a key that cannot build an SRTP context. It

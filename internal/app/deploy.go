@@ -16,10 +16,8 @@ import (
 	"github.com/freesbc/freesbc/internal/edge"
 )
 
-// certWarnWindow is how close to expiry a leaf draws a warning.
 const certWarnWindow = 30 * 24 * time.Hour
 
-// CheckOptions configures CheckConfig.
 type CheckOptions struct {
 	Path           string
 	Deploy         bool

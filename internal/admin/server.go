@@ -120,8 +120,7 @@ type Deps struct {
 	// Carriers reports the resolution state of each configured carrier.
 	Carriers func() []Carrier
 
-	// Health returns the conditions active right now, with no memory of its
-	// own (the tracker in health.go adds that). Nil reports none.
+	// Health returns the conditions active right now. Nil reports none.
 	Health func() []HealthCondition
 }
 
@@ -140,42 +139,32 @@ type HEPStats struct {
 	Sent, Dropped, WriteErrors, EncodeErrors uint64
 }
 
-// ProxyStats is the edge proxy's operator-visible state. Labels are bounded
-// sets only (SIP method, transport, response class, reason): a Call-ID here
-// would create a permanent time series per call.
+// ProxyStats is the edge proxy's operator-visible state; the help texts in
+// newCollector say what each field counts. Labels are bounded sets only (SIP
+// method, transport, response class, reason): a Call-ID here would create a
+// permanent time series per call.
 type ProxyStats struct {
-	ActiveRegistrations int64 `json:"active_registrations"`
-	// ActiveSubscriptions is the SUBSCRIBE dialogs the edge routes NOTIFYs
-	// for (pending or active).
-	ActiveSubscriptions int64 `json:"active_subscriptions"`
-	ActiveDialogs       int64 `json:"active_dialogs"`
-	// ActiveSessions is the calls holding a session slot (ringing or up),
-	// the number shield.max_sessions caps.
-	ActiveSessions int64 `json:"active_sessions"`
-	// Draining is true while the edge refuses new carrier calls.
+	ActiveRegistrations  int64 `json:"active_registrations"`
+	ActiveSubscriptions  int64 `json:"active_subscriptions"`
+	ActiveDialogs        int64 `json:"active_dialogs"`
+	ActiveSessions       int64 `json:"active_sessions"`
 	Draining             bool  `json:"draining"`
 	ActiveMediaSessions  int64 `json:"active_media_sessions"`
 	ActiveWebRTCSessions int64 `json:"active_webrtc_sessions"`
 
-	RegistrationTotal   uint64 `json:"registration_total"`
-	RegistrationFailure uint64 `json:"registration_failure_total"`
-	// RegisterAuthFailures counts failed REGISTER credential attempts struck
-	// against their source (shield.register_ban).
-	RegisterAuthFailures uint64 `json:"register_auth_failures_total"`
-	// RegisterUnanswered counts REGISTER attempts a switch node left
-	// unanswered; RegisterBreakerRejects the REGISTERs answered 503
-	// locally because every node's breaker was open.
+	RegistrationTotal      uint64 `json:"registration_total"`
+	RegistrationFailure    uint64 `json:"registration_failure_total"`
+	RegisterAuthFailures   uint64 `json:"register_auth_failures_total"`
 	RegisterUnanswered     uint64 `json:"register_unanswered_total"`
 	RegisterBreakerRejects uint64 `json:"register_breaker_rejects_total"`
 
 	RequestsIn   map[string]uint64 `json:"sip_requests_total"`
 	ResponsesOut map[string]uint64 `json:"sip_responses_total"`
 
-	RTPPacketsRx uint64 `json:"rtp_packets_rx_total"`
-	RTPPacketsTx uint64 `json:"rtp_packets_tx_total"`
-	RTPBytesRx   uint64 `json:"rtp_bytes_rx_total"`
-	RTPBytesTx   uint64 `json:"rtp_bytes_tx_total"`
-	// The RTP packets the media latch refused, per plane.
+	RTPPacketsRx       uint64 `json:"rtp_packets_rx_total"`
+	RTPPacketsTx       uint64 `json:"rtp_packets_tx_total"`
+	RTPBytesRx         uint64 `json:"rtp_bytes_rx_total"`
+	RTPBytesTx         uint64 `json:"rtp_bytes_tx_total"`
 	RTPRejectedPublic  uint64 `json:"rtp_packets_rejected_public_total"`
 	RTPRejectedPrivate uint64 `json:"rtp_packets_rejected_private_total"`
 
@@ -184,66 +173,28 @@ type ProxyStats struct {
 	DTLSFailures           uint64 `json:"webrtc_dtls_failure_total"`
 	HandlerPanics          uint64 `json:"sip_handler_panics_total"`
 
-	// ParseFailures counts reads sipgo's parser rejected, by transport (edge
-	// metricTransports).
-	ParseFailures map[string]uint64 `json:"sip_parse_failures_total"`
-
-	// UpgradeFailures counts WebSocket upgrades sipgo rejected, by transport.
+	ParseFailures   map[string]uint64 `json:"sip_parse_failures_total"`
 	UpgradeFailures map[string]uint64 `json:"sip_upgrade_failures_total"`
+	PeerErrors      map[string]uint64 `json:"sip_peer_errors_total"`
 
-	// PeerErrors counts sipgo transport and transaction errors triggered by a
-	// remote peer, by kind (edge peerErrorKindLabels).
-	PeerErrors map[string]uint64 `json:"sip_peer_errors_total"`
-
-	// Public stream connections: open ones by transport, those refused at
-	// accept by reason (edge streamRefusalLabels) and those closed by policy by
-	// reason (edge streamCloseLabels).
 	StreamConnections map[string]int64  `json:"stream_connections"`
 	StreamRefused     map[string]uint64 `json:"stream_refused_total"`
 	StreamClosed      map[string]uint64 `json:"stream_closed_total"`
 
-	// AdmissionDrops counts public requests the edge admission policy dropped
-	// silently, by reason (edge dropReasonLabels).
 	AdmissionDrops map[string]uint64 `json:"admission_drops_total"`
-
-	// StructureDrops counts public requests and responses the edge dropped
-	// silently over a structural cap, by limit.
 	StructureDrops map[string]uint64 `json:"structure_drops_total"`
-
-	// CallsEnded counts confirmed calls that ended, by reason (edge
-	// endReasonLabels).
-	CallsEnded map[string]uint64 `json:"calls_ended_total"`
-
-	// InviteRejects counts final responses the edge itself sent to an
-	// out-of-dialog INVITE, by reason (edge inviteRejectLabels).
-	InviteRejects map[string]uint64 `json:"invite_rejects_total"`
-
-	// InviteFailures counts out-of-dialog INVITEs that ended without a
-	// confirmed dialog, keyed "leg/direction/class".
-	InviteFailures map[string]uint64 `json:"invite_failures_total"`
-
-	// RegisterBindingRejects counts 2xx REGISTER answers that recorded no
-	// binding, by reason (edge bindingRejectLabels).
+	CallsEnded     map[string]uint64 `json:"calls_ended_total"`
+	InviteRejects  map[string]uint64 `json:"invite_rejects_total"`
+	// InviteFailures is keyed "leg/direction/class".
+	InviteFailures         map[string]uint64 `json:"invite_failures_total"`
 	RegisterBindingRejects map[string]uint64 `json:"register_binding_rejected_total"`
+	CredentialMismatches   map[string]uint64 `json:"credential_mismatch_total"`
+	AckMissed              map[string]uint64 `json:"ack_missed_total"`
+	MediaNeverLatched      uint64            `json:"media_never_latched_total"`
 
-	// CredentialMismatches counts public INVITE, MESSAGE and SUBSCRIBE refused
-	// for a credential no binding at the source proved, by method.
-	CredentialMismatches map[string]uint64 `json:"credential_mismatch_total"`
-
-	// AckMissed counts 2xx ACKs that never arrived, by the plane that owed
-	// them (public or private).
-	AckMissed map[string]uint64 `json:"ack_missed_total"`
-	// MediaNeverLatched counts calls whose public leg should have been
-	// sending and had no RTP accepted.
-	MediaNeverLatched uint64 `json:"media_never_latched_total"`
-
-	// CarrierRequests counts carrier-path requests, keyed
-	// "carrier/direction/method" (direction: inbound or outbound).
-	CarrierRequests map[string]uint64 `json:"carrier_requests_total"`
-
-	// CarrierRegistrations is the live switch-to-carrier registrations per
-	// carrier name.
-	CarrierRegistrations map[string]int64 `json:"carrier_registrations"`
+	// CarrierRequests is keyed "carrier/direction/method".
+	CarrierRequests      map[string]uint64 `json:"carrier_requests_total"`
+	CarrierRegistrations map[string]int64  `json:"carrier_registrations"`
 }
 
 // Server is the admin HTTP server. It serves two optional doors from one route
@@ -260,12 +211,12 @@ type Server struct {
 	cfgPath       string // absolute config path (symlinks not resolved), or ""
 	controlSocket string // unix socket path; empty disables the control door
 
-	hosts    *hostPolicy      // accepted Host header values (nil when cfg == nil)
-	limiter  authLimiter      // per-source auth-failure rate limit
-	verified verifiedCreds    // credentials already verified by bcrypt
-	sessions sessionStore     // live cookie sessions
-	audit    auditLog         // auth and drain events
-	health   healthTracker    // active conditions and their history
+	hosts    *hostPolicy // accepted Host header values (nil when cfg == nil)
+	limiter  authLimiter
+	verified verifiedCreds
+	sessions sessionStore
+	audit    auditLog
+	health   healthTracker
 	now      func() time.Time // test seam for the clock; nil is time.Now
 
 	allowUID func(uint32) bool                     // test seam for control-socket uid check; nil is defaultAllowUID
@@ -397,7 +348,6 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 	}
 
-	// The tracker runs with or without an admin: section.
 	hctx, hcancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -523,7 +473,6 @@ func (s *Server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
 		ip := remoteIP(r)
 		slot, ok, first := s.limiter.reserve(ip, s.clock())
 		if !ok {
-			// Every 429 counts.
 			s.audit.count(AuditResultRateLimited)
 			if first {
 				s.audit.record(AuditLoginLimited, ip, AuditResultRateLimited)
@@ -772,7 +721,7 @@ func remoteIP(r *http.Request) string {
 
 // recoverMW turns a handler panic into a 500 and logs the stack, which never
 // reaches the client. It also sets the security headers on every response,
-// errors included; the UI-only Content-Security-Policy stays in handleUI.
+// errors included.
 // Cache-Control: no-store is there because /api/config/raw carries the admin
 // password hash, which does not belong in a browser's on-disk cache. /healthz
 // is exempt: it is static and load balancers poll it.

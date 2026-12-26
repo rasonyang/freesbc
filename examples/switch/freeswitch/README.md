@@ -150,7 +150,7 @@ FreeSBC delivers every carrier request to `10.77.0.10:5080`, so it lands in the 
 <action application="hangup" data="${originate_disposition}"/>
 ```
 
-FreeSBC never retries on another carrier; the `|` does it: when `carrier-b` answers `503`, FreeSBC relays it and FreeSWITCH moves on to `carrier-a`.
+FreeSBC never retries on another carrier; the `|` does it: when `carrier-a` answers `503`, FreeSBC relays it and FreeSWITCH moves on to `carrier-b`.
 
 `00_freesbc_outbound.xml` lives in the `default` context (reached only by authenticated users, whose `user_context` is `default`) and is named so it sorts before the stock `01_example.com.xml`. Its number pattern is an allowlist; narrow it to what you sell.
 

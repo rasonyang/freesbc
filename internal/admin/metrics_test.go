@@ -13,8 +13,6 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// testServerWithMetrics returns a test server whose Deps are overridden with
-// known values for exercising /metrics exposition.
 func testServerWithMetrics(t *testing.T, activeCalls, portsInUse, portsTotal int, shield ShieldStats) *Server {
 	t.Helper()
 	deps := emptyDeps()
@@ -25,7 +23,6 @@ func testServerWithMetrics(t *testing.T, activeCalls, portsInUse, portsTotal int
 }
 
 func TestMetricsExposition(t *testing.T) {
-	// deps with known values
 	s := testServerWithMetrics(t /*activeCalls*/, 3 /*ports*/, 2, 4,
 		ShieldStats{DropsByReason: map[string]int64{"rate": 7, "scanner": 0, "banned": 0},
 			BansByKind:            map[string]int{"ip": 4, "udp_ip": 0},
@@ -50,8 +47,6 @@ func TestMetricsExposition(t *testing.T) {
 	}
 }
 
-// The stream connection gauge and its refusal and close counters render one
-// series per transport and reason, zeros included.
 func TestMetricsStreamConnections(t *testing.T) {
 	deps := emptyDeps()
 	deps.Proxy = func() ProxyStats {
@@ -114,8 +109,6 @@ func TestMetricsCallEndAndRejectCounters(t *testing.T) {
 	}
 }
 
-// freesbc_edge_structure_drops_total renders one series per limit, zeros
-// included.
 func TestMetricsStructureDrops(t *testing.T) {
 	deps := emptyDeps()
 	deps.Proxy = func() ProxyStats {
@@ -147,7 +140,6 @@ func TestMetricsMediaNeverLatched(t *testing.T) {
 	}
 }
 
-// freesbc_edge_ack_missed_total exports both planes, including from zero.
 func TestMetricsAckMissedCounters(t *testing.T) {
 	deps := emptyDeps()
 	deps.Proxy = func() ProxyStats {
@@ -191,8 +183,6 @@ func TestMetricsTLSCertExpiry(t *testing.T) {
 	}
 }
 
-// The config reload gauges are exported when Deps.Reload is wired and
-// absent when it is not.
 func TestMetricsConfigReload(t *testing.T) {
 	deps := emptyDeps()
 	deps.Reload = func() config.ReloadStatus {
@@ -217,9 +207,6 @@ func TestMetricsConfigReload(t *testing.T) {
 	}
 }
 
-// The process collector is registered next to the Go collector. Its series
-// beyond process_start_time_seconds are Linux-only, so only that one is
-// required everywhere.
 func TestMetricsProcessCollector(t *testing.T) {
 	str := string(authGET(t, testServer(t), "/metrics"))
 	for _, want := range []string{"go_goroutines", "process_start_time_seconds"} {
@@ -272,7 +259,6 @@ func TestPprofOnNeedsAuth(t *testing.T) {
 	}
 }
 
-// The HEP counters render only when the mirror is configured.
 func TestMetricsHEP(t *testing.T) {
 	deps := emptyDeps()
 	if body := string(authGET(t, newTestServer(t, deps), "/metrics")); strings.Contains(body, "freesbc_hep_") {
@@ -293,8 +279,6 @@ func TestMetricsHEP(t *testing.T) {
 	}
 }
 
-// The WebSocket upgrade failure counter is exported per transport from
-// ProxyStats.
 func TestMetricsUpgradeFailures(t *testing.T) {
 	deps := emptyDeps()
 	deps.Proxy = func() ProxyStats {
@@ -311,8 +295,6 @@ func TestMetricsUpgradeFailures(t *testing.T) {
 	}
 }
 
-// The peer-triggered sipgo error counter is exported per kind from ProxyStats,
-// including zero values.
 func TestMetricsPeerErrors(t *testing.T) {
 	deps := emptyDeps()
 	deps.Proxy = func() ProxyStats {
@@ -338,7 +320,6 @@ func TestMetricsPeerErrors(t *testing.T) {
 	}
 }
 
-// freesbc_rtp_packets_rejected_total exports both planes, including from zero.
 func TestMetricsRTPRejectedCounters(t *testing.T) {
 	for name, st := range map[string]ProxyStats{
 		"zero":  {},
@@ -362,8 +343,6 @@ func TestMetricsRTPRejectedCounters(t *testing.T) {
 	}
 }
 
-// freesbc_edge_admission_drops_total exports every reason from ProxyStats,
-// including zero values.
 func TestMetricsAdmissionDrops(t *testing.T) {
 	deps := emptyDeps()
 	deps.Proxy = func() ProxyStats {

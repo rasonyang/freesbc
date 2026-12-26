@@ -26,9 +26,7 @@ const (
 	// and every early dialog the far side opens (one per To tag, see
 	// earlyFork) hangs off this one record.
 	dialogEarly dialogState = iota
-	// dialogConfirmed: a 2xx was accepted. The record now names exactly one
-	// dialog (Call-ID, the caller's tag and the answering fork's tag), and
-	// in-dialog requests carrying those identifiers are routed by it.
+	// dialogConfirmed: a 2xx was accepted.
 	dialogConfirmed
 	// dialogEnded: terminal. The media session is closed and the record is
 	// out of the table. Every later end() is a no-op, which makes the
@@ -36,42 +34,23 @@ const (
 	dialogEnded
 )
 
-// endReason is why a confirmed call ended. The first end() to win the
-// dialog's state transition records its reason; the set is fixed, so it is
-// a bounded metric label and a stable log value.
+// endReason is why a confirmed call ended (docs/design.md §7.7). The first
+// end() to win the dialog's state transition records its reason; the set is
+// fixed, so it is a bounded metric label and a stable log value.
 type endReason int
 
 const (
-	// endByeCaller, endByeCallee: a BYE from that side was accepted.
 	endByeCaller endReason = iota
 	endByeCallee
-	// endByeUnanswered: a BYE was relayed but the far side never answered
-	// it, so FreeSBC ended the dialog and re-sent the BYE itself.
 	endByeUnanswered
-	// endRTPSilence: the media silence watchdog fired.
 	endRTPSilence
-	// endDTLSFailure: the WebRTC leg failed to establish (ICE, DTLS or
-	// fingerprint).
 	endDTLSFailure
-	// endICEFailed: an established WebRTC leg's ICE agent entered Failed.
 	endICEFailed
-	// endReinviteRefused: a re-INVITE 2xx whose answer could not be anchored.
 	endReinviteRefused
-	// endAnswerTimeout: the answer to a delayed offer never arrived.
 	endAnswerTimeout
-	// endAnswerUnusable: the answer to a delayed offer (in an ACK or PRACK),
-	// or to an UPDATE, could not be anchored.
 	endAnswerUnusable
-	// endMediaFault: the media session closed for another reason (a relay
-	// goroutine panicked).
 	endMediaFault
-	// endShutdown: the process is shutting down (byeOnShutdown sends both
-	// ends a BYE; closeAll ends the rest without one).
 	endShutdown
-	// endAckTimeout: the caller's ACK for the 2xx never arrived (ack.go).
-	// Either the callee gave up first and sent its BYE while the ACK was
-	// still owed (terminated by the callee), or FreeSBC's own backstop
-	// fired (terminated by the proxy).
 	endAckTimeout
 	numEndReasons
 )
@@ -195,11 +174,6 @@ func (o *sdpOrigin) next() (id, version uint64) {
 // earlyFork is one early dialog the far side opened on the INVITE FreeSBC
 // forwarded, identified by the To tag its responses carry (RFC 3261
 // §12.1.2, §13.2.2.4).
-//
-// Each fork's answer is its own (RFC 3264 §6). A later response on the same
-// fork that restates the answer gets the SAME body again; a response on
-// another fork is negotiated afresh, and the anchored media follows whichever
-// fork answered last and, once one of them sends a 2xx, that one.
 type earlyFork struct {
 	answer []byte
 	codecs []sdp.Codec
@@ -229,12 +203,8 @@ type earlyFork struct {
 }
 
 // dialog is one proxied call, from the first forwarded INVITE to the
-// teardown of its media.
-//
-// The endpoints, not the proxy, own the dialog on the wire, so this record
-// holds only what the proxy needs. Every mutable field is guarded by the
-// owning table's mutex; the record is never mutated directly outside this
-// file.
+// teardown of its media. Every mutable field is guarded by the owning table's
+// mutex.
 type dialog struct {
 	tab    *dialogTable
 	callID string
@@ -273,7 +243,7 @@ type dialog struct {
 	srtp srtpPolicy
 
 	// cancelled is set, synchronously, the moment the caller's CANCEL (or
-	// the INVITE backstop) gives up on the call. From then on no 2xx may
+	// FreeSBC itself) gives up on the call. From then on no 2xx may
 	// confirm the record: sipgo answers the caller 487 as soon as the
 	// OnCancel hook returns, so a 2xx relayed after that would confirm a
 	// call the caller has already been told is over. callerGone says the
@@ -289,11 +259,10 @@ type dialog struct {
 	callerURI, calleeURI sip.Uri
 	cseq                 [2]uint32
 
-	// confirmedAt is the admin call list's start time.
 	confirmedAt time.Time
 
-	// media is the anchored session. It is attached once, right after the
-	// record is created, and then only closed — never replaced.
+	// media is the anchored session. It is attached once, and then only
+	// closed — never replaced.
 	media *mediaSession
 
 	// forks holds the early dialogs by To tag, and applied names the one
@@ -323,9 +292,7 @@ type dialog struct {
 	updateOffers, reInviteOffers int
 
 	// owed is the answer FreeSBC still owes the callee in an offerless
-	// exchange (offerless.go): the callee's offer was relayed to the
-	// caller, and the caller's answer arrives in the ACK (or, for an offer
-	// in a reliable 18x, the PRACK). At most one is outstanding, and while
+	// exchange (offerless.go). At most one is outstanding, and while
 	// it is no other offer is forwarded in the dialog.
 	owed *owedAnswer
 	// ack is the 2xx ACK still owed (ack.go); nil once it arrived.
@@ -613,7 +580,8 @@ type CallRecord struct {
 	// ID identifies the dialog: "edge:" + Call-ID + ";" + caller tag.
 	ID     string
 	CallID string
-	// From/To are the planes the caller and the callee are on.
+	// From/To are the caller's and the callee's ends: planes, or for a carrier
+	// call the carrier and the switch node.
 	From, To      string
 	StartUnixNano int64
 	// Public and Private are where the call's media goes now, per side.
@@ -794,16 +762,12 @@ func (d *dialog) carrierName() string {
 	return d.carrier
 }
 
-// tags returns the dialog's caller and callee tags. The callee tag is
-// empty while the dialog is early.
 func (d *dialog) tags() (caller, callee string) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
 	return d.callerTag, d.calleeTag
 }
 
-// noteRelaxedNotify reports whether this is the first NOTIFY routed to this
-// dialog by Call-ID alone.
 func (d *dialog) noteRelaxedNotify() (first bool) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -840,8 +804,9 @@ func (d *dialog) endUpdateOffer() {
 	d.tab.mu.Unlock()
 }
 
-// beginReInviteOffer registers a re-INVITE offer, and reports false while
-// an UPDATE offer is pending. Every true is paired with endReInviteOffer.
+// beginReInviteOffer registers a re-INVITE offer, and reports false while an
+// UPDATE offer or an owed answer is pending. Every true is paired with
+// endReInviteOffer.
 func (d *dialog) beginReInviteOffer() bool {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -946,8 +911,6 @@ func (d *dialog) setForkRoute(tag string, r dialogRoute) {
 	f.route, f.routed = r, true
 }
 
-// setForkTo records the To address the switch put on a tagged response of
-// the early dialog tagged tag.
 func (d *dialog) setForkTo(tag string, u sip.Uri) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -976,8 +939,6 @@ func (d *dialog) forkMedia(f *earlyFork) (remote, rtcp netip.AddrPort, codecs []
 	return f.remote, f.rtcp, f.codecs
 }
 
-// nextForkOrigin is the o= identity for a body built for the caller on
-// behalf of one fork.
 func (d *dialog) nextForkOrigin(f *earlyFork) (id, version uint64) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -1078,11 +1039,11 @@ const (
 	// cancelByCaller: the caller's CANCEL matched its INVITE's server
 	// transaction, which sipgo has therefore already finalised (487).
 	cancelByCaller cancelReason = iota
-	// cancelOrphan: a CANCEL sipgo could not match, found by Call-ID and
-	// From tag. It only acts on an attempt actually in flight.
+	// cancelOrphan: a CANCEL sipgo could not match. It only acts on an
+	// attempt actually in flight.
 	cancelOrphan
-	// cancelBackstop: the INVITE's own budget ran out; the caller is still
-	// waiting for a final response.
+	// cancelBackstop: FreeSBC gives up itself; the caller is still waiting
+	// for a final response.
 	cancelBackstop
 )
 
@@ -1096,8 +1057,7 @@ func (d *dialog) cancelSeries(why cancelReason) (a *inviteAttempt, sendNow bool)
 	defer d.tab.mu.Unlock()
 	a = d.inFlight
 	if a == nil && why == cancelOrphan {
-		// Nothing in flight: an orphan CANCEL between two attempts has
-		// nothing to act on, and must not end the series.
+		// Nothing in flight to act on: it must not end the series.
 		return nil, false
 	}
 	d.cancelled = true

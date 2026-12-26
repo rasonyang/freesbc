@@ -34,7 +34,7 @@ rtp: 20000-29999             # one range, allocated independently per bind IP (h
 # One private socket, no key of its own: private.ip:5060 (the public udp socket itself,
 # private.ip:<listen.udp>, when private.ip equals public.bind).
 # The switch sends everything there:
-#   - proxied REGISTER / calls to clients   (Request-URI carries ;fsbc=<token>)
+#   - calls to clients                      (Request-URI carries ;fsbc=<token>)
 #   - carrier REGISTER / INVITE / OPTIONS   (outbound proxy; Request-URI host
 #                                            is a carrier below)
 # Carrier accounts, line selection and failover live on the switch.
@@ -57,7 +57,7 @@ edge:
     tcp: 5060                # SIP/TCP; shares the number with udp, they are separate sockets
     # tls: 5061              # SIP/TLS (sips); needs tls
     # wss: 443               # enables WebRTC (ICE-Lite, DTLS-SRTP, rtcp-mux); needs tls
-    # ws: 8080               # plaintext WebSocket, development only
+    # ws: 8080               # plaintext WebSocket: a TLS proxy on this host, or development
 
   # --- Making srtp real -----------------------------------------------------
   # SDES keys travel in the SDP, so `srtp` does nothing for a client whose

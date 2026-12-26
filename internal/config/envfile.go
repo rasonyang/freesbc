@@ -61,7 +61,7 @@ func ParseEnvFile(data []byte) (map[string]string, error) {
 }
 
 // LookupWithEnv returns a lookup that checks overlay first and falls back to
-// base (os.LookupEnv when nil). It never calls os.Setenv.
+// base (os.LookupEnv when nil).
 func LookupWithEnv(overlay map[string]string, base func(string) (string, bool)) func(string) (string, bool) {
 	if base == nil {
 		base = os.LookupEnv

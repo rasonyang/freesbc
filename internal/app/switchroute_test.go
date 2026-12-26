@@ -114,8 +114,6 @@ func TestSwitchRouteWarnings(t *testing.T) {
 	}
 }
 
-// The warning is in the report, so it shows when another check fails; it adds
-// no error of its own, hides ${VAR} values and needs --local-addresses.
 func TestCheckDeploySwitchRouteWarningInReport(t *testing.T) {
 	cfg, err := config.ParseWithEnv([]byte(`
 public: { ip: 203.0.113.7, bind: 192.0.2.10 }
@@ -169,8 +167,6 @@ edge:
 	}
 }
 
-// The check asks the kernel for a source address without sending the switch
-// anything.
 func TestPrivateIPTowardSendsNoPacket(t *testing.T) {
 	sw, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {

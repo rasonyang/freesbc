@@ -4,7 +4,7 @@ Minimal, copy-pasteable configurations for the switch behind FreeSBC. They are i
 
 | Switch | Files | Verified |
 |---|---|---|
-| [FreeSWITCH](freeswitch/README.md) | `freesbc-vars.xml`, two sofia profiles, two gateways, two dialplan files | 1.10.12, stock `vanilla` config, in Docker by [`freeswitch/test/run.sh`](freeswitch/test/run.sh) |
+| [FreeSWITCH](freeswitch/README.md) | `freesbc-vars.xml`, `acl.conf.xml`, two sofia profiles, two gateways, three dialplan files | 1.10.12, stock `vanilla` config, in Docker by [`freeswitch/test/run.sh`](freeswitch/test/run.sh) |
 | [Asterisk](asterisk/README.md) | `pjsip.conf`, `extensions.conf`, `acl.conf` | 23.5.0, stock modules, in Docker by [`asterisk/test/run.sh`](asterisk/test/run.sh) |
 
 Each README lists what was exercised and what was not.

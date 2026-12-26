@@ -1,8 +1,5 @@
 package edge
 
-// Regression tests for the edge security plane and handler umbrella
-// (issue #42).
-
 import (
 	"bytes"
 	"fmt"
@@ -33,8 +30,6 @@ func (f *auditRecordTx) Respond(res *sip.Response) error {
 	return nil
 }
 
-// auditRawRequest writes a raw SIP request from c to the proxy's public
-// UDP listener.
 func auditRawRequest(t *testing.T, c *net.UDPConn, dst string, msg string) {
 	t.Helper()
 	addr, err := net.ResolveUDPAddr("udp", dst)

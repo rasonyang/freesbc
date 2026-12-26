@@ -28,16 +28,12 @@ type Scalar struct {
 	b    bool
 }
 
-// String returns a string Scalar.
 func String(v string) Scalar { return Scalar{kind: scalarString, s: v} }
 
-// Int returns an integer Scalar.
 func Int(v int) Scalar { return Scalar{kind: scalarInt, i: int64(v)} }
 
-// Int64 returns an int64 Scalar.
 func Int64(v int64) Scalar { return Scalar{kind: scalarInt, i: v} }
 
-// Bool returns a boolean Scalar.
 func Bool(v bool) Scalar { return Scalar{kind: scalarBool, b: v} }
 
 // Field is one ordered key-value entry in a block mapping Value.
@@ -63,13 +59,10 @@ type Value struct {
 	items  []Scalar
 }
 
-// ScalarValue wraps a Scalar as a Value.
 func ScalarValue(s Scalar) Value { return Value{kind: valueScalar, scalar: s} }
 
-// StringValue returns a string scalar Value.
 func StringValue(v string) Value { return ScalarValue(String(v)) }
 
-// IntValue returns an integer scalar Value.
 func IntValue(v int) Value { return ScalarValue(Int(v)) }
 
 // MappingValue returns a block mapping Value with fields in the given order.

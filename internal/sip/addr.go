@@ -96,7 +96,7 @@ func sameAddr(a, b string) bool {
 }
 
 // DefaultPort is the conventional port for a transport, used when a Via or
-// a configured peer address omits one: RFC 3261 §19.1.2 and RFC 3263 §4.1
+// a configured peer address omits one: RFC 3261 §19.1.2 and RFC 3263 §4.2
 // give 5061 to TLS and 5060 to UDP and TCP, and RFC 7118 §5 puts
 // SIP-over-WebSocket on the HTTP ports: 80 for ws and 443 for wss.
 func DefaultPort(transport string) int {

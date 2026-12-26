@@ -13,13 +13,6 @@ import (
 	"github.com/freesbc/freesbc/internal/sip/sdp"
 )
 
-// Where a call's media went, and a public leg that never sent any (issue
-// #410): the addresses in the "call ended" line and in Server.Calls, and the
-// media watch (mediawatch.go).
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
-
 // testMediaWait replaces mediaWatchWait: long enough for a call to be set up
 // and changed well inside it.
 const testMediaWait = 500 * time.Millisecond
@@ -163,7 +156,7 @@ func TestCallAddressesOfRefusedSeed(t *testing.T) {
 }
 
 // A public leg that never sends: one Warn, one count, and a "call ended" line
-// whose targets are still the seeds. The new keys follow the old ones.
+// whose targets are still the seeds.
 func TestSilentPublicLegIsReportedOnce(t *testing.T) {
 	r, rec := watchedRig(t)
 	callID := fsip.CallID(r.invite)
@@ -216,8 +209,6 @@ func sdpHeld(port int) string {
 	return strings.Replace(phoneOfferSDP(port), "c=IN IP4 127.0.0.1", "c=IN IP4 0.0.0.0", 1)
 }
 
-// switchAnswers makes the switch answer a re-INVITE with code and body, and
-// an UPDATE with body.
 func (r *updRig) switchAnswers(code int, body string) {
 	answer := func(req *sip.Request, tx sip.ServerTransaction) {
 		var b []byte
@@ -592,7 +583,6 @@ func TestNoWarnForSlowBrowser(t *testing.T) {
 	noWarn(t, h, rec, callID)
 }
 
-// talks judges a side by its direction and the hold address.
 func TestTalks(t *testing.T) {
 	browser := newFakeBrowser(t, "active")
 	for name, c := range map[string]struct {

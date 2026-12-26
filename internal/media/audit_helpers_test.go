@@ -16,11 +16,8 @@ import (
 	"github.com/pion/logging"
 )
 
-// Audit test port plan: every audit test in this package draws from
-// 24000-24999, which no pre-existing suite in the repository uses.
-
 // auditPool builds a loopback-bound pool whose range can be changed at
-// runtime, standing in for a hot-reloaded rtp port range.
+// runtime.
 type auditPool struct {
 	*PlanePool
 	lo, hi atomic.Int32

@@ -13,8 +13,7 @@ import (
 // Carrier path on the shared socket (issue #320): the carrier is a public
 // party at 127.0.0.1, the switch at 127.0.0.2 with its client port and its
 // carrier port, and the one socket is 127.0.0.1:<udp> with public.ip
-// 203.0.113.7. Timing-based over real UDP loopback: re-run once before
-// treating a flake as failure.
+// 203.0.113.7.
 
 type sharedCarrierRig struct {
 	*harness
@@ -98,8 +97,7 @@ func runSharedCarrierInbound(t *testing.T, byeBySwitch bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// One pair per leg, two per call, on the shared address (the layout the
-	// owner chose; change here if that ever changes).
+	// One pair per leg, two per call, on the shared address.
 	if n := portsInUse(rig.harness); n != 2 || answer.Audio.Port == upstream.Audio.Port {
 		t.Errorf("pairs in use = %d, ports %d/%d; want two distinct pairs", n, answer.Audio.Port, upstream.Audio.Port)
 	}

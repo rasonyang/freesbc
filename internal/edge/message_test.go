@@ -9,11 +9,6 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// Tests for MESSAGE through the edge proxy (issue #112): pager-mode instant
-// messages go between a registered client and the switch in both
-// directions, out of dialog or inside a call, with a 1300-byte body cap.
-
-// buildMessage builds an out-of-dialog MESSAGE from c.
 func (c *client) buildMessage(from, to, body string) *sip.Request {
 	req := sip.NewRequest(sip.MESSAGE, sip.Uri{User: to, Host: "example.com"})
 	f := &sip.FromHeader{Address: sip.Uri{User: from, Host: "example.com"}, Params: sip.NewParams()}

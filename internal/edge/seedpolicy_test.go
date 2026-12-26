@@ -14,18 +14,8 @@ import (
 	"github.com/freesbc/freesbc/internal/media"
 )
 
-// Seed policy (issue #290): before a side latches, the SBC sends to the
-// address the far end wrote in its SDP only within limits. A registered
-// client's media goes to the IP its signalling came from, at the SDP port;
-// a carrier keeps its SDP address minus the classes that cannot be a
-// carrier's media. Observed through Session.SendTarget and, where the
-// destination is on loopback, through real packets.
-//
 // The strict harness (no edge.carrier_sources) plus a registration makes
 // 127.0.0.1 a client; the carrier rigs make it a carrier.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
 
 // natOfferSDP is phoneOfferSDP with a c= line naming ip: a phone behind NAT
 // writing its private address, or a client writing someone else's.
@@ -294,7 +284,6 @@ func TestCarrierInboundOfferSeedClamped(t *testing.T) {
 	}
 }
 
-// A carrier answering the switch's call is clamped the same way.
 func TestCarrierOutboundAnswerSeedClamped(t *testing.T) {
 	cport := freePort(t)
 	carrier := startFakeSwitch(t, fmt.Sprintf("127.0.0.1:%d", cport))

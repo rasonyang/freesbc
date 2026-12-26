@@ -65,7 +65,6 @@ arch=$(docker version -f '{{.Server.Arch}}' 2>/dev/null); arch=${arch:-arm64}
 rm -rf "$WORK"; mkdir -p "$WORK"; cd "$WORK" || exit 1
 (cd "$REPO" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o "$WORK/freesbc" ./cmd/freesbc) || exit 1
 
-# --- configs --------------------------------------------------------------
 docker create --name $P-tmp "$IMG" >/dev/null && docker cp $P-tmp:/etc/asterisk base && docker rm $P-tmp >/dev/null
 for n in sw cli cliB carA carB; do
   cp -r base $n
@@ -319,7 +318,6 @@ exten => _X.,1,Dial(PJSIP/${EXTEN}@fsbc,10)
  same => n,Hangup()
 Y
 
-# --- topology -------------------------------------------------------------
 docker network create --subnet 198.18.0.0/24 $P-pub >/dev/null
 docker network create --subnet 10.78.0.0/24 $P-priv >/dev/null
 ast() { docker run -d --name $P-$1 --network $2 --ip $3 -v "$WORK/$4:/etc/asterisk" --entrypoint asterisk "$IMG" -f -vvv >/dev/null; }
@@ -426,7 +424,6 @@ rx cli 'channel originate Local/600@spoof extension s@tone' >/dev/null; sleep 7
 check "client forged X-FreeSBC-Carrier (sent on the wire)" has cli 'X-FreeSBC-Carrier: carrier-a'
 check "  ... FreeSBC stripped it: the switch never ran from-carrier for it" bash -c "! docker logs $P-sw 2>&1 | grep -q 'Executing \[600@from-carrier'"
 
-# --- limits ---------------------------------------------------------------
 # Per-user concurrent-call limit (extensions.conf, [from-clients]): at most 3 calls per
 # authenticated endpoint, the 4th gets Busy(). The key is the endpoint Asterisk
 # authenticated (${CHANNEL(endpoint)}), never the From user. "grp" reads the dialplan's

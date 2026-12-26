@@ -30,12 +30,6 @@ import (
 // derived from, and puts the fake switch on 127.0.0.2 so its datagrams have a
 // source IP of their own. public.ip is 203.0.113.7, as on a real 1:1 NAT, so
 // the advertised addresses of the two sides differ on the same port.
-//
-// 127.0.0.2 and 127.0.0.3 are loopback aliases on Linux; macOS has only
-// 127.0.0.1 until `sudo ifconfig lo0 alias 127.0.0.2 up`. Without an alias
-// these tests skip, as TestAuditMED006LooseLatchFirstPacketHijack does.
-// Timing-based over real UDP loopback: re-run once before treating a flake as
-// failure.
 
 // requireLoopbackAlias skips the test unless ip can be bound.
 func requireLoopbackAlias(t *testing.T, ip string) {
@@ -94,7 +88,6 @@ func listenRTPOn(t *testing.T, ip string, port int) *net.UDPConn {
 	return c
 }
 
-// rawOptions is an OPTIONS the way a scanner or a switch keep-alive writes it.
 func sharedOptions(target, from string, port int) []byte {
 	return []byte(fmt.Sprintf("OPTIONS sip:%s SIP/2.0\r\n"+
 		"Via: SIP/2.0/UDP %s:%d;branch=z9hG4bK%d\r\n"+
@@ -171,9 +164,6 @@ func TestSharedSocketClassifiesBySourceIP(t *testing.T) {
 	}
 }
 
-// A public out-of-dialog INVITE from an unknown source gets the usual silent
-// drop and never reaches the switch; so does one sent from the switch's UDP
-// port number at a non-switch IP.
 func TestSharedSocketUnknownSourceInviteDropped(t *testing.T) {
 	h := startHarnessShared(t, "")
 	pub, _ := net.ResolveUDPAddr("udp", h.publicUDP)
@@ -433,7 +423,6 @@ func TestSharedSocketSwitchCallsClient(t *testing.T) {
 	waitForRelease(t, h)
 }
 
-// CANCEL from the phone reaches the switch over the shared socket.
 func TestSharedSocketCancel(t *testing.T) {
 	h := startHarnessShared(t, harnessCarrierSources)
 	phone := newUDPClient(t)
@@ -621,8 +610,6 @@ func TestSharedSocketSessionLimitAndPorts(t *testing.T) {
 	}
 }
 
-// Config says shared only for an equal pair of addresses; the harness's
-// separate-address config keeps it false.
 func TestSharedSocketConfigFlagFalseForSeparateAddresses(t *testing.T) {
 	h := startHarness(t, false)
 	if h.store.Current().SharedSocket() {

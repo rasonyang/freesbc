@@ -23,9 +23,6 @@ import (
 	"github.com/freesbc/freesbc/internal/shield"
 )
 
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
-
 // canary stands in for a credential in a message that fails to parse: it
 // must never appear in a log record.
 const canary = "CANARY-SECRET-7f3a"
@@ -223,7 +220,7 @@ func TestMalformedFloodIsRateLimitedBeforeParse(t *testing.T) {
 
 // A parsable request costs exactly one token end to end: a bucket of 10
 // admits 10 OPTIONS past the rate limit and drops the 11th. A double charge
-// would stop at 5. The source is unregistered, so since #188 the 10 are
+// would stop at 5. The source is unregistered, so the 10 are
 // dropped by admission (no response) instead of answered; the rate drop
 // count is what proves the single charge.
 func TestParsableRequestCostsOneToken(t *testing.T) {
@@ -289,7 +286,6 @@ func rawWSFrame(payload []byte) []byte {
 	return f
 }
 
-// One malformed WS (or WSS) frame is counted once and never logged.
 func TestMalformedWSFrameNotLogged(t *testing.T) {
 	for _, secure := range []bool{false, true} {
 		name := "ws"

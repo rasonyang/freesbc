@@ -75,9 +75,6 @@ func TestInFlightInviteCannotAllocateAfterShutdown(t *testing.T) {
 // call to the switch and the switch's call to a carrier, four ends in all.
 // Every end answers, so Run returns before shutdownByeWait, and each BYE has
 // arrived by the time Run returns, that is before the sockets closed.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
 func TestShutdownSendsByeToBothEndsOfEveryCall(t *testing.T) {
 	o, rec := startOutboundRigRec(t)
 	h := o.harness
@@ -174,9 +171,6 @@ func TestShutdownSendsByeToBothEndsOfEveryCall(t *testing.T) {
 // A far end that never answers the shutdown BYE holds the stop for
 // shutdownByeWait, not for the BYE transaction's own 5 s. The BYEs still go
 // out.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
 func TestShutdownByeWaitIsBounded(t *testing.T) {
 	h := startHarness(t, false)
 	h.srv.byeWait.Store(int64(shutdownByeWait)) // the harness shortens it

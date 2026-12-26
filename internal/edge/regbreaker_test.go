@@ -1,9 +1,5 @@
 package edge
 
-// regbreaker_test.go covers the per-node REGISTER circuit breaker (issue
-// #182): a switch node that answered nothing registerBreakerThreshold times
-// in a row is no longer dialed for a REGISTER until its window passes.
-//
 // The unanswered attempts are produced the deterministic way the failover
 // tests do (see startHarnessSwitches): a dead node address fails the send
 // at once, so no test waits out registerTimeout. The breaker counts that

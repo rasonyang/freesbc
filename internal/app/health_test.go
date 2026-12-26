@@ -23,7 +23,6 @@ func newTestHealth() (*healthSource, *healthClock) {
 	return &healthSource{now: clk.now}, clk
 }
 
-// find returns the condition with the given id.
 func find(t *testing.T, conds []admin.HealthCondition, id string) (admin.HealthCondition, bool) {
 	t.Helper()
 	for _, c := range conds {
@@ -86,9 +85,6 @@ func TestHealthSwitchCooldown(t *testing.T) {
 		t.Errorf("single node recovered = %v", ids(got))
 	}
 
-	// A retiring node (issue #425) that cools is reported, marked, and is
-	// not counted among the nodes new requests use: the live node alone
-	// cooling is every node, and the retiring one stays degraded.
 	retiring := nodeInfo("10.0.0.9:5060", true)
 	retiring.Retiring = true
 	pool := healthInputs{Switch: []edge.SwitchNodeInfo{nodeInfo("10.0.0.1:5060", false), retiring}}
@@ -135,9 +131,6 @@ func TestHealthCarrierDNS(t *testing.T) {
 	}
 }
 
-// config_reload_failed is raised by a failed reload (the error is in the
-// message, since the previous snapshot keeps running) and cleared by the
-// next good one.
 func TestHealthConfigReloadFailed(t *testing.T) {
 	h, _ := newTestHealth()
 	if got := h.derive(healthInputs{Reload: config.ReloadStatus{RestartRequired: []string{}}}); len(got) != 0 {
@@ -154,8 +147,6 @@ func TestHealthConfigReloadFailed(t *testing.T) {
 	}
 }
 
-// config_restart_required lists the pending restart-only keys and clears
-// once none is pending.
 func TestHealthConfigRestartRequired(t *testing.T) {
 	h, _ := newTestHealth()
 	got := h.derive(healthInputs{Reload: config.ReloadStatus{RestartRequired: []string{"edge.listen", "rtp"}}})
@@ -169,9 +160,6 @@ func TestHealthConfigRestartRequired(t *testing.T) {
 	}
 }
 
-// rtp_ports raises degraded at portsDegradedPercent (90%) and clears only
-// below portsClearPercent (80%); critical raises at 100% and steps down to
-// degraded only below portsCriticalClearPercent (95%).
 func TestHealthRTPPorts(t *testing.T) {
 	h, _ := newTestHealth()
 	steps := []struct {
@@ -181,33 +169,26 @@ func TestHealthRTPPorts(t *testing.T) {
 		want      admin.HealthSeverity // "" means no condition
 		exhausted bool                 // message contains "exhausted"
 	}{
-		// Raise: on a fresh source, 89 is absent; 90 raises degraded.
 		{"fresh below raise", 89, 100, "", false},
 		{"raise degraded at 90%", 90, 100, admin.HealthDegraded, false},
-		// No flap at 90: stays degraded across 89/91 oscillations.
 		{"hover 89% stays degraded", 89, 100, admin.HealthDegraded, false},
 		{"hover 91% stays degraded", 91, 100, admin.HealthDegraded, false},
 		{"hover 89% again stays degraded", 89, 100, admin.HealthDegraded, false},
 		{"hover 91% again stays degraded", 91, 100, admin.HealthDegraded, false},
-		// Clear: 80 is not below 80; 79 clears; 89 stays absent until 90.
 		{"80% boundary stays degraded", 80, 100, admin.HealthDegraded, false},
 		{"79% clears", 79, 100, "", false},
 		{"89% after clear stays absent", 89, 100, "", false},
-		// No flap at 100: stays critical down to 95, steps down at 94.
 		{"100% raises critical", 100, 100, admin.HealthCritical, true},
 		{"99% stays critical without exhausted text", 99, 100, admin.HealthCritical, false},
 		{"100% again critical with exhausted text", 100, 100, admin.HealthCritical, true},
 		{"99% again stays critical", 99, 100, admin.HealthCritical, false},
 		{"95% boundary stays critical", 95, 100, admin.HealthCritical, false},
 		{"94% steps down to degraded", 94, 100, admin.HealthDegraded, false},
-		// Straight from critical to cleared below 80%.
 		{"back to 100% critical", 100, 100, admin.HealthCritical, true},
 		{"79% clears directly from critical", 79, 100, "", false},
-		// Zero total is absent and resets state, so 85/100 afterwards is absent.
 		{"raise degraded before zero-total reset", 90, 100, admin.HealthDegraded, false},
 		{"zero total is absent and resets state", 0, 0, "", false},
 		{"85% after reset stays absent", 85, 100, "", false},
-		// Small pool (total 10): 9 raises degraded, 8 holds, 7 clears.
 		{"small pool 9/10 raises degraded", 9, 10, admin.HealthDegraded, false},
 		{"small pool 8/10 stays degraded", 8, 10, admin.HealthDegraded, false},
 		{"small pool 7/10 clears", 7, 10, "", false},
@@ -237,8 +218,6 @@ func TestHealthRTPPorts(t *testing.T) {
 	}
 }
 
-// shield_ban_cap is raised when the counter rises and cleared after it
-// has stood still for banCapQuiet; a further rise restarts the wait.
 func TestHealthShieldBanCap(t *testing.T) {
 	h, clk := newTestHealth()
 	active := func(n int64) bool {
@@ -307,8 +286,6 @@ func TestHealthAdminPlainRemote(t *testing.T) {
 	}
 }
 
-// adminDeps wires Health to a real edge: a fresh edge-only plane has no
-// active condition.
 func TestAdminDepsHealthWired(t *testing.T) {
 	cfg, err := config.Parse([]byte(edgeOnlyYAML))
 	if err != nil {
@@ -328,9 +305,6 @@ func TestAdminDepsHealthWired(t *testing.T) {
 	}
 }
 
-// ack_missed:<plane> is raised at ackMissThreshold misses within the
-// window the edge counts over, names the advertised endpoint, and clears
-// once the window holds fewer.
 func TestHealthAckMissed(t *testing.T) {
 	h, _ := newTestHealth()
 	conds := func(public, private int) []admin.HealthCondition {
@@ -361,8 +335,6 @@ func TestHealthAckMissed(t *testing.T) {
 	}
 }
 
-// A drained node (issue #443) raises no condition and is not one of "every
-// node": the undrained ones cooling is critical, however the drained one is.
 func TestHealthSwitchCooldownDrained(t *testing.T) {
 	h, _ := newTestHealth()
 	pool := func(live, drained bool) healthInputs {

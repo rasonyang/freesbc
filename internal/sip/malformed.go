@@ -19,7 +19,7 @@ import "bytes"
 //   - a header, with its folded continuation lines, has no colon.
 //
 // A keep-alive (CRLF or CRLFCRLF) and a read of only NUL, CR and LF bytes
-// are not flagged: sipgo discards them before parsing. Header values are
+// are not flagged. Header values are
 // never inspected, so a Via or CSeq the parser dislikes is not flagged.
 // TestSipgoMalformedScanContract and FuzzMalformedScan, in the edge package,
 // fail if a sipgo upgrade breaks the subset.

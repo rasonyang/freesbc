@@ -138,8 +138,7 @@ type parseFailState struct {
 // reaches the real handler: the "data" attribute is replaced by its length,
 // the record drops from Error to Debug, the failure is counted
 // (freesbc_sip_parse_failures_total) and at most one WARN per
-// parseFailWarnEvery summarises what was suppressed. Every other record
-// passes through untouched.
+// parseFailWarnEvery summarises what was suppressed.
 type sipgoHandler struct {
 	inner     slog.Handler
 	st        *parseFailState
@@ -148,7 +147,6 @@ type sipgoHandler struct {
 	transport string          // from the "caller" attr sipgo's per-transport logger adds
 }
 
-// newSipgoHandler wraps inner and counts rewritten records via counts.
 func newSipgoHandler(inner slog.Handler, counts sipgoCounts) *sipgoHandler {
 	noop := func(string) {}
 	if counts.parseFailed == nil {

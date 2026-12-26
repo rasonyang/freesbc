@@ -106,7 +106,6 @@ PLIST
 	exit 0
 fi
 
-# --- one tick ---
 log=$dir/sync.log
 lock=$dir/.sync.lock
 if ! mkdir "$lock" 2>/dev/null; then
@@ -155,7 +154,6 @@ tick_host "$hostA" loadgen
 tick_host "$hostB" sbc
 tick_host "$hostC" switch
 
-# Keep the log small.
 if [ "$(wc -c <"$log")" -gt 1000000 ]; then
 	tail -n 2000 "$log" >"$log.tmp" && mv "$log.tmp" "$log"
 fi

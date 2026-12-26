@@ -64,13 +64,12 @@ func holdConnection(t *testing.T, c *client, dest string) sip.Addr {
 	return sip.Addr{IP: ap.Addr().AsSlice(), Port: int(ap.Port())}
 }
 
-// admissionDrops reads one admission drop counter.
 func admissionDrops(h *harness, r dropReason) uint64 {
 	return h.srv.metrics.Snapshot().AdmissionDrops[r.String()]
 }
 
-// An out-of-dialog INVITE from a public source that is not registered, not a
-// carrier and not FreeSWITCH gets no response at all — not even the
+// An out-of-dialog INVITE from a public source that is neither registered nor
+// a carrier source gets no response at all — not even the
 // "100 Trying" sipgo sends on its own after 200 ms — and never reaches
 // FreeSWITCH. Checked on a raw socket, so nothing a client stack does can
 // hide a stray datagram.
@@ -133,8 +132,6 @@ func TestAdmissionRegisteredUDPClientCallProceeds(t *testing.T) {
 	}
 }
 
-// An INVITE from a edge.carrier_sources prefix proceeds without any
-// registration.
 func TestAdmissionCarrierSourceProceeds(t *testing.T) {
 	h := startHarnessFull(t, false, false, "127.0.0.0/8")
 	if got := h.srv.carriers.snapshot().sourcesString(); got != "127.0.0.0/8" {

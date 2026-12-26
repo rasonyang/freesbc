@@ -20,8 +20,8 @@ import (
 // already in place is unchanged: re-INVITE and every other in-dialog request,
 // REGISTER, client OPTIONS, SUBSCRIBE/NOTIFY/MESSAGE/REFER and RTP.
 type drainState struct {
-	flag  atomic.Bool // read lock-free on every new INVITE
-	mu    sync.Mutex  // serialises set and get; guards since
+	flag  atomic.Bool
+	mu    sync.Mutex // serialises set and get; guards since
 	since time.Time
 }
 

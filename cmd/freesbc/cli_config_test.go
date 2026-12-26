@@ -443,7 +443,6 @@ func TestConfigGet(t *testing.T) {
 	}
 }
 
-// A shape only the editor refuses can still be read.
 func TestConfigGetResolvesWhatTheEditorRefuses(t *testing.T) {
 	path := writeFile(t, t.TempDir(), "freesbc.yaml", `public: &pub { ip: 203.0.113.7 }
 private: { ip: 10.77.0.2 }
@@ -503,7 +502,6 @@ edge:
 	}
 }
 
-// Whatever default config get reports, the file takes it back.
 func TestConfigDefaultsAreAccepted(t *testing.T) {
 	full := edgeConfig + "admin: { listen: 127.0.0.1:8080, password_hash: \"" + testHash + "\" }\nhep: { address: 10.0.0.1:9060 }\n"
 	dir := t.TempDir()

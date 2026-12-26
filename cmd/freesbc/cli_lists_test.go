@@ -16,7 +16,6 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// listStub is a running process with calls, bindings and bans.
 type listStub struct {
 	cfg, sock string
 
@@ -127,7 +126,6 @@ func members(t *testing.T, item map[string]any, want ...string) {
 	}
 }
 
-// uniqueWant checks that col has want entries, none of them twice.
 func uniqueWant(t *testing.T, col []string, want int) {
 	t.Helper()
 	seen := map[string]bool{}

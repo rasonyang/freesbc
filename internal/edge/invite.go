@@ -33,11 +33,7 @@ const inviteTimeout = 5 * time.Minute
 const maxEarlyPerSource = 64
 
 // onInvite proxies a call in whichever direction it is going and anchors
-// its media. Every direction has this shape:
-//
-//	parse the offer → allocate media → build the far-side offer →
-//	forward → on each fork's answer, negotiate codecs and build the
-//	near-side answer → on the 2xx, confirm the dialog → relay.
+// its media.
 func (s *Server) onInvite(req *sip.Request, tx sip.ServerTransaction, in inbound) {
 	src := in.src
 	inDialog := isInDialog(req)
@@ -79,45 +75,24 @@ func (s *Server) onInvite(req *sip.Request, tx sip.ServerTransaction, in inbound
 // final response. The set is fixed, so it is a bounded metric label. A
 // silent admission drop is not one (dropReason), nor is a response relayed
 // from the far side, a re-INVITE refusal, or the 487 a caller's own CANCEL
-// earns.
+// earns. Causes and status codes: docs/design.md §7.7.
 type inviteReject int
 
 const (
-	// rejectEarlyCap: the source has too many unanswered calls (503).
 	rejectEarlyCap inviteReject = iota
-	// rejectShuttingDown: the proxy is shutting down (503).
 	rejectShuttingDown
-	// rejectLoopDetected: the INVITE merges with a call in progress (482).
 	rejectLoopDetected
-	// rejectNoPublicSide: no public listener to carry the call (488, 480, 503).
 	rejectNoPublicSide
-	// rejectWebRTCDisabled: a call to a browser with WebRTC off (488).
 	rejectWebRTCDisabled
-	// rejectNoTarget: nowhere to send it: an unknown switch target, a
-	// client with no binding, a carrier with no address, or a switch node a
-	// reload removed, which starts nothing new (404, 503).
 	rejectNoTarget
-	// rejectTooManyHops: Max-Forwards is exhausted (483).
 	rejectTooManyHops
-	// rejectMediaFailed: the media could not be negotiated or anchored
-	// (488).
 	rejectMediaFailed
-	// rejectPortExhausted: no media port was free (503).
 	rejectPortExhausted
-	// rejectUpstreamFailed: every switch or carrier attempt failed (503).
 	rejectUpstreamFailed
-	// rejectTimeout: the INVITE's own budget ran out (408).
 	rejectTimeout
-	// rejectSessionCap: shield.max_sessions calls already hold a session
-	// slot (503 + Retry-After).
 	rejectSessionCap
-	// rejectInviteRate: shield.invite_rate_limit is exhausted (503 +
-	// Retry-After).
 	rejectInviteRate
-	// rejectDraining: the edge is in drain mode (503 + Retry-After).
 	rejectDraining
-	// rejectCredentialMismatch: a registered source presented a credential
-	// no binding at its source has proved (403; credentialcheck.go).
 	rejectCredentialMismatch
 	numInviteRejects
 )
@@ -239,17 +214,8 @@ func inviteRetryAfter(rl config.RateLimit) int {
 
 // beginDialog opens the call's record, or refuses the INVITE. It is where
 // the global admission control applies, once per out-of-dialog INVITE and
-// before any media is allocated:
-//
-//   - 503 + Retry-After for a carrier call (carrierCall: carrier to switch,
-//     or switch to carrier) while the edge is draining (drain.go), checked
-//     first so a refused call takes no slot and no rate token;
-//   - 503 + Retry-After once shutdown has begun, for every direction;
-//   - 482 when the INVITE merges with one still in progress (RFC 3261
-//     §8.2.2.2: same Call-ID, From tag and CSeq as a transaction the proxy
-//     is already working on);
-//   - 503 + Retry-After when shield.max_sessions calls already hold a slot;
-//   - 503 + Retry-After when shield.invite_rate_limit is exhausted.
+// before any media is allocated (docs/design.md §7.1). Drain is checked first,
+// so a refused call takes no slot and no rate token.
 //
 // The record is held by fc, which ends it before any final other than a 2xx
 // (inviteFlow.release), so its slot is free again by the time the peer sees
@@ -299,10 +265,6 @@ func (s *Server) beginDialog(fc *inviteFlow, req *sip.Request, tx sip.ServerTran
 // to a goroutine (cancelCall). With no attempt in flight there is nothing to
 // CANCEL on the wire, but the call must still stop, so the hook calls cancel.
 //
-// The hook captures d.hook, not d: the transaction outlives the call by its
-// terminate timers, and a closure holding d would retain an ended dialog
-// (dialogHook).
-//
 // It returns false when tx is already terminated: the CANCEL beat the
 // registration, the hook will never fire, nothing has been sent yet and sipgo
 // has already answered the caller, so the caller of bridgeCancel just returns.
@@ -323,21 +285,10 @@ func (s *Server) bridgeCancel(tx sip.ServerTransaction, d *dialog, fc *inviteFlo
 	return ok
 }
 
-// inviteToUpstream handles a call from the public side to the switch. It
-// serves two kinds of caller, told apart by carrier:
-//
-//   - carrier == "": a registered client placing a call. Everything it
-//     does starts on the switch its From user hashes to, at the switch's
-//     CLIENT port (edge.switch), where the switch authenticates it.
-//   - carrier != "": a carrier delivering a call (the name is its
-//     edge.carriers entry, or "unknown"). The node is the hash of the
-//     Request-URI user (the DID), the destination is that node's CARRIER
-//     port (edge.switch_carrier_port) and never the client port, the
-//     Request-URI is left alone, and the request is stamped
-//     X-FreeSBC-Carrier. Carriers are exempt from the per-source early-call
-//     cap; shield.carrier_rate_limit bounds them.
-//
-// snap is the carrier snapshot admission named the carrier from.
+// inviteToUpstream handles a call from the public side to the switch: a
+// registered client's when carrier is empty, else one from the carrier it
+// names (docs/design.md §6.2). snap is the carrier snapshot admission named the
+// carrier from.
 func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, src netip.AddrPort, snap *carrierSnapshot, carrier string) {
 	fc := newInviteFlow(req, legSwitch, true, carrier)
 	from, ok := s.publicSideFor(req)
@@ -366,8 +317,6 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 	defer cancel()
 	defer fc.release()
 
-	// One record from here to teardown: the dialog owns the media session,
-	// and end() is the single exit whether the call connects or not.
 	d, ok := s.beginDialog(fc, req, tx, planePublic, carrier != "")
 	if !ok {
 		return
@@ -392,11 +341,6 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 		offerless = func(b []byte) (*offerResult, error) { return s.buildPublicOffer(d, b, toBrowser, src.Addr()) }
 	}
 
-	// Registered ONCE, for the whole series: the client's INVITE is a single
-	// server transaction across every attempt. Each attempt is tracked below,
-	// but the cancel it holds is ALWAYS this series', so a CANCEL landing
-	// between two attempts still ends the series through the stale entry, and
-	// the loop's ctx check stops the next attempt.
 	if !s.bridgeCancel(tx, d, fc, cancel) {
 		return
 	}
@@ -422,8 +366,6 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 		resp = respToCarrier
 	}
 
-	// Cooled nodes are at the tail: a switch that just failed is only dialed
-	// once its alternatives have been tried.
 	hashUser := hashUserFor(req)
 	if carrier != "" {
 		hashUser = carrierHashUser(req)
@@ -476,15 +418,10 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 			"carrier", carrier, "upstream", name, "dest", dest, "attempt", attempt+1,
 			"offerless", offer == nil)
 
-		// Tracked BEFORE the INVITE is sent, so no CANCEL can land between
-		// the two.
 		a := &inviteAttempt{req: out, cancel: cancel}
 		if !d.track(a) {
 			break // the caller cancelled before this attempt started
 		}
-		// Started on ctx, the series context: the client transaction must
-		// outlive the attempt so its CANCEL and its retransmissions are
-		// still matched.
 		releaseProv := s.prov.register(out)
 		clTx, err := s.clientTx(ctx, out)
 		if err != nil {
@@ -500,13 +437,9 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 		}
 		fc.markSent()
 		if d.markSent(a) {
-			// A CANCEL took the attempt while the INVITE was being sent: it
-			// could not go out ahead of the INVITE, so it goes out now.
 			go s.sendCancel(a)
 		}
 
-		// In-dialog traffic rides the WINNING switch: directionFor sends the
-		// client's ACKs and BYEs to calleeRemote.
 		l := &inviteLeg{req: req, tx: tx, out: out, clTx: clTx, d: d, fc: fc, offer: offer, offerless: offerless,
 			near: from, far: s.topo.private, callee: calleeUpstream,
 			calleeRemote: dest, transport: from.transport, resp: resp}
@@ -525,13 +458,13 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 		}
 		responded := r.responded
 		// No final response. Retry another node ONLY when this one produced
-		// nothing at all AND the attempt failed at the transport level. The
+		// nothing at all AND the attempt failed (transport error, Timer B). The
 		// `!responded` half is an invariant, not a heuristic: a node that
 		// answered had its answer negotiated and its media relay started by
 		// pumpInvite, and a second attempt would apply a second answer and
-		// start the relay twice. A transaction that ended without a transport
-		// error (the shared budget, a node that went quiet) is not something
-		// another node fixes either.
+		// start the relay twice. A transaction that ended without an
+		// error (the shared budget, a node that went quiet after answering) is
+		// not something another node fixes either.
 		if responded || clTx.Err() == nil {
 			break
 		}
@@ -543,7 +476,6 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 			"upstream", name, "cooldown", cooldown.String(), "sip_call_id", fsip.CallID(req))
 	}
 
-	// Every node failed and nothing was relayed.
 	s.giveUp(ctx, d, fc, req, tx, 503, "Service Unavailable")
 }
 
@@ -593,7 +525,7 @@ func (s *Server) admitEarly(src netip.Addr) (release func(), ok bool) {
 // hashUserFor derives the hashing identity of a request: the From user
 // part, else the To user, else the Call-ID. From is the caller's own
 // identity, so a user's calls land on the switch its REGISTER landed on
-// (aorOf hashes the same user for a REGISTER) with no shared state.
+// with no shared state.
 func hashUserFor(req *sip.Request) string {
 	if f := req.From(); f != nil && f.Address.User != "" {
 		return f.Address.User
@@ -718,7 +650,6 @@ func (s *Server) inviteToClient(req *sip.Request, tx sip.ServerTransaction) {
 	}
 }
 
-// publicSideFor returns the public side matching a request's transport.
 func (s *Server) publicSideFor(req *sip.Request) (side, bool) {
 	return s.topo.publicSide(sip.NetworkToLower(req.Transport()))
 }

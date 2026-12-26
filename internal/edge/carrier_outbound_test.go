@@ -123,7 +123,6 @@ func assertHidden(t *testing.T, o *outboundRig, what string, req *sip.Request, w
 	}
 }
 
-// listenRTP opens a loopback UDP media socket on port.
 func listenRTP(t *testing.T, port int) *net.UDPConn {
 	t.Helper()
 	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})

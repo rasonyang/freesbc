@@ -25,9 +25,6 @@ import (
 // (issue #425) through the production path, as carrierreload_test.go does
 // for the carriers: the config is a file under config.Watch, and the edge's
 // PrepareReload is its pre-publish hook.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake as
-// failure.
 
 var switchLine = regexp.MustCompile(`(?m)^  switch: \[.*\]$`)
 
@@ -507,7 +504,6 @@ func removeNodeWithCalls(t *testing.T, h *harness, w *watchedConfig, stays, gone
 	}
 }
 
-// waitForCallBye waits for the BYE of the call callID.
 func (f *fakeSwitch) waitForCallBye(callID string) *sip.Request {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -1144,12 +1140,10 @@ func TestSwitchReloadRetiringCarrierRegister(t *testing.T) {
 	}
 }
 
-// withDrain is yaml with edge.switch_drain set to nodes.
 func withDrain(yaml string, nodes ...string) string {
 	return strings.Replace(yaml, "edge:\n", "edge:\n  switch_drain: ["+strings.Join(nodes, ", ")+"]\n", 1)
 }
 
-// drainingNames is the address of every node SwitchNodes marks as draining.
 func drainingNames(s *Server) []string {
 	var out []string
 	for _, n := range s.SwitchNodes() {

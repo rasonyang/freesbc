@@ -119,8 +119,7 @@ func TestAuthLimiterRefund(t *testing.T) {
 }
 
 // over reports whether ip has already exhausted its failure budget for the
-// current window — i.e. whether the next failure (or any further request)
-// from ip must be refused with 429. It does not change state.
+// current window. It does not change state.
 func (l *authLimiter) over(ip string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

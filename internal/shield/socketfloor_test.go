@@ -21,7 +21,7 @@ shield:
   ban: 1h
 `
 
-// floorShield builds a shield with an injectable clock and a vouched
+// floorShield builds a shield with a frozen clock and a vouched
 // predicate over a set of "transport|addr:port" strings; calls counts the
 // predicate's invocations.
 func floorShield(t *testing.T, yaml string, vouched map[string]bool, carrier netip.Addr) (s *Shield, calls *int) {

@@ -342,7 +342,6 @@ func checkInvariant1Lines(t *testing.T, cur, out []byte, preStart, preEnd int, h
 	inLines := splitLinesPreserve(string(cur), eol)
 	outLines := splitLinesPreserve(string(out), eol)
 
-	// Find first and last differing lines from start and end.
 	pref := 0
 	for pref < len(inLines) && pref < len(outLines) && inLines[pref] == outLines[pref] {
 		pref++
@@ -354,17 +353,14 @@ func checkInvariant1Lines(t *testing.T, cur, out []byte, preStart, preEnd int, h
 	}
 
 	if hadTarget {
-		// When deleting the last entry of a nested mapping, the parent key line
-		// also receives " {}", so allow the changed region to begin at or
-		// before preStart only in that case. Otherwise every line before
-		// preStart and after preEnd must be untouched.
 		origChangedEnd := len(inLines) - suff
 		if origChangedEnd > preEnd {
-			// When a file has no trailing newline and we delete the final line,
-			// the preceding line loses its line break; allow 1 line before.
 			t.Fatalf("invariant 1: lines after target (%d) changed (origChangedEnd=%d)\nop=%+v\nin:\n%s\nout:\n%s",
 				preEnd, origChangedEnd, op, cur, out)
 		}
+		// A delete may change the line before preStart: the last entry of a
+		// nested mapping leaves " {}" on the parent key line, and the final line
+		// of a file with no trailing newline takes the preceding line break.
 		if op.kind != opDelete && pref+1 < preStart {
 			// Check if parent was a flow mapping (which shares a line with its entries).
 			f, _, err := parseSource(cur)
@@ -387,9 +383,7 @@ func cleanFuzzString(s string) string {
 		s = s[:40]
 	}
 	s = strings.ToValidUTF8(s, "")
-	// Strip bare CR/NUL bytes that confuse goccy/go-yaml's double-quoted unescaper
-	// only if needed? No — test them too! Wait: let's keep all valid UTF-8 runes
-	// so fuzzing exercises every escape sequence!
+	// Every valid UTF-8 rune stays, so fuzzing exercises every escape sequence.
 	return s
 }
 
@@ -691,5 +685,4 @@ func treeListRemove(m map[string]any, path Path, item any) (map[string]any, bool
 	return m, true
 }
 
-// Ensure utf8 import is kept even if cleanFuzzString is simplified later.
 var _ = utf8.ValidString

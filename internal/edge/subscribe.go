@@ -21,10 +21,6 @@ import (
 // (subTable) so a NOTIFY is matched, by Call-ID and both tags, to a
 // subscription it carried and nothing else. Without the record a public
 // NOTIFY with a made-up To tag would reach the switch past admission.
-//
-// What a record costs is bounded, per registration binding and in all.
-// Records end on a terminated NOTIFY, a 481 to either request, the removal of
-// the registration binding the subscription belongs to, or their own deadline.
 
 const (
 	// maxSubsPerBinding caps the subscription records one registration
@@ -340,7 +336,6 @@ func (t *subTable) close() {
 	t.mu.Unlock()
 }
 
-// closeAll ends every record.
 func (t *subTable) closeAll() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -352,16 +347,7 @@ func (t *subTable) closeAll() {
 	}
 }
 
-// onSubscribe proxies a SUBSCRIBE.
-//
-//   - A public out-of-dialog SUBSCRIBE must pass admitPublicOutOfDialog. It
-//     goes to the switch node hashed from the subscriber, with FreeSBC's own
-//     Contact and the double Record-Route, so the NOTIFYs come back through
-//     the proxy.
-//   - A SUBSCRIBE from the switch with no To tag is classified by its
-//     Request-URI like any switch request (subscribeToClient).
-//   - A SUBSCRIBE with a To tag is a refresh or an unsubscribe and must
-//     match a record; else 481.
+// onSubscribe proxies a SUBSCRIBE (docs/design.md §7.8a).
 func (s *Server) onSubscribe(req *sip.Request, tx sip.ServerTransaction, in inbound) {
 	if fsip.ToTag(req) != "" {
 		arrived := planePublic
@@ -424,8 +410,7 @@ func (s *Server) onSubscribe(req *sip.Request, tx sip.ServerTransaction, in inbo
 }
 
 // subscribeToClient handles a SUBSCRIBE from the switch that names a
-// client by its fsbc= token and delivers it there. One from a node a reload
-// removed is refused 503 (fromRetiringNode).
+// client by its fsbc= token and delivers it there.
 func (s *Server) subscribeToClient(req *sip.Request, tx sip.ServerTransaction, src netip.AddrPort) {
 	if s.fromRetiringNode(src) {
 		s.reject(req, tx, 503, "Service Unavailable")

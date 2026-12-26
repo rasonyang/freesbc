@@ -19,9 +19,6 @@ import (
 // being forwarded, moving a latch, or logging a WARN. On an SDES side, only
 // authenticated SRTP/SRTCP refreshes the silence watchdog.
 // Ports 21500-21799 belong to this file (inside the 20000-24999 media band).
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake as
-// failure.
 
 // stunKeepAlive is a 20-byte STUN Binding Indication (first two bits 00, so
 // it fails the RTP/RTCP version-2 sanity gate).

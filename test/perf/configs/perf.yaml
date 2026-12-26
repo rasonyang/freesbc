@@ -25,7 +25,7 @@ private:
 # IP). Every call anchors one even/odd RTP+RTCP pair per plane, so the range
 # holds (max-min+1)/2 calls; 20000-29999 = 5000 calls and also the default
 # shield.max_sessions. Port exhaustion answers 503. See perf-wide.yaml for
-# a ~24000-call range.
+# a 25000-call range.
 rtp: 20000-29999
 
 # The wss listener and WebRTC need a certificate. docker/freesbc-entrypoint.sh

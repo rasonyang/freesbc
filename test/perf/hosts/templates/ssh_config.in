@@ -1,5 +1,5 @@
 # ssh client config for the ops user (ecs-user) on every rehearsal host (rendered
-# from plan.env by provision.sh, installed as ~ecs-user/.ssh/config).
+# from plan.env by provision.sh, installed as ~ecs-user/.ssh/config.d/perf-kit).
 #
 # run.sh on the loadgen host drives the other two through these aliases:
 #   SBC_EXEC="ssh sbc sudo"   SWITCH_EXEC="ssh switch"

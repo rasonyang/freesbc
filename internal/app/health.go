@@ -113,8 +113,7 @@ func (h *healthSource) conditions() []admin.HealthCondition {
 func (h *healthSource) derive(in healthInputs) []admin.HealthCondition {
 	var out []admin.HealthCondition
 
-	// A retiring node (removed from edge.switch, still used by a call, a
-	// subscription or a carrier registration) is reported, marked, but is
+	// A retiring node (removed from edge.switch) is reported, marked, but is
 	// not one of the nodes new requests are hashed over, so it never makes
 	// "every node" cooling. A drained node is not one of them either, and the
 	// operator took it out on purpose: it is never reported.

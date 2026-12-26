@@ -64,7 +64,6 @@ func (s *dnsStub) calls() (srv, ip int) {
 	return len(s.srvCalls), len(s.ipCalls)
 }
 
-// fakeClock is a settable time source.
 type fakeClock struct{ t time.Time }
 
 func (c *fakeClock) now() time.Time          { return c.t }

@@ -232,8 +232,8 @@ func auditCancelRaces200(t *testing.T, delay time.Duration) {
 	auditWaitOwnedGoroutines(t, "CANCEL/200 race", baseOwned, 5*time.Second)
 }
 
-// Media timeout: calls with no RTP at all under a 1 s rtp_timeout (hot
-// reloaded before the calls). The watchdog must release everything.
+// Media timeout: calls with no RTP at all. The watchdog must release
+// everything.
 func TestAuditBalanceMediaTimeout(t *testing.T) {
 	h := startHarness(t, false)
 	h.srv.setRTPTimeout(time.Second)

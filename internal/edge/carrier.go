@@ -74,9 +74,9 @@ const (
 )
 
 // classifySwitchRequest decides where an out-of-dialog request from the
-// switch goes, by Request-URI only and never by registration state. A Route
-// naming FreeSBC itself is skipped (loose routing). Whether an fsbc token is
-// live is the client path's business: unknown or expired answers 404.
+// switch goes, by Request-URI (or the topmost foreign Route's token) and never
+// by registration state. A Route naming FreeSBC itself is skipped (loose
+// routing). Whether an fsbc token is live is the client path's business.
 func (s *Server) classifySwitchRequest(snap *carrierSnapshot, req *sip.Request) (switchTarget, string) {
 	if _, ok := tokenOf(req.Recipient); ok {
 		return targetClient, ""
@@ -241,8 +241,6 @@ func (s *Server) inviteToCarrier(req *sip.Request, tx sip.ServerTransaction, sna
 		"carrier", carrier, "dest", dest,
 		"offerless", offer == nil)
 
-	// A CANCEL from the switch ends this server transaction; the INVITE
-	// sent to the carrier must be cancelled too (bridgeCancel, invite.go).
 	if !s.bridgeCancel(tx, d, fc, cancel) {
 		return
 	}

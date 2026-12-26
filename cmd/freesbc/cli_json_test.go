@@ -35,8 +35,6 @@ type jsonEnvelope struct {
 	Errors   []app.Error     `json:"errors"`
 }
 
-// parseJSONLine verifies that out is exactly one line of compact JSON and
-// unmarshals it into jsonEnvelope.
 func parseJSONLine(t *testing.T, out string) jsonEnvelope {
 	t.Helper()
 	if !strings.HasSuffix(out, "\n") {
@@ -49,7 +47,6 @@ func parseJSONLine(t *testing.T, out string) jsonEnvelope {
 	if err := json.Unmarshal([]byte(out), &env); err != nil {
 		t.Fatalf("json.Unmarshal failed: %v\nraw: %s", err, out)
 	}
-	// Also verify no null fields for omitted optional keys in raw object.
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(out), &raw); err != nil {
 		t.Fatalf("raw unmarshal failed: %v", err)
@@ -145,7 +142,6 @@ edge:
 		t.Errorf("plain check must not include findings: %s", env.Result)
 	}
 
-	// NAT mode populates nat_forwards.
 	nat := writeFile(t, dir, "nat.yaml", `public: { ip: 203.0.113.7, bind: 172.31.5.10 }
 private: { ip: 10.77.0.2 }
 rtp: 20000-20099
@@ -342,8 +338,6 @@ edge:
 		t.Fatalf("want env_undefined with --env-file hint, got: %+v", env.Errors[0])
 	}
 
-	// When --env-file was already passed and the variable is still unset,
-	// the hint states it is set in neither that file nor the environment.
 	otherEnvFile := writeFile(t, dir, "other.env", "OTHER_VAR=1\n")
 	code, out, _ = runCLI("check", "-c", p, "--env-file", otherEnvFile, "--json")
 	if code != 1 {
@@ -358,7 +352,6 @@ edge:
 		t.Fatalf("hint = %q, want %q", env.Errors[0].Hint, wantHint)
 	}
 
-	// Same file passes with --env-file, and the value is never exported via os.Setenv.
 	envFile := writeFile(t, dir, "freesbc.env", "# comment\n; another\nCLI_JSON_TEST_PUB_IP=\""+secretVal+"\"\n")
 	code, out, _ = runCLI("check", "-c", p, "--env-file", envFile, "--json")
 	if code != 0 {
@@ -375,7 +368,6 @@ edge:
 		t.Error("--env-file leaked variable into process environment")
 	}
 
-	// Malformed env file returns env_malformed and does not print any secret value.
 	badEnv := writeFile(t, dir, "bad.env", "NOT_A_PAIR_SUPER_SECRET_XYZ\n")
 	code, out, _ = runCLI("check", "-c", p, "--env-file", badEnv, "--json")
 	if code != 1 {
@@ -427,7 +419,6 @@ admin:
 		t.Fatalf("JSON output leaked password_hash: %s", out)
 	}
 
-	// Malformed ${...} containing a bcrypt hash must also never leak it into JSON.
 	p2 := writeFile(t, dir, "malformed-secret.yaml", `public: { ip: 203.0.113.7 }
 private: { ip: 10.77.0.2 }
 edge:
@@ -600,7 +591,6 @@ func TestUnknownCommandInText(t *testing.T) {
 	}
 }
 
-// failingReader fails the test if Read is ever called.
 type failingReader struct{ t *testing.T }
 
 func (f failingReader) Read([]byte) (int, error) {
@@ -709,7 +699,6 @@ func TestInitNonInteractiveDryRunAndFileExists(t *testing.T) {
 			t.Fatalf("unexpected init result: %+v", res)
 		}
 
-		// Second init on the existing file returns exit 1 with file_exists.
 		code, out, _ = runCLIWithStdin(failingReader{t}, args...)
 		if code != 1 {
 			t.Fatalf("second init exit %d, want 1; stdout=%s", code, out)
@@ -719,7 +708,6 @@ func TestInitNonInteractiveDryRunAndFileExists(t *testing.T) {
 			t.Fatalf("unexpected file_exists envelope: %+v", env)
 		}
 
-		// init --dry-run on an existing file previews without overwriting it.
 		origBytes, err := os.ReadFile(p)
 		if err != nil {
 			t.Fatal(err)
@@ -760,7 +748,6 @@ func TestVersionJSON(t *testing.T) {
 		t.Fatalf("unexpected version result: %+v", res)
 	}
 
-	// Text format unchanged.
 	code, out, errOut = runCLI("version")
 	if code != 0 || errOut != "" || out != versionLine()+"\n" {
 		t.Fatalf("text version: exit=%d out=%q err=%q", code, out, errOut)
@@ -954,7 +941,6 @@ func parseDocsErrorCodeTable(t *testing.T, md string) map[string]int {
 	if !ok {
 		t.Fatal("docs/cli.md missing '### Error codes' heading")
 	}
-	// Stop at the next heading.
 	if next := strings.Index(after, "\n### "); next >= 0 {
 		after = after[:next]
 	}
@@ -1003,7 +989,6 @@ func parseDocsErrorCodeTable(t *testing.T, md string) map[string]int {
 }
 
 func TestSplitFlagsAndPosInterleaved(t *testing.T) {
-	// Verify flags before and after positional arguments, "--" terminator, and "-" arg.
 	ctx := &cliCtx{Command: "test", AllowJSON: true, JSON: true, Stdout: io.Discard, Stderr: io.Discard}
 	fs := ctx.newFlagSet()
 	cfg := fs.String("c", "freesbc.yaml", "config")
@@ -1023,7 +1008,6 @@ func TestSplitFlagsAndPosInterleaved(t *testing.T) {
 }
 
 func TestFlagValueNamedJSONDoesNotEnableJSONMode(t *testing.T) {
-	// `-c --json` uses "--json" as the config path, not as the --json flag.
 	code, out, errOut := runCLI("check", "-c", "--json")
 	if code != 1 {
 		t.Fatalf("exit %d, want 1; stdout=%q stderr=%q", code, out, errOut)
@@ -1035,7 +1019,6 @@ func TestFlagValueNamedJSONDoesNotEnableJSONMode(t *testing.T) {
 		t.Errorf("expected read config text error on stderr, got %q", errOut)
 	}
 
-	// Passing an actual --json flag after `-c --json` enables JSON mode.
 	code, out, _ = runCLI("check", "-c", "--json", "--json")
 	if code != 1 {
 		t.Fatalf("exit %d, want 1; stdout=%q", code, out)

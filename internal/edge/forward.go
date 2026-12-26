@@ -136,7 +136,7 @@ func noBuild(*sipgo.Client, *sip.Request) error { return nil }
 // popOwnVia removes the top Via from a response, but only when it is
 // actually ours, and reports whether the result can still be forwarded.
 //
-// RFC 3261 §16.7 step 3 requires the check, and a blind pop fails against
+// RFC 3261 §18.1.2 requires the check, and a blind pop fails against
 // real switches: sofia sends its 100 Trying with ONLY the topmost Via, which
 // would leave the response with no Via at all.
 //
@@ -301,11 +301,6 @@ func beforeFinal(adapt func(out *sip.Response) error, free func()) func(out *sip
 
 // forwardAndRelay is the whole stateful-proxy loop for a non-INVITE
 // request: send it on, pump every response back, return the final one.
-//
-// It blocks until a final response, the transaction dies, or ctx is
-// cancelled. That is correct for a handler goroutine: sipgo runs each
-// request on its own goroutine, and the transaction layer owns
-// retransmission.
 func (s *Server) forwardAndRelay(ctx context.Context, req *sip.Request, tx sip.ServerTransaction, out *sip.Request,
 	mode respHide, adapt func(out *sip.Response) error) (*sip.Response, error) {
 	clTx, err := s.clientTx(ctx, out)
@@ -318,9 +313,7 @@ func (s *Server) forwardAndRelay(ctx context.Context, req *sip.Request, tx sip.S
 		select {
 		case res, ok := <-responses:
 			if !ok {
-				// sipgo never closes this channel (it ends a transaction
-				// through Done()), so this arm is unreachable. A closed
-				// channel is permanently ready, so stop selecting on it.
+				// Unreachable, as in pumpInvite.
 				responses = nil
 				continue
 			}

@@ -122,7 +122,6 @@ func newClientBase(t *testing.T, transport string, opts ...sipgo.UserAgentOption
 	return c
 }
 
-// setAnswer installs the handler for inbound requests.
 func (c *client) setAnswer(f func(req *sip.Request, tx sip.ServerTransaction)) {
 	c.answerMu.Lock()
 	c.answer = f
@@ -191,7 +190,6 @@ func (c *client) do(t *testing.T, req *sip.Request, dest string) *sip.Response {
 	}
 }
 
-// buildRegister assembles a REGISTER the way a phone does.
 func (c *client) buildRegister(user, domain string, expires int, auth string) *sip.Request {
 	req := sip.NewRequest(sip.REGISTER, sip.Uri{Host: domain})
 	from := &sip.FromHeader{Address: sip.Uri{User: user, Host: domain}, Params: sip.NewParams()}
@@ -237,16 +235,12 @@ func implicitCredential(req *sip.Request) bool {
 	return ok && nonce == ""
 }
 
-// TestCaseA_UDPRegistration is acceptance criterion 1: a SIP/UDP phone
-// registers through FreeSBC to FreeSWITCH, digest and all.
 func TestCaseA_UDPRegistration(t *testing.T) {
 	h := startHarness(t, false)
 	phone := newUDPClient(t)
 	runRegistrationCase(t, h, phone, h.publicUDP)
 }
 
-// TestCaseC_WebSocketRegistration is acceptance criterion 2: the same
-// exchange from sip.js over a WebSocket, reaching FreeSWITCH over UDP.
 func TestCaseC_WebSocketRegistration(t *testing.T) {
 	h := startHarness(t, true)
 	browser := newWSClient(t)
@@ -258,7 +252,6 @@ func TestCaseC_WebSocketRegistration(t *testing.T) {
 func runRegistrationCase(t *testing.T, h *harness, c *client, dest string) {
 	t.Helper()
 
-	// --- step 1: unauthenticated REGISTER must come back challenged ---
 	res := c.do(t, c.buildRegister("1001", "example.com", 600, ""), dest)
 	if res.StatusCode != 401 {
 		t.Fatalf("first REGISTER: got %d, want 401", res.StatusCode)
@@ -273,7 +266,6 @@ func runRegistrationCase(t *testing.T, h *harness, c *client, dest string) {
 		t.Fatalf("challenge altered: %s", chal.Value())
 	}
 
-	// --- step 2: the credentialed REGISTER must be accepted ---
 	const authz = `Digest username="1001", realm="example.com", nonce="abc123nonce", uri="sip:example.com", response="deadbeefdeadbeefdeadbeefdeadbeef", algorithm=MD5`
 	res = c.do(t, c.buildRegister("1001", "example.com", 600, authz), dest)
 	if res.StatusCode != 200 {
@@ -296,7 +288,6 @@ func runRegistrationCase(t *testing.T, h *harness, c *client, dest string) {
 		t.Errorf("Request-URI rewritten to %q; the digest was computed over the original", got)
 	}
 
-	// --- what FreeSWITCH stored ---
 	contacts := h.fs.contacts()
 	if len(contacts) == 0 {
 		t.Fatal("FreeSWITCH stored no contact")
@@ -315,7 +306,6 @@ func runRegistrationCase(t *testing.T, h *harness, c *client, dest string) {
 		t.Errorf("stored contact %q leaks the browser's unreachable host", stored)
 	}
 
-	// --- what the phone saw back ---
 	// sip.js compares the returned Contact against the one it sent and
 	// treats a mismatch as a failed registration.
 	back, ok := fsip.ContactURI(res)
@@ -330,7 +320,6 @@ func runRegistrationCase(t *testing.T, h *harness, c *client, dest string) {
 		t.Errorf("binding token leaked to the client: %s", back.String())
 	}
 
-	// --- the binding FreeSBC recorded ---
 	bindings := h.srv.loc.ByAOR("1001@example.com")
 	if len(bindings) != 1 {
 		t.Fatalf("bindings = %d, want 1", len(bindings))
@@ -383,7 +372,6 @@ func TestRegistrationRefreshKeepsBinding(t *testing.T) {
 	}
 }
 
-// Expires: 0 removes the binding.
 func TestUnregisterRemovesBinding(t *testing.T) {
 	h := startHarness(t, false)
 	phone := newUDPClient(t)
@@ -486,7 +474,6 @@ func TestContactParamUnregisterReachesRegistrar(t *testing.T) {
 	}
 }
 
-// A lifetime asked for only on the Contact reaches the registrar too.
 func TestContactParamExpiresReachesRegistrar(t *testing.T) {
 	h := startHarness(t, false)
 	phone := newUDPClient(t)

@@ -94,7 +94,6 @@ run() {
 	fi
 }
 
-# as_root runs a command through sudo when the step needs it.
 as_root() {
 	if [ -n "$SUDO" ]; then
 		run "$SUDO" "$@"
@@ -132,7 +131,6 @@ set_downloader_opts() {
 	fi
 }
 
-# curl_get and wget_get run the downloader with the bounds above.
 curl_get() {
 	# shellcheck disable=SC2086
 	curl $CURL_OPTS "$@"

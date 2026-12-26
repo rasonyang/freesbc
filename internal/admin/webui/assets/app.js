@@ -1,6 +1,6 @@
-// FreeSBC admin SPA. Plain ES5-compatible script, no build step, served
-// from the embedded FS under a CSP that forbids inline script and style:
-// set styles through the CSSOM (el.style.x = ...), never via markup.
+// Served under a CSP that forbids inline script and style: set styles through
+// the CSSOM (el.style.x = ...), never via markup. Every API string reaches the
+// DOM through textContent, never markup.
 (function () {
   "use strict";
 
@@ -34,8 +34,6 @@
 
   function $(id) { return document.getElementById(id); }
 
-  // ---- views (hash-routed so a reload keeps the tab) ----
-
   var links = document.querySelectorAll(".nav-link[data-view]");
   var VIEWS = ["dashboard", "config", "state", "health", "audit"];
 
@@ -55,8 +53,6 @@
 
   window.addEventListener("hashchange", function () { show(location.hash.slice(1)); });
 
-  // ---- session-expired handling ----
-
   function showSessionExpired() {
     if (sessionExpired) return;
     sessionExpired = true;
@@ -72,8 +68,7 @@
     $("session-banner").hidden = true;
   }
 
-  // Log out drops the server-side session, then goes to the login page. The
-  // page is left either way: a failed request must not trap the operator.
+  // The page is left either way: a failed request must not trap the operator.
   function logout() {
     fetch("/api/logout", { method: "POST", credentials: "same-origin" })
       .catch(function () {})
@@ -107,8 +102,6 @@
     });
   }
 
-  // ---- formatting ----
-
   function fmtDuration(sec) {
     sec = Math.max(0, sec | 0);
     var d = Math.floor(sec / 86400);
@@ -136,14 +129,10 @@
     return e;
   }
 
-  // ---- live indicator ----
-
   function setLive(state, text) {
     $("live").setAttribute("data-state", state);
     $("live-text").textContent = text;
   }
-
-  // ---- dashboard ----
 
   function renderStatus(data) {
     $("header-version").textContent = data.version;
@@ -155,7 +144,6 @@
     renderReload(data.reload || {});
   }
 
-  // Both banner texts come from the API, so they are set through textContent.
   function renderReload(rl) {
     var keys = rl.restart_required || [];
     $("restart-banner").hidden = keys.length === 0;
@@ -185,7 +173,6 @@
     meter.setAttribute("aria-valuenow", shown);
     meter.setAttribute("data-level", level);
     $("ports-foot").setAttribute("data-level", level);
-    // The level is spelled out, not carried by colour alone.
     pct.textContent = shown + "% in use" +
       (level === "critical" ? " · pool nearly exhausted" : level === "warning" ? " · high" : "");
   }
@@ -234,8 +221,6 @@
       body.appendChild(tr);
     });
   }
-
-  // ---- TLS certificate ----
 
   var WIDE_TLS_ROWS = ["SHA-256", "Certificate", "Private key", "Disk"];
 
@@ -319,9 +304,7 @@
     });
   }
 
-  // ---- drain mode ----
-
-  var drainState = null; // last GET /api/drain body; null until the first one
+  var drainState = null; // last /api/drain body; null until the first one
   var drainBusy = false;
   var drainBtn = $("btn-drain");
   var drainConfirm = $("drain-confirm");
@@ -356,8 +339,6 @@
     if (drainState) drainBtn.disabled = drainBusy;
   }
 
-  // The button never acts directly: it opens an in-page confirmation that
-  // names the consequence, and only Confirm sends the request.
   drainBtn.addEventListener("click", function () {
     if (!drainState || drainBusy) return;
     var enter = !drainState.draining;
@@ -449,8 +430,6 @@
     }, POLL_MS);
   }
 
-  // ---- config: read-only view, candidate validation, diff ----
-
   var btnLoad = $("btn-load");
   var btnDownload = $("btn-download");
   var btnValidate = $("btn-validate");
@@ -480,8 +459,6 @@
   }
 
   function setConfigStatus(msg, kind) { setStatus(configStatus, msg, kind); }
-
-  // ---- line diff ----
 
   var DIFF_CONTEXT = 3;
   var DIFF_MAX_CELLS = 4000000;
@@ -586,8 +563,6 @@
     unifiedRows(ops).forEach(function (r) { row(r.op, r.text); });
   }
 
-  // ---- validate ----
-
   function clearValidateResult() {
     validateErrors.hidden = true;
     $("validate-errors-text").textContent = "";
@@ -660,8 +635,6 @@
     renderDiff();
   });
 
-  // ---- current file ----
-
   var configLoading = false;
 
   function loadConfig() {
@@ -697,8 +670,6 @@
 
   btnLoad.addEventListener("click", loadConfig);
   renderDiff();
-
-  // ---- download ----
 
   // downloadName is freesbc-<host>-<UTC timestamp>.yaml. The host is
   // location.host, so IPv6 brackets, colons and ports must not reach the
@@ -776,7 +747,6 @@
     var conds = data.conditions || [];
     var badge = $("health-badge");
     badge.setAttribute("data-variant", BADGE_VARIANT[status]);
-    // The state is spelled out, not carried by colour alone.
     badge.textContent = "Health: " + STATUS_TEXT[status] + (conds.length ? " (" + conds.length + ")" : "");
     $("health-summary").textContent = status === "ok"
       ? "Nothing needs attention."
@@ -891,7 +861,6 @@
   $("btn-audit-load").addEventListener("click", loadAudit);
 
   // ---- state tables ----
-  // Every API string reaches the DOM through textContent (el), never markup.
 
   var regPage = { offset: 0, total: 0, user: "" };
   var bansPage = { offset: 0, total: 0 };

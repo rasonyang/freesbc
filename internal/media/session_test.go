@@ -53,13 +53,13 @@ func TestLatchNeverMoves(t *testing.T) {
 	}
 }
 
-// TestLatchSymmetricOverridesSDPSeedNAT is the regression test for a
-// one-way-audio bug: a phone behind a hard NAT puts an unroutable fake IP
+// TestLatchSymmetricOverridesSDPSeedNAT guards against one-way
+// audio: a phone behind a hard NAT puts an unroutable fake IP
 // (198.18.0.1:55135) in its SDP c= line but its RTP actually arrives from
 // the NATed source 183.241.147.126:50699. The loose ("symmetric") latch —
-// the proxy's public-leg policy — must accept that first packet and move
+// the proxy's public-leg policy — must accept that stream and move
 // the send-destination to the real source; strict latching must keep
-// rejecting it, which is what starved the relay.
+// rejecting it.
 func TestLatchSymmetricOverridesSDPSeedNAT(t *testing.T) {
 	sdpAddr := netip.MustParseAddrPort("198.18.0.1:55135")
 	natSrc := &net.UDPAddr{IP: net.IPv4(183, 241, 147, 126), Port: 50699}
@@ -181,8 +181,7 @@ func TestSessionCloseIdempotentAndReleases(t *testing.T) {
 }
 
 // A loose latch taken by a source signalling never named is only a
-// fallback: the first packet from the exact SDP address takes it back,
-// and from then on nothing but a relatch moves it.
+// fallback: the first packet from the exact SDP address takes it back.
 func TestLatchLooseExactSourceRetakesFromIntruder(t *testing.T) {
 	l := &latch{mode: LatchLoose}
 	l.seed(netip.MustParseAddrPort("198.51.100.7:4000"))

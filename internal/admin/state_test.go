@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-// stateDeps returns Deps whose state closures return the given data.
 func stateDeps() Deps {
 	d := emptyDeps()
 	now := time.Now()
@@ -264,7 +263,6 @@ func TestStatePagingParams(t *testing.T) {
 	}
 }
 
-// Only GET is allowed, and a nil closure answers 404.
 func TestStateMethodAndNilClosure(t *testing.T) {
 	withData := newTestServer(t, stateDeps()).handler()
 	bare := newTestServer(t, emptyDeps()).handler()
@@ -286,7 +284,6 @@ func TestStateMethodAndNilClosure(t *testing.T) {
 	}
 }
 
-// The State tab is wired and builds its rows with textContent only.
 func TestUIStateTab(t *testing.T) {
 	s := testServer(t)
 	page := uiGet(t, s, "/", true).Body.String()

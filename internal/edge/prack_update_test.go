@@ -13,14 +13,6 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// This file tests PRACK / 100rel (RFC 3262) and UPDATE (RFC 3311) through
-// the proxy: reliable 18x relayed with Require and RSeq intact, PRACK and
-// body-less UPDATE forwarded in early and confirmed dialogs, and the
-// SDP-bearing forms refused until they are handled.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
-
 // uacCall is an INVITE in flight whose every provisional the test can read.
 type uacCall struct {
 	req  *sip.Request
@@ -68,7 +60,6 @@ func (c *uacCall) next(t *testing.T, d time.Duration) *sip.Response {
 	}
 }
 
-// phoneUAC starts a phone INVITE toward the proxy.
 func phoneUAC(t *testing.T, h *harness, phone *client, req *sip.Request) *uacCall {
 	req.SetTransport("UDP")
 	req.SetDestination(h.publicUDP)
@@ -402,7 +393,7 @@ func TestUpdateWithoutSDPBothDirections(t *testing.T) {
 	waitForRelease(t, h)
 }
 
-// A PRACK that carries SDP is not handled yet: it is never forwarded (its
+// A PRACK whose SDP answers no pending offer is never forwarded (its
 // body would cross the anchor) and is answered 488, leaving the dialog
 // alone. Without a matching dialog PRACK and UPDATE are 481.
 func TestSDPBearingPrackRefused(t *testing.T) {

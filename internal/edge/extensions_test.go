@@ -129,8 +129,6 @@ func TestAuditPRACKUpdateAdvertisedFSToPhone(t *testing.T) {
 	assertExtensionsAdvertised(t, "200 toward FreeSWITCH", res)
 }
 
-// An INVITE that REQUIRES 100rel is no longer refused: Require passes to
-// FreeSWITCH unchanged.
 func TestRequire100relPassesThrough(t *testing.T) {
 	h := startHarness(t, false)
 	phone := newUDPClient(t)

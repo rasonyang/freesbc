@@ -42,7 +42,6 @@ func (d *Duration) UnmarshalYAML(b []byte) error {
 	return nil
 }
 
-// Std returns the value as a standard time.Duration.
 func (d Duration) Std() time.Duration { return time.Duration(d) }
 
 // PortRange is an inclusive UDP port range, written as "16384-32768".
@@ -171,22 +170,16 @@ type StrikeLimit struct {
 	Off    bool
 }
 
-// DefaultRegisterBan is shield.register_ban when unset.
 const DefaultRegisterBan = "10/10m"
 
-// DefaultRegisterBanAOR is shield.register_ban_aor when unset.
 const DefaultRegisterBanAOR = "10/10m"
 
-// DefaultAdmissionBan is shield.admission_ban when unset.
 const DefaultAdmissionBan = "50/5m"
 
-// DefaultRegisterBanLong is shield.register_ban_long when unset.
 const DefaultRegisterBanLong = "20/1h"
 
-// DefaultRegisterBanAORLong is shield.register_ban_aor_long when unset.
 const DefaultRegisterBanAORLong = "20/1h"
 
-// DefaultAdmissionBanLong is shield.admission_ban_long when unset.
 const DefaultAdmissionBanLong = "30/1h"
 
 // Bounds of a strike threshold: a window longer than a day, or a count
@@ -196,8 +189,8 @@ const (
 	maxStrikeWindow = 24 * time.Hour
 )
 
-// ParseStrikeLimit parses "<n>/<window>" (window a Go duration such as "10m",
-// at least 1s and at most 24h; n from 1 to 100000) or "off".
+// ParseStrikeLimit parses "<n>/<window>" (window a Go duration such as "10m")
+// or "off".
 func ParseStrikeLimit(s string) (StrikeLimit, error) {
 	s = strings.TrimSpace(s)
 	if s == "off" {

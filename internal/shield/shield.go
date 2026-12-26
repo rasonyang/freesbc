@@ -237,7 +237,6 @@ type Stats struct {
 	BanAddsRejectedByKind map[string]int64
 }
 
-// Stats returns a snapshot of current bans and cumulative drops by reason.
 func (s *Shield) Stats() Stats {
 	return Stats{
 		BanAddsRejected: s.bans.overflowed() + s.socketBans.overflowed() + s.udpBans.overflowed(),

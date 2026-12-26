@@ -12,10 +12,8 @@ import (
 type RegisterHead struct {
 	// Branch is the branch parameter of the topmost Via.
 	Branch string
-	// CallID is the Call-ID value.
 	CallID string
-	// AOR is the To address-of-record, normalized as NormalizeAOR does;
-	// "" when the To header is missing or malformed.
+	// AOR is the To address-of-record, normalized as NormalizeAOR does.
 	AOR string
 	// Auth reports whether the request carries an Authorization or
 	// Proxy-Authorization header; User, Nonce and AuthKey describe the
@@ -32,8 +30,7 @@ var registerPrefix = []byte("REGISTER ")
 // ScanRegister reads a REGISTER request's header block from raw bytes: a
 // whole UDP datagram or WebSocket message, or a stream message's head. It
 // reports false for anything that is not a REGISTER request line. It never
-// fails on malformed input: a header it cannot read is left empty. It
-// allocates only the strings it returns.
+// fails on malformed input: a header it cannot read is left empty.
 //
 // Header names are matched case-insensitively, compact forms (v, i, t)
 // included, and folded continuation lines are joined to their header.

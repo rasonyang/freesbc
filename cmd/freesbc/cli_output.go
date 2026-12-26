@@ -141,8 +141,7 @@ func (w *cliWriter) fail(errs []app.Error, result any, warnings []app.Warning, w
 	return exit
 }
 
-// usage emits a usage error. textMsg goes verbatim to stderr in text mode; it
-// is empty when flag.FlagSet already wrote the error there.
+// usage emits a usage error. textMsg goes verbatim to stderr in text mode.
 func (w *cliWriter) usage(msg, textMsg string) int {
 	return w.fail([]app.Error{{Code: app.CodeUsage, Message: msg}}, nil, nil, func(_, stderr io.Writer) {
 		if textMsg != "" {

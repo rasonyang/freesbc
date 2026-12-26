@@ -10,13 +10,8 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// Tests for the per-AoR REGISTER strike table (issue #187,
-// shield.register_ban_aor). Timing-based over real UDP loopback: re-run once
-// before treating a flake as failure.
-
 const victimAOR = "victim@example.com"
 
-// setRegisterBanAOR hot-reloads shield.register_ban_aor.
 func setRegisterBanAOR(h *harness, v string) {
 	next := *h.store.Current()
 	next.Shield.RegisterBanAOR = v
@@ -156,7 +151,6 @@ func TestRegisterAORLimitCountsRealAttempts(t *testing.T) {
 	expectSilence(t, c, c.buildRegister("v", "example.com", 600, ""), h.publicUDP)
 }
 
-// A 2xx for the AoR clears its count and lifts an open limit.
 func TestRegisterAOR2xxClears(t *testing.T) {
 	h := startHarnessStrict(t, false, false)
 	holder := newUDPClient(t)
@@ -182,7 +176,6 @@ func TestRegisterAOR2xxClears(t *testing.T) {
 	}
 }
 
-// A carrier source is never limited.
 func TestRegisterAORCarrierSourceNeverLimited(t *testing.T) {
 	h := startHarness(t, false) // 127.0.0.1 is a carrier source
 	for i := 1; i <= 12; i++ {

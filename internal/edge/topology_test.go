@@ -136,7 +136,6 @@ const (
 	nodeC = "10.77.0.12:5060"
 )
 
-// buildTestPool is the switch pool of yaml.
 func buildTestPool(t *testing.T, yaml string) *switchPool {
 	t.Helper()
 	cfg, err := config.Parse([]byte(yaml))
@@ -191,8 +190,7 @@ func TestTopologyFromUpstream(t *testing.T) {
 	}
 }
 
-// A single edge.switch entry is a one-node pool named by its "IP:port": the
-// hash degenerates trivially (one node is always index 0).
+// A single edge.switch entry is a one-node pool named by its "IP:port".
 func TestTopologySingleSwitch(t *testing.T) {
 	topo := testPool(t)
 	if len(topo.nodes) != 1 || len(topo.names) != 1 || topo.names[0] != nodeA {
@@ -279,8 +277,8 @@ func TestHashUpstreamUser(t *testing.T) {
 
 // upstreamDialOrder is the failover plan: the highest rendezvous score
 // first, the rest of the available pool in score order, and cooled nodes
-// only after every available one — and excluded from the hash pool entirely
-// (D6), so a sick node stops receiving its share of the users.
+// only after every available one — and excluded from the hash pool entirely,
+// so a sick node stops receiving its share of the users.
 func TestUpstreamDialOrder(t *testing.T) {
 	topo := testMultiPool(t)
 	all := func(string) bool { return true }
@@ -302,7 +300,7 @@ func TestUpstreamDialOrder(t *testing.T) {
 		seen[name] = true
 	}
 
-	// Spread: over the three pool sizes at least two distinct heads appear
+	// Spread: at least two distinct heads appear
 	// (a degenerate hash would pin everyone to one switch).
 	heads := map[string]bool{}
 	for _, user := range []string{"1001", "1002", "1003", "1004", "1005", "1006", "1007", "1008"} {
@@ -369,8 +367,6 @@ func TestSelectUpstream(t *testing.T) {
 	}
 }
 
-// TestUpstreamRendezvousHashing pins the consistent-hashing properties of
-// issue #442 as pure functions over the pool: no sockets, no server.
 func TestUpstreamRendezvousHashing(t *testing.T) {
 	const (
 		a = "10.77.0.10:5060"
@@ -568,7 +564,7 @@ func TestSameListener(t *testing.T) {
 }
 
 // isSelfVia is what stops the proxy from popping a Via that is not its
-// own — RFC 3261 §16.7 step 3.
+// own — RFC 3261 §18.1.2.
 func TestTopologyIsSelfVia(t *testing.T) {
 	topo := testTopology(t)
 	self := []*sip.ViaHeader{

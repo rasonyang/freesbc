@@ -863,8 +863,6 @@ func replaceBlockWithEmpty(src []byte, li *lineIndex, parentEntry *ast.MappingVa
 	return out, nil
 }
 
-// Flow mapping helpers.
-
 func insertIntoFlowMap(src []byte, li *lineIndex, m *ast.MappingNode, parentEntry *ast.MappingValueNode, keys []string, val Value, step int, inFlow bool) ([]byte, error) {
 	openOff, closeOff, ok := flowCollectionSpan(li, m)
 	if !ok {
@@ -1032,8 +1030,6 @@ func rerenderFlowSequence(src []byte, li *lineIndex, seq *ast.SequenceNode, remo
 	return splice(src, openOff, closeOff, "["+strings.Join(parts, ", ")+"]"), nil
 }
 
-// hasCommentInFlowSpan reports whether any YAML comment token appears strictly
-// between the opening and closing delimiters of a flow collection.
 func hasCommentInFlowSpan(startTok, endTok *token.Token) bool {
 	if startTok == nil || endTok == nil {
 		return false
@@ -1045,8 +1041,6 @@ func hasCommentInFlowSpan(startTok, endTok *token.Token) bool {
 	}
 	return false
 }
-
-// Rendering helpers.
 
 func renderNewNestedEntry(keys []string, val Value, indent, step int, eol string) string {
 	var b strings.Builder
@@ -1132,8 +1126,6 @@ func formatFlowNested(keys []string, val Value) string {
 	}
 	return formatMappingKey(keys[0]) + ": {" + formatFlowNested(keys[1:], val) + "}"
 }
-
-// Low-level splicing and geometry helpers.
 
 func appendTopLevel(src []byte, li *lineIndex, block string) []byte {
 	eol := li.lineBreak()

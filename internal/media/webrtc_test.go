@@ -168,8 +168,7 @@ func TestWebRTCLegDTLSRole(t *testing.T) {
 }
 
 // TestWebRTCLegOnWildcardBind proves the browser leg works when the media
-// pool binds every interface (bind_ip: 0.0.0.0), which is the normal
-// production shape.
+// pool binds every interface.
 //
 // It is worth its own test because pion's UDPMuxDefault logs a warning on
 // an unspecified local address and takes a different code path for
@@ -296,9 +295,6 @@ func TestWebRTCLegOnWildcardBind(t *testing.T) {
 // DTLS handshake, and then audio flows both ways — SRTP inbound decrypted
 // to plain RTP on the private socket, plain RTP from the private side
 // encrypted back out as SRTP.
-//
-// It covers acceptance criteria 5 and 6 at the media layer: ICE succeeds,
-// DTLS succeeds, SRTP decrypt/encrypt succeeds, bidirectional audio flows.
 func TestWebRTCSessionEndToEnd(t *testing.T) {
 	pubPool := testPlanePool(t, "public", 23500, 23539)
 	privPool := testPlanePool(t, "private", 23540, 23579)
@@ -308,7 +304,6 @@ func TestWebRTCSessionEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// --- the "browser": a full ICE agent, controlling, DTLS client ---
 	lf := logging.NewDefaultLoggerFactory()
 	lf.DefaultLogLevel = logging.LogLevelError
 	browser, err := ice.NewAgentWithOptions(
@@ -462,9 +457,6 @@ func TestWebRTCSessionEndToEnd(t *testing.T) {
 	// the session's private pair.
 	privAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: sess.PrivateRTPPort()}
 
-	// --- private → public: FreeSWITCH speaks, the browser must hear it ---
-	// The first private packet also latches the private side, which is
-	// what lets the reverse direction find a destination.
 	fsPacket := rtpPacket(0, 1000, 160)
 	deadline := time.Now().Add(10 * time.Second)
 	gotAtBrowser := make(chan []byte, 1)
@@ -502,7 +494,6 @@ func TestWebRTCSessionEndToEnd(t *testing.T) {
 		t.Fatal("private → public audio never reached the browser")
 	}
 
-	// --- public → private: the browser speaks, FreeSWITCH must hear it ---
 	browserPacket := rtpPacket(0, 2000, 160)
 	protected, ok := browserOut.protectRTP(browserPacket)
 	if !ok {
