@@ -5,7 +5,7 @@ description: Operate an installed FreeSBC SIP/WebRTC session border controller. 
 
 # Operating FreeSBC
 
-FreeSBC is a SIP proxy between the internet and one switch (FreeSWITCH or Asterisk) on a private LAN. `freesbc skill` prints the version for the installed build. Docs: https://github.com/rasonyang/freesbc/blob/main/docs/ (`cli.md`: commands and flags; `config.md`: every key).
+FreeSBC is a SIP proxy between the internet and one switch (FreeSWITCH or Asterisk) on a private LAN. `freesbc skill` prints this for the installed build. Docs: https://github.com/rasonyang/freesbc/blob/main/docs/ (`cli.md`: commands and flags; `config.md`: every key).
 
 Scope: what the switch does well (carrier accounts, per-carrier limits, duration caps, toll-fraud rules, CDR, line failover) stays on the switch ("Scope rule" in `edge.md`): say so.
 
@@ -14,7 +14,7 @@ Scope: what the switch does well (carrier accounts, per-carrier limits, duration
 - Change the config only with `freesbc config`, `carrier` and `switch`. Never write, copy, move or restore the YAML file. The running process loads what they write. `freesbc run` is the service: never run it by hand. If the service is stopped, ask the person, then `systemctl start freesbc`.
 - Always pass `-c` (packaged: `/etc/freesbc/freesbc.yaml`) and `--json`. Run as root; `diag`, `status`, `reload`, `drain`, `calls`, `registrations` and `bans` also work as the `freesbc` user. After `sudo`, give the full path (`/usr/local/bin/freesbc`).
 - If the config uses `${VAR}` (error `env_undefined`), add `--env-file /etc/freesbc/freesbc.env` to `diag`, `check`, `config`, `carrier` and `switch`. Never open that file.
-- The switch's firewall must admit FreeSBC's IP (`private.ip`) and no other source on every SIP port, phones' included ("Switch-side requirements" in `edge.md`). Admitted is not trusted: no ACL may trust that IP on a port phones or browsers use, or their calls, also from it, bypass digest authentication. A carrier-only port (`edge.switch_carrier_port`, or `edge.switch` if only carriers can connect) may skip authentication. Asterisk's `identify` ignores ports: if phones or browsers connect, never match that IP, not even for a separate carrier port; have no `[anonymous]` or `[anonymous@DOMAIN]` endpoint; remove any that exist. Give every endpoint without `auth=` (a carrier's) `identify_by=header`: with `username` (in the default) or `auth_username`, a caller gets in by sending the endpoint's name. Match `X-FreeSBC-Carrier`, with `header` first in `endpoint_identifier_order` and no `ip` or `anonymous` in it (`header,username,auth_username`). The order alone is not safe: methods left out still run.
+- The switch's firewall must admit FreeSBC's IP (`private.ip`) and no other source on every SIP port, phones' included ("Switch-side requirements" in `edge.md`). Admitted is not trusted: no ACL may trust that IP on a port phones or browsers use, or their calls, also from it, bypass digest authentication. A carrier-only port (`edge.switch_carrier_port`, or `edge.switch` if only carriers can connect) may skip authentication. Asterisk's `identify` ignores ports: if phones or browsers connect, never match that IP, not even for a carrier port; have no `[anonymous]` or `[anonymous@DOMAIN]` endpoint; point no `identify` with `match_request_uri` at an endpoint without `auth=` (a carrier's). Give each such endpoint `identify_by=header`: `username` (in the default) and `auth_username` let a caller in by sending the endpoint's name. Match `X-FreeSBC-Carrier`, with `header` first in `endpoint_identifier_order` and no `ip` or `anonymous` in it (`header,username,auth_username`). The order alone is not safe: methods left out still run.
 - Read the config with `config get KEY`, `carrier list`, `carrier get NAME`, `carrier source list` and `switch list`. Ask the running process:
 
 ```sh
@@ -27,11 +27,11 @@ freesbc calls -c /etc/freesbc/freesbc.yaml --json --limit 100000 | jq -ac 'if .o
 
 ## Change
 
-1. Read the current value first (`config get`, `carrier get NAME`, `switch list`), so you can undo.
+1. Read the current value (`config get`, `carrier get NAME`, `switch list`), so you can undo.
 2. Run the command with `--dry-run`. Show the person `result.diff`, `result.reload.class` and `warnings`. Wait for a yes.
-3. Go by `class`, never guess it. `hot`: live once written; run it with `--apply` in place of `--dry-run`. `restart`: write it only during a restart the person agreed to (see Restart): any later restart applies it. `unknown`: the file was already invalid; tell the person.
+3. Go by `class`, never guess it. `hot`: live once written; run it with `--apply` instead of `--dry-run`. `restart`: write it only during a restart the person agreed to (see Restart): any later restart applies it. `unknown`: the file was already invalid; tell the person.
 
-Change commands: `config set KEY=VALUE` and `config unset KEY`; `carrier add`, `update` or `delete NAME`, and `carrier source add` or `delete PREFIX`; `switch add` or `delete IP:PORT`, `switch drain` or `undrain IP:PORT` (maintenance; the node's running calls go on), and `switch update` (swap nodes, `--carrier-port`). A renewed or missing carrier `ca_file` or client pair needs no config change: once it is in place, `reload` loads it (`--apply` does not).
+Change commands: `config set KEY=VALUE` and `config unset KEY`; `carrier add`, `update` or `delete NAME`, and `carrier source add` or `delete PREFIX`; `switch add` or `delete IP:PORT`, `switch drain` or `undrain IP:PORT` (maintenance; the node's running calls go on), and `switch update` (swap nodes, `--carrier-port`). A renewed or missing carrier `ca_file` or client pair needs no config change: once in place, `reload` loads it (`--apply` does not).
 
 ## Exit codes
 
@@ -40,7 +40,7 @@ Change commands: `config set KEY=VALUE` and `config unset KEY`; `carrier add`, `
 | 0 | none | Done, or nothing to change. |
 | 1 | `read_failed`, `yaml_syntax`, `unknown_key`, `env_undefined`, `env_malformed`, `invalid_config`, `unsupported_yaml`, `write_failed`, `file_exists`, `check_failed`, `failed` | Read `errors` and fix the input. `unsupported_yaml`: give the person the error and stop. |
 | 2 | `usage` | Fix the command line. |
-| 3 | `already_exists`, `not_found`, `file_changed`, `lock_timeout` | `already_exists`: read the entry; change it (`carrier update`) only if the person wants that. `not_found`: check the name. Otherwise start again at `--dry-run`. |
+| 3 | `already_exists`, `not_found`, `file_changed`, `lock_timeout` | `already_exists`: read the entry; change it (`carrier update`) only if the person wants it. `not_found`: check the name. Otherwise start again at `--dry-run`. |
 | 4 | `risk`, `apply_needs_restart` | Nothing was written. `risk`: tell the person; only if they agree, add `--confirm-risk` with the code in `errors[].confirm`. `apply_needs_restart`: see Restart. |
 | 5 | `not_running`, `no_response`, `permission_denied`, `instance_mismatch` | No process answered for this file; nothing was written. Run as root, check `-c`, or tell the person it is not running. |
 | 6 | `reload_failed`, `not_in_sync`, `wait_timeout` | The process has not confirmed it. After a change, read below. |
@@ -83,7 +83,7 @@ Never on your own: say what and why, and wait.
 - Anything that restarts or stops a service carrying calls, including drain-and-restart and `systemctl restart freesbc`.
 - A firewall, security-group or NAT forwarding change.
 - Any change on the switch (config, gateways, ACLs, dialplan).
-- Any secret: `admin.password_hash`, TLS private keys, carrier credentials. Never ask for one, print one or put one in the conversation, a command line or a log. The person puts them in `/etc/freesbc/freesbc.env` or on disk, and runs `freesbc hash-password`.
+- Any secret: `admin.password_hash`, TLS private keys, carrier credentials. Never ask for, print or put one in the conversation, a command line or a log. The person puts them in `/etc/freesbc/freesbc.env` or on disk, and runs `freesbc hash-password`.
 - Real calls: a test call, or anything that touches live traffic.
 - Probing and looking elsewhere: sending any traffic (a SIP probe, `sipsak`, `sipp` or `nc`, a test registration), capturing packets (`tcpdump`, `sngrep`), or reading anything outside FreeSBC's own files and logs (shell history, home directories, other services' configs or data). Diagnose from `diag`, the log, the config and the symptom table first. Say what you would run and why; recommending a capture is fine.
 
