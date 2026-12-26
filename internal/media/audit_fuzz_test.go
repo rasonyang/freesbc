@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"sync"
@@ -62,7 +63,8 @@ func FuzzAuditClassify(f *testing.F) {
 }
 
 // auditPktConn is a datagram-preserving net.Conn fed from a channel, so
-// the demultiplexer can be driven without sockets.
+// the demultiplexer can be driven without sockets. Like pion's ice.Conn,
+// it returns io.ErrShortBuffer for a datagram longer than the buffer.
 type auditPktConn struct {
 	in     chan []byte
 	once   sync.Once
@@ -76,7 +78,10 @@ func newAuditPktConn() *auditPktConn {
 func (c *auditPktConn) Read(p []byte) (int, error) {
 	select {
 	case b := <-c.in:
-		return copy(p, b), nil
+		if n := copy(p, b); n < len(b) {
+			return n, io.ErrShortBuffer
+		}
+		return len(b), nil
 	case <-c.closed:
 		return 0, net.ErrClosed
 	}
@@ -94,9 +99,14 @@ func (c *auditPktConn) SetWriteDeadline(time.Time) error { return nil }
 
 // FuzzAuditDemux splits the input into datagrams (1-byte length prefix,
 // scaled ×8) and checks that every datagram lands on exactly the endpoint
-// its first byte names, truncated to maxPacketSize, and nothing else.
+// its first byte names, unless it is longer than maxPacketSize, and
+// nothing else.
 func FuzzAuditDemux(f *testing.F) {
 	auditSeedPackets(f)
+	// A datagram one unit too long, then one that must still arrive.
+	long := maxPacketSize/8 + 1
+	seed := append([]byte{byte(long)}, bytes.Repeat([]byte{0x80}, long*8)...)
+	f.Add(append(seed, append([]byte{1}, bytes.Repeat([]byte{0x81}, 8)...)...))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		var dgrams [][]byte
 		for len(b) > 0 && len(dgrams) < 32 {
@@ -113,17 +123,16 @@ func FuzzAuditDemux(f *testing.F) {
 		defer d.Close()
 		var wantDTLS, wantSRTP [][]byte
 		for _, g := range dgrams {
-			trunc := g
-			if len(trunc) > maxPacketSize {
-				trunc = trunc[:maxPacketSize]
-			}
-			switch classify(trunc) {
-			case muxDTLS:
-				wantDTLS = append(wantDTLS, trunc)
-			case muxSRTP:
-				wantSRTP = append(wantSRTP, trunc)
-			}
 			conn.in <- g
+			if len(g) > maxPacketSize {
+				continue // dropped
+			}
+			switch classify(g) {
+			case muxDTLS:
+				wantDTLS = append(wantDTLS, g)
+			case muxSRTP:
+				wantSRTP = append(wantSRTP, g)
+			}
 		}
 		read := func(ep *muxEndpoint, want [][]byte, name string) {
 			buf := make([]byte, 4096)
@@ -228,10 +237,11 @@ func FuzzAuditWebRTCLegPreICE(f *testing.F) {
 // datagram must not end the call.
 func FuzzAuditWebRTCEstablished(f *testing.F) {
 	auditSeedPackets(f)
+	f.Add(append([]byte{0x80}, make([]byte, maxPacketSize)...)) // one byte too long
 	c := auditEstablishBrowserCall(f, 24500, 24599, 24600, 24699)
 	f.Fuzz(func(t *testing.T, b []byte) {
-		if len(b) > 1500 {
-			b = b[:1500]
+		if len(b) > 8192 { // the longest datagram pion/ice accepts
+			b = b[:8192]
 		}
 		// pion's ice.Conn refuses to send STUN-looking payloads; such
 		// inputs never reach the leg and are skipped.
@@ -241,10 +251,19 @@ func FuzzAuditWebRTCEstablished(f *testing.F) {
 			}
 			return
 		}
+		// The session outlives a dead demultiplexer: the call stays up and
+		// is silent. The read loop closes on its own time, so an input it
+		// could die of is given a moment.
+		var wait time.Duration
+		if len(b) > maxPacketSize {
+			wait = 20 * time.Millisecond
+		}
 		select {
+		case <-c.leg.demux.done:
+			t.Fatalf("the demultiplexer closed after a hostile datagram of %d bytes: %x", len(b), b)
 		case <-c.sess.Done():
 			t.Fatalf("browser media session ended after a hostile datagram %x", b)
-		default:
+		case <-time.After(wait):
 		}
 	})
 }
