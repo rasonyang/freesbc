@@ -1275,6 +1275,16 @@ are let through (§7.9). `dialog.owed` is the `owedAnswer`
 (`offerless.go`) of a delayed-offer exchange (§7.9a); at most one is
 outstanding.
 
+**A final frees the offer slot first.** A requester may send its next offer
+the moment it has the final to the last one. So the UPDATE or re-INVITE that
+claimed the slot releases it **before** its final goes out, relayed
+(`beforeFinal`, `forward.go`) or generated; the handler also releases it on
+return, for an end without a final. Two cases keep it longer. A re-INVITE whose
+2xx carries an offer holds it until the ACK brings the answer (the `owedAnswer`
+releases it). A re-INVITE abandoned at the backstop holds it until
+`abandonReInvite` (`indialog.go`) returns, because the far end has the offer
+until the CANCEL takes effect.
+
 **Forks (early dialogs).** While the record is early, every response is
 attributed to a fork by its To tag. An `earlyFork` (`dialog.go`) holds that
 fork's own answer body, codecs, media address, `o=` identity and **route**. The
@@ -1727,7 +1737,8 @@ response to a MESSAGE or REFER is rewritten to name FreeSBC.
 1. The tags must name a confirmed dialog with a media session, else **481**.
    Forwarding the body as it is would be the exact leak the function exists to
    prevent.
-2. `beginReInviteOffer` claims the offer slot, else **491** (§7.7). A re-INVITE
+2. `beginReInviteOffer` claims the offer slot, else **491**; the slot is freed
+   before the final goes out, with two exceptions (§7.7). A re-INVITE
    with an empty body continues as §7.9a describes; the rest is for one with
    SDP.
 3. The offer is rebuilt against the session's **existing** anchor ports; nothing
@@ -1777,7 +1788,8 @@ answer to an UPDATE with SDP, which is rebuilt. A reliable 18x needs no special
 handling.
 
 **UPDATE with SDP** (`beginUpdate`, `update.go`) is an offer run on the re-INVITE
-helpers: `beginUpdateOffer` claims the offer slot, else **491**; the body is
+helpers: `beginUpdateOffer` claims the offer slot, else **491**, and the slot
+is freed before the final goes out (§7.7); the body is
 rebuilt on the existing anchor ports; the 2xx's answer is rebuilt and applied.
 A non-2xx answer changes nothing. An offer that cannot be rebuilt is **488**. An
 answer that cannot be anchored is **488** to the requester and ends the call: BYE

@@ -44,19 +44,25 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 		s.reject(req, tx, 491, "Request Pending")
 		return
 	}
-	// The offer slot is held until the ACK when this re-INVITE's 2xx
-	// carries an offer, then released with it (owedAnswer.release).
-	keepSlot := false
-	defer func() {
-		if !keepSlot {
+	// The offer slot is freed before the final goes out, relayed or
+	// generated: the requester may send its next offer the moment it has
+	// it. When this re-INVITE's 2xx carries an offer the slot is held until
+	// the ACK instead, and released with it (owedAnswer.release). Only the
+	// handler goroutine touches slotHeld.
+	slotHeld := true
+	freeSlot := func() {
+		if slotHeld {
+			slotHeld = false
 			d.endReInviteOffer()
 		}
-	}()
+	}
+	defer freeSlot()
 	var reOffer []byte
 	var parsed *sdp.Session
 	if !offerless {
 		var err error
 		if reOffer, parsed, err = s.rebuildInDialogOffer(d, nil, body, to.plane); err != nil {
+			freeSlot()
 			s.rejectMedia(req, tx, err)
 			return
 		}
@@ -64,6 +70,7 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 	hide, resp := s.hideLeg(snap, req, d, from, to)
 	out, err := s.prepareForwardFor(req, from, to, dest, false, hide)
 	if err != nil {
+		freeSlot()
 		s.reject(req, tx, 483, "Too Many Hops")
 		return
 	}
@@ -86,6 +93,7 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 	clTx, err := s.clientTx(ctx, out)
 	if err != nil {
 		s.log.Debug("forward re-INVITE", "err", err, "sip_call_id", fsip.CallID(req))
+		freeSlot()
 		s.reject(req, tx, 503, "Service Unavailable")
 		return
 	}
@@ -142,7 +150,7 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 				continue
 			}
 			is2xx := res.StatusCode/100 == 2
-			err := s.relayResponseHide(req, out, tx, res, resp, func(relayed *sip.Response) error {
+			err := s.relayResponseHide(req, out, tx, res, resp, beforeFinal(func(relayed *sip.Response) error {
 				fsip.SetContact(relayed, from.uri())
 				if offerless {
 					// The far end's offer in the 2xx is rebuilt for the
@@ -166,7 +174,7 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 						answer = offerBody
 						d.setOwed(&owedAnswer{offer: offerParsed, offerer: to.plane, answerer: from.plane,
 							cseq: fsip.CSeqNumber(req), release: d.hook.endReInviteOffer})
-						keepSlot = true
+						slotHeld = false // the owed answer releases it
 					}
 					fsip.SetSDPBody(relayed, answer)
 					mu.Lock()
@@ -194,13 +202,14 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 					mu.Unlock()
 				}
 				return nil
-			})
+			}, freeSlot))
 			switch {
 			case errors.Is(err, errResponseDropped):
 				s.log.Debug("dropping unroutable re-INVITE response", "code", res.StatusCode, "sip_call_id", fsip.CallID(req))
 				continue
 			case err != nil:
 				s.log.Warn("re-INVITE media negotiation failed", "err", err, "sip_call_id", fsip.CallID(req))
+				freeSlot()
 				s.reject(req, tx, 488, "Not Acceptable Here")
 				if is2xx {
 					// The far end accepted a session FreeSBC cannot anchor.
@@ -227,13 +236,16 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 				return
 			}
 		case <-clTx.Done():
+			freeSlot()
 			s.reject(req, tx, 408, "Request Timeout")
 			return
 		case <-ctx.Done():
 			// The backstop expired with only provisionals seen. sipgo uses
 			// ctx only to send, so the client transaction is still live. It
 			// is abandonReInvite's from here: the deferred Terminate must not
-			// cut short its wait for a 2xx that crossed the CANCEL.
+			// cut short its wait for a 2xx that crossed the CANCEL. The far
+			// end still has the offer until the CANCEL takes effect, so the
+			// slot stays taken until abandonReInvite returns.
 			finalised = true
 			s.abandonReInvite(req, tx, out, clTx, to, func() {
 				mu.Lock()
@@ -532,6 +544,9 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 	hide, resp := s.hideLeg(snap, req, d, from, to)
 	out, err := s.prepareForwardFor(req, from, to, dest, false, hide)
 	if err != nil {
+		if ux != nil {
+			ux.end()
+		}
 		s.reject(req, tx, 483, "Too Many Hops")
 		return
 	}
@@ -614,6 +629,11 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 		}
 		return nil
 	}
+	if ux != nil {
+		// The offer/answer exchange is over once the final is in hand, and
+		// the requester may send its next offer the moment it has it.
+		adapt = beforeFinal(adapt, ux.end)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 32*time.Second)
 	defer cancel()
@@ -645,6 +665,9 @@ func (s *Server) onInDialog(req *sip.Request, tx sip.ServerTransaction, in inbou
 		// since the two ends now disagree about the session the call is
 		// ended on both, as for a re-INVITE.
 		s.log.Warn("UPDATE media negotiation failed", "err", answerErr, "sip_call_id", fsip.CallID(req))
+		if ux != nil {
+			ux.end()
+		}
 		s.reject(req, tx, 488, "Not Acceptable Here")
 		if ux != nil && ux.fork == nil {
 			if d.end(endAnswerUnusable) {

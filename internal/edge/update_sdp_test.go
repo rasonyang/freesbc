@@ -242,6 +242,174 @@ func TestUpdateSDPRefusedLeavesSessionIntact(t *testing.T) {
 	}
 }
 
+// Once the requester has the final response to an UPDATE or re-INVITE
+// offer, its next offer may not be refused 491 on account of the one before
+// (issue #511). A requester on the network sees the final only after
+// FreeSBC sent it, so racing the next UPDATE against the end of the handler
+// proves little: TestUpdateSDPRefusedLeavesSessionIntact won that race only
+// most of the time. As in inviteretry_test.go, the handler runs on a
+// transaction that hands each response to the test, and the next UPDATE is
+// handled from inside that call, at the very moment the final goes out.
+
+// phoneRequest is an in-dialog request from the phone as the public UDP
+// listener hands it to a handler.
+func (r *updRig) phoneRequest(method sip.RequestMethod, cseq uint32, body string) *sip.Request {
+	req := uacRequest(method, r.invite, r.res, cseq, "127.0.0.1", 0)
+	req.AppendHeader(&sip.ContactHeader{Address: r.phone.contactURI("1001")})
+	if body != "" {
+		req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+		req.SetBody([]byte(body))
+	}
+	req.SetTransport("UDP")
+	req.SetSource(r.phone.local)
+	return req
+}
+
+// phoneIn is how the public listener marks a request from the phone.
+func (r *updRig) phoneIn(t *testing.T, req *sip.Request) inbound {
+	t.Helper()
+	src, ok := fsip.SourceAddrPort(req)
+	if !ok {
+		t.Fatalf("no source on %s", req.Method)
+	}
+	return inbound{src: src, arr: arrPublic}
+}
+
+// handle runs one request from the phone through its handler to the end
+// and returns the finals sent for it. onFinal, when set, runs while the
+// first final is being sent.
+func (r *updRig) handle(t *testing.T, req *sip.Request, onFinal func()) []int {
+	t.Helper()
+	in := r.phoneIn(t, req)
+	var mu sync.Mutex
+	var codes []int
+	tx := newAuditObservingTx(func(res *sip.Response) {
+		if res.StatusCode < 200 {
+			return
+		}
+		mu.Lock()
+		codes = append(codes, res.StatusCode) // a 2xx to a re-INVITE comes again until the ACK
+		first := len(codes) == 1
+		mu.Unlock()
+		if first && onFinal != nil {
+			onFinal()
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if req.Method == sip.INVITE {
+			r.h.srv.onReInvite(req, tx, false)
+		} else {
+			r.h.srv.onPrackUpdate(req, tx, in)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Errorf("the %s handler never returned", req.Method)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return append([]int(nil), codes...)
+}
+
+// switchSawUpdate reports whether the switch received the UPDATE with cseq.
+func (r *updRig) switchSawUpdate(cseq uint32) bool {
+	for _, u := range r.h.fs.received(sip.UPDATE) {
+		if fsip.CSeqNumber(u) == cseq {
+			return true
+		}
+	}
+	return false
+}
+
+func TestUpdateSDPOfferSlotFreeBeforeFinal(t *testing.T) {
+	refuse := func(req *sip.Request, tx sip.ServerTransaction) {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 488, "Refused", nil))
+	}
+	noHops := func(req *sip.Request) { withMaxForwards(req, 0) }
+	for _, tc := range []struct {
+		name   string
+		method sip.RequestMethod
+		far    func(req *sip.Request, tx sip.ServerTransaction) // the far end's answer; nil answers 200
+		spoil  func(req *sip.Request)
+		want   int
+	}{
+		{"update refused", sip.UPDATE, refuse, nil, 488},
+		{"update answered", sip.UPDATE, nil, nil, 200},
+		{"update no hops left", sip.UPDATE, nil, noHops, 483},
+		{"re-invite refused", sip.INVITE, refuse, nil, 488},
+		{"re-invite answered", sip.INVITE, nil, nil, 200},
+		{"re-invite no hops left", sip.INVITE, nil, noHops, 483},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := startUpdRig(t)
+			if tc.far != nil {
+				if tc.method == sip.UPDATE {
+					r.h.fs.setUpdateHook(func(req *sip.Request, tx sip.ServerTransaction) bool {
+						if fsip.CSeqNumber(req) != 2 {
+							return false
+						}
+						tc.far(req, tx)
+						return true
+					})
+				} else {
+					r.h.fs.setInviteHook(auditTaggedAnswerHook(r.h.fs, nil, tc.far))
+				}
+			}
+			first := r.phoneRequest(tc.method, 2, sdpWith(udpPort(r.phoneRTP), "sendonly"))
+			if tc.spoil != nil {
+				tc.spoil(first)
+			}
+			next := r.phoneRequest(sip.UPDATE, 3, sdpWith(udpPort(r.phoneRTP), "sendrecv"))
+			var nextCodes []int
+			codes := r.handle(t, first, func() { nextCodes = r.handle(t, next, nil) })
+			if len(codes) == 0 || codes[0] != tc.want {
+				t.Errorf("finals of the first %s = %v, want %d", tc.method, codes, tc.want)
+			}
+			if len(nextCodes) != 1 || nextCodes[0] != 200 {
+				t.Errorf("finals of the UPDATE sent as that final went out = %v, want one 200", nextCodes)
+			}
+			if !r.switchSawUpdate(3) {
+				t.Error("the next UPDATE never reached the switch")
+			}
+			if tc.method == sip.INVITE && tc.want == 200 {
+				r.h.srv.onAck(r.phoneRequest(sip.ACK, 2, ""), nil, r.phoneIn(t, first))
+				waitReceived(t, r.h.fs, sip.ACK, 2)
+			}
+			r.end(t)
+		})
+	}
+
+	// The exception: a re-INVITE whose 2xx carries an offer keeps the slot
+	// until the ACK brings the answer. An UPDATE offer in between is 491
+	// and goes nowhere; one after the ACK goes through.
+	t.Run("re-invite offer in the 2xx", func(t *testing.T) {
+		r := startUpdRig(t)
+		first := r.phoneRequest(sip.INVITE, 2, "")
+		next := r.phoneRequest(sip.UPDATE, 3, sdpWith(udpPort(r.phoneRTP), "sendrecv"))
+		var nextCodes []int
+		codes := r.handle(t, first, func() { nextCodes = r.handle(t, next, nil) })
+		if len(codes) == 0 || codes[0] != 200 {
+			t.Fatalf("finals of the offerless re-INVITE = %v, want 200", codes)
+		}
+		if len(nextCodes) != 1 || nextCodes[0] != 491 {
+			t.Errorf("finals of an UPDATE before the ACK = %v, want one 491", nextCodes)
+		}
+		if r.switchSawUpdate(3) {
+			t.Error("an UPDATE before the ACK reached the switch")
+		}
+		ack := r.phoneRequest(sip.ACK, 2, sdpWith(udpPort(r.phoneRTP), "sendrecv"))
+		r.h.srv.onAck(ack, nil, r.phoneIn(t, ack))
+		waitReceived(t, r.h.fs, sip.ACK, 2)
+		if res := r.phoneUpdate(t, 4, sdpWith(udpPort(r.phoneRTP), "sendrecv")); res.StatusCode != 200 {
+			t.Errorf("UPDATE after the ACK: got %d, want 200", res.StatusCode)
+		}
+		r.end(t)
+	})
+}
+
 // An answer FreeSBC cannot anchor (a renumbered payload type) is refused
 // like a re-INVITE's: the requester gets 488 and, the ends now disagreeing
 // about the session, the call is ended on both.

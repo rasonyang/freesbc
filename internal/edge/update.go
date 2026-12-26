@@ -29,11 +29,14 @@ type updateExchange struct {
 	offerer, answerer plane
 	offer             *sdp.Session // the offer as the requester sent it
 	offerBody         []byte       // what goes to the far end instead
+
+	ended bool // the offer slot is released; only the handler goroutine touches it
 }
 
 // beginUpdate admits an UPDATE with SDP: it claims the dialog's offer slot
 // (errOfferPending when taken) and rebuilds the offer for the far side.
-// The caller must call end when the exchange is over.
+// The caller must call end before the UPDATE's final goes out, relayed or
+// generated, and also when it returns, for an end without a final.
 func (s *Server) beginUpdate(req *sip.Request, d *dialog, from, to side) (*updateExchange, error) {
 	if d.session() == nil {
 		return nil, errNoAnswer
@@ -51,8 +54,13 @@ func (s *Server) beginUpdate(req *sip.Request, d *dialog, from, to side) (*updat
 	return x, nil
 }
 
-// end releases the offer slot.
-func (x *updateExchange) end() { x.d.endUpdateOffer() }
+// end releases the offer slot; only the first call does.
+func (x *updateExchange) end() {
+	if !x.ended {
+		x.ended = true
+		x.d.endUpdateOffer()
+	}
+}
 
 // answered rewrites the far end's 2xx to the UPDATE for the requester and
 // applies the exchange to the media. relayed is the clone about to be sent.
