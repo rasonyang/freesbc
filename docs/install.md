@@ -251,6 +251,12 @@ There is no `ExecReload`: FreeSBC watches the config file, and `freesbc reload` 
 
 The config file is watched; there is no SIGHUP handler. A `shield`, `edge.switch`, `edge.switch_drain`, `edge.switch_carrier_port`, `edge.carriers` or `edge.carrier_sources` edit is validated and applied when the file is saved; a bad edit never takes down the process, because the previous config stays active and the error is logged. Every other key is read once at startup: an edit is logged as a warning and needs `systemctl restart freesbc`. `freesbc reload -c /etc/freesbc/freesbc.yaml` makes the running process load the file again, carrier certificates included, and says whether it took it: run it after replacing a carrier's `ca_file` or client pair, which FreeSBC does not watch. See [Reload classes](config.md#reload-classes).
 
+In a container, mount the directory that holds the config file, not the file: `docker run -v ./freesbc:/etc/freesbc ...`. FreeSBC watches that directory, and a CLI edit renames a new file into place (`config.Watch`, `internal/config/reload.go`; `replaceFile`, `internal/app/configedit.go`). A bind mount of the file itself (`-v ./freesbc.yaml:/etc/freesbc/freesbc.yaml`) pins the file the container started with, and no edit is loaded by itself:
+
+- An edit made on the host in place is not loaded. `freesbc status` says `NOT in sync`, and `freesbc reload` loads it.
+- An edit made on the host and saved by a rename, as many editors and `sed -i` do, never reaches the container: it keeps the old file until it restarts. `status` says `in sync` and `freesbc reload` reports success, both with the old content.
+- A CLI edit in the container, such as `freesbc carrier add`, fails with `rename ...: device or resource busy` and writes nothing.
+
 On SIGINT or SIGTERM FreeSBC refuses new calls (`503` + `Retry-After: 30`), sends a BYE to both ends of every call still up, waits at most 2 s for the answers, then closes its sockets and releases the media. A call still ringing gets no CANCEL; it is dropped. A second SIGINT or SIGTERM exits at once, also during that wait (the BYEs have gone out by then, but a lost one is not retransmitted). To let calls finish first, [drain the node](#restart-and-upgrade-on-one-node).
 
 ## Restart and upgrade on one node
