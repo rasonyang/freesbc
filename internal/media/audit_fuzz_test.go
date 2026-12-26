@@ -103,6 +103,10 @@ func (c *auditPktConn) SetWriteDeadline(time.Time) error { return nil }
 // nothing else.
 func FuzzAuditDemux(f *testing.F) {
 	auditSeedPackets(f)
+	// A datagram one unit too long, then one that must still arrive.
+	long := maxPacketSize/8 + 1
+	seed := append([]byte{byte(long)}, bytes.Repeat([]byte{0x80}, long*8)...)
+	f.Add(append(seed, append([]byte{1}, bytes.Repeat([]byte{0x81}, 8)...)...))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		var dgrams [][]byte
 		for len(b) > 0 && len(dgrams) < 32 {
@@ -247,10 +251,19 @@ func FuzzAuditWebRTCEstablished(f *testing.F) {
 			}
 			return
 		}
+		// The session outlives a dead demultiplexer: the call stays up and
+		// is silent. The read loop closes on its own time, so an input it
+		// could die of is given a moment.
+		var wait time.Duration
+		if len(b) > maxPacketSize {
+			wait = 20 * time.Millisecond
+		}
 		select {
+		case <-c.leg.demux.done:
+			t.Fatalf("the demultiplexer closed after a hostile datagram of %d bytes: %x", len(b), b)
 		case <-c.sess.Done():
 			t.Fatalf("browser media session ended after a hostile datagram %x", b)
-		default:
+		case <-time.After(wait):
 		}
 	})
 }
