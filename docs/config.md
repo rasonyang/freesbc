@@ -145,7 +145,8 @@ edge:
 
 The entries follow the rules of `edge.switch` and are compared by address. Each must name an `edge.switch` node, and at least one node must stay undrained. An empty list is the same as no key.
 
-- A drained node ranks like one that is cooling down: a new request from a client or carrier goes to the other nodes first. When no undrained node is available, all nodes are tried in hash order, so a drained node can come first. A drain is therefore not a block: to stop a node from getting anything, stop the switch on it.
+- A drained node comes after every undrained node in the dial order, also after one that is cooling down: a new request from a client or carrier goes to the other nodes first. Of two drained nodes, one that is not cooling comes first. A drained node stays in the order, so a drain is not a block: to stop a node from getting anything, stop the switch on it.
+- The cost: when every undrained node is dead and silent, a drained node that is up gets little. An INVITE reaches it only after every node before it has failed: at once on a transport error, after 32 s for each silent node. A SUBSCRIBE or MESSAGE does not reach it. A REGISTER reaches it once the REGISTER breakers of the undrained nodes are open. The health status is `critical` then; `freesbc switch undrain` brings the node back at once.
 - Everything else stays as on any node. Its calls and subscriptions go on, and it can start new ones, so transfers complete. It keeps its carrier registrations: their refreshes pass, and a carrier call to one still goes to it. For an empty node, unregister its trunks on the switch.
 - The key is hot, and a change of it alone also applies while a move of the private socket waits for a restart. Its users come back with the first request after the entry is gone.
 

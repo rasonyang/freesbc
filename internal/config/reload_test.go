@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
@@ -225,6 +227,62 @@ func TestWatchFollowsSymlinkTargetInOtherDir(t *testing.T) {
 	waitFor(t, 3*time.Second, func() bool {
 		return store.Current().Shield.Ban.Std() == 99*time.Minute
 	})
+}
+
+// rootEntry returns the root directory of the temp dir's volume and the name
+// of an entry in it that is not a symlink, so a test can name a path in the
+// root directory without writing there.
+func rootEntry(t *testing.T) (root, name string) {
+	t.Helper()
+	root = filepath.VolumeName(t.TempDir()) + string(filepath.Separator)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Skipf("read %s: %v", root, err)
+	}
+	for _, e := range entries {
+		path := root + e.Name()
+		if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved == path {
+			return root, e.Name()
+		}
+	}
+	t.Skipf("no entry in %s that is not a symlink", root)
+	return "", ""
+}
+
+// An event in the root directory arrives from inotify as "//name" (the
+// watched directory, a slash and the file name). It must still match a config
+// at /name and a symlink target at /name.
+func TestLinkTrackerMatchesRootDirEventName(t *testing.T) {
+	root, name := rootEntry(t)
+	inRoot := root + name
+	// What inotify builds for the watched directory root.
+	event := func(file string) string { return root + string(filepath.Separator) + file }
+
+	link := filepath.Join(t.TempDir(), "freesbc.yaml")
+	if err := os.Symlink(inRoot, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, tc := range []struct{ what, abs string }{
+		{"config in the root directory", inRoot},
+		{"symlink to a target in the root directory", link},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			w, err := fsnotify.NewWatcher()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			links := newLinkTracker(tc.abs, w, log)
+
+			if !links.affects(event(name)) {
+				t.Errorf("affects(%q) = false for a config resolving to %q", event(name), inRoot)
+			}
+			if other := event("freesbc-no-such-file"); links.affects(other) {
+				t.Errorf("affects(%q) = true for a config resolving to %q", other, inRoot)
+			}
+		})
+	}
 }
 
 func TestWatchRecordsReloadStatus(t *testing.T) {
