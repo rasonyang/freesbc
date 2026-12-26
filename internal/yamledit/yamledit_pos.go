@@ -128,7 +128,6 @@ func (li *lineIndex) lineBreak() string {
 	return "\n"
 }
 
-// lineContent returns the bytes of 1-based line without its line ending.
 func (li *lineIndex) lineContent(line int) []byte {
 	if line < 1 || line > len(li.starts) {
 		return nil
@@ -136,7 +135,6 @@ func (li *lineIndex) lineContent(line int) []byte {
 	return li.src[li.starts[line-1]:li.ends[line-1]]
 }
 
-// lineStart returns the byte offset of the first byte of 1-based line.
 func (li *lineIndex) lineStart(line int) int {
 	if line < 1 {
 		return 0
@@ -147,8 +145,6 @@ func (li *lineIndex) lineStart(line int) int {
 	return li.starts[line-1]
 }
 
-// lineEnd returns the byte offset immediately after the last non-EOL byte of
-// 1-based line.
 func (li *lineIndex) lineEnd(line int) int {
 	if line < 1 {
 		return 0
@@ -159,8 +155,6 @@ func (li *lineIndex) lineEnd(line int) int {
 	return li.ends[line-1]
 }
 
-// lineTermEnd returns the byte offset immediately after the line terminator of
-// 1-based line (or len(src) if the last line has no terminator).
 func (li *lineIndex) lineTermEnd(line int) int {
 	if line < 1 {
 		return 0

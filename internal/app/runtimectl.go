@@ -15,10 +15,8 @@ import (
 )
 
 // The use cases of the commands that ask a running process, over its local
-// control socket. None of them parses the config file: it names the instance,
-// and its bytes are hashed to compare them with what the process loaded.
+// control socket.
 
-// Warning code of a runtime command.
 const WarnVersionMismatch = "version_mismatch"
 
 const (
@@ -50,7 +48,6 @@ type HealthSummary struct {
 	Conditions []string `json:"conditions"`
 }
 
-// StatusResult is the result of `freesbc status`.
 type StatusResult struct {
 	Version       string            `json:"version"`
 	BinaryVersion string            `json:"binary_version,omitempty"`
@@ -67,7 +64,6 @@ type StatusResult struct {
 	Reload        ReloadSummary     `json:"reload"`
 }
 
-// DrainResult is the result of `freesbc drain`.
 type DrainResult struct {
 	Draining    bool   `json:"draining"`
 	Since       string `json:"since,omitempty"`
@@ -367,7 +363,6 @@ func Drain(ctx context.Context, o RuntimeOptions) (DrainResult, error) {
 	return drainResult(d), nil
 }
 
-// DrainOff leaves drain mode.
 func DrainOff(ctx context.Context, o RuntimeOptions) (DrainResult, error) {
 	var d admin.DrainResponse
 	if err := o.client().Delete(ctx, "/api/drain", &d); err != nil {

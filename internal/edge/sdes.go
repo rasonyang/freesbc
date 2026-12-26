@@ -10,9 +10,8 @@ import (
 )
 
 // SDES-SRTP on a public leg (RFC 4568). The public leg of a plain-RTP call
-// can be SRTP keyed by a=crypto lines in the SDP, per the srtp policy of
-// the far end (edge.srtp for registered clients, edge.carriers.<name>.srtp
-// for a carrier). The switch leg is always plain RTP/AVP, so the relay
+// can be SRTP keyed by a=crypto lines in the SDP (legSRTPPolicy). The switch
+// leg is always plain RTP/AVP, so the relay
 // decrypts what the public side sends and encrypts what it is sent
 // (internal/media/sdes.go); nothing is transcoded.
 //
@@ -40,22 +39,14 @@ const (
 var errSDES = errors.New("proxy: SDES-SRTP not negotiable")
 
 var (
-	// errSDESInsecure maps to 488: srtp is required for this far end but its
-	// signaling transport would carry the keys in the clear.
-	errSDESInsecure = fmt.Errorf("%w: srtp is required but the signaling transport is not TLS (edge.allow_insecure_sdes is off)", errSDES)
-	// errSDESRequired maps to 488: the far end offered or answered plain RTP
-	// where SRTP is required.
-	errSDESRequired = fmt.Errorf("%w: srtp is required but the far end offered or answered plain RTP", errSDES)
-	// errSDESDowngrade maps to 488: an SRTP leg cannot go back to plain RTP.
+	errSDESInsecure  = fmt.Errorf("%w: srtp is required but the signaling transport is not TLS (edge.allow_insecure_sdes is off)", errSDES)
+	errSDESRequired  = fmt.Errorf("%w: srtp is required but the far end offered or answered plain RTP", errSDES)
 	errSDESDowngrade = fmt.Errorf("%w: the offer or answer would drop SRTP on an SRTP leg", errSDES)
-	// errSDESNoCrypto maps to 488: an RTP/SAVP section with no usable a=crypto.
-	errSDESNoCrypto = fmt.Errorf("%w: SRTP section without a usable a=crypto line", errSDES)
-	// errSDESAnswer maps to 488: the answer selected no line FreeSBC offered.
-	errSDESAnswer = fmt.Errorf("%w: SRTP answer selects no offered a=crypto line", errSDES)
-	// errSDESSwitch maps to 488: the switch offered or answered RTP/SAVP.
-	// The switch leg is always plain RTP/AVP, so accepting it would put
-	// plaintext on a leg the switch believes is encrypted. Its a=crypto
-	// lines are never read, copied or logged.
+	errSDESNoCrypto  = fmt.Errorf("%w: SRTP section without a usable a=crypto line", errSDES)
+	errSDESAnswer    = fmt.Errorf("%w: SRTP answer selects no offered a=crypto line", errSDES)
+	// The switch leg is always plain RTP/AVP, so accepting errSDESSwitch's
+	// RTP/SAVP would put plaintext on a leg the switch believes is encrypted.
+	// Its a=crypto lines are never copied or logged.
 	errSDESSwitch = fmt.Errorf("%w: the switch leg is plain RTP/AVP and the switch offered or answered RTP/SAVP", errSDES)
 )
 
@@ -65,8 +56,7 @@ var (
 // transport are read from snap, the carrier snapshot the request took, so a
 // reload applies to new calls and a dialog keeps the policy it got; snap is
 // not read for a client. edge.srtp and edge.allow_insecure_sdes are
-// restart-only and read from boot. Browser (ws/wss) legs are WebRTC and never
-// consult it.
+// restart-only and read from boot.
 func (s *Server) legSRTPPolicy(snap *carrierSnapshot, carrier, transport string) srtpPolicy {
 	cfg := s.boot
 	name, secure := cfg.Edge.SRTP, transport == "tls" || transport == "wss"
@@ -285,7 +275,6 @@ func (m *mediaSession) commit(p sdesPlan) error {
 	return nil
 }
 
-// mediaKey converts a signalled line to the relay's key type.
 func mediaKey(c sdp.Crypto) media.SDESKey {
 	return media.SDESKey{Suite: media.SDESSuite(c.Suite), Key: c.Key, Salt: c.Salt}
 }

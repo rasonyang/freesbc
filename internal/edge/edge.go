@@ -28,18 +28,13 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// Server is the edge proxy: public SIP listeners, one or more upstream
-// FreeSWITCHes, a registration binding table and the media plane that
-// anchors every call.
+// Server is the edge proxy.
 type Server struct {
 	store *config.Store
 	log   *slog.Logger
 
 	// boot is the snapshot the plane was built from. Restart-only settings
-	// are read from it and never from the store. The shield reads its hot
-	// settings from the store itself; edge.switch, edge.switch_drain,
-	// edge.switch_carrier_port, edge.carriers and edge.carrier_sources are
-	// applied by a reload through PrepareReload. Written once in New.
+	// are read from it and never from the store. Written once in New.
 	boot *config.Config
 
 	// tls holds the top-level tls pair shared by the edge's tls and wss
@@ -53,9 +48,7 @@ type Server struct {
 	privAddr netip.AddrPort
 	// shared is true when the private socket IS the public udp listener
 	// (the single-IP layout: private.ip equals public.bind, one socket at
-	// private.ip:<edge.listen.udp>). Run then binds that one socket, with no
-	// private BPF filter, and the read filter tells the two sides apart by
-	// the source IP alone. Written once in New.
+	// private.ip:<edge.listen.udp>). Written once in New.
 	shared bool
 
 	topo *topology
@@ -346,21 +339,12 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 	return s, nil
 }
 
-// PrepareReload is config.Watch's pre-publish hook, which app wires: it
-// readies the edge for a candidate config whose edge.switch,
-// edge.switch_drain, edge.switch_carrier_port, edge.carriers or
-// edge.carrier_sources differ from the ones it runs. With reread, which the
-// watcher sets for a reload that was asked for and for the bytes such a reload refused, it loads every tls
-// carrier's ca_file and client pair again also when none differs: the watcher
-// does not see those files. It checks them against the restart-only settings the
-// process started with. It changes nothing: an error fails the reload and the
-// edge keeps its switches and carriers. apply, called once the config is
-// published, makes new out-of-dialog requests follow the new switches and
-// carriers at once. Nothing live is torn down: a dialog keeps what it was
-// routed by, a removed node retires while it is in use, a removed carrier's
-// connection and registrations end on their own, and an open connection keeps
-// the certificates of its handshake. apply is nil when none of the keys
-// changed and reread is false.
+// PrepareReload is config.Watch's pre-publish hook, which app wires
+// (docs/design.md §4.4). It changes nothing: an error fails the reload and the
+// edge keeps its switches and carriers. With reread it loads every tls
+// carrier's ca_file and client pair again also when no key differs: the
+// watcher does not see those files. apply, called once the config is
+// published, is nil when none of the keys changed and reread is false.
 func (s *Server) PrepareReload(next *config.Config, reread bool) (apply func(), err error) {
 	cur := s.carriers.snapshot()
 	carriers := reread || !slices.Equal(cur.carriers, next.CarrierList()) || !slices.Equal(cur.extra, next.CarrierSourceNets())
@@ -438,9 +422,9 @@ func (s *Server) inviteBudget() time.Duration {
 	return inviteTimeout
 }
 
-// ackTimeout is how long FreeSBC waits for the answer it owes the callee
-// (offerless INVITE or re-INVITE, answer in the ACK): RFC 3261 Timer H,
-// the time after which the callee gives up on the ACK itself.
+// ackTimeout is how long FreeSBC waits for the ACK of a relayed 2xx, and for an
+// answer owed in it: 64*T1, the time after which the callee gives up on the ACK
+// itself (RFC 3261 §13.3.1.4).
 const ackTimeout = 32 * time.Second
 
 func (s *Server) ackBudget() time.Duration {
@@ -450,19 +434,14 @@ func (s *Server) ackBudget() time.Duration {
 	return ackTimeout
 }
 
-// Metrics exposes the proxy's counters.
 func (s *Server) Metrics() *Metrics { return s.metrics }
 
-// ActiveCalls is the number of proxied dialogs currently tracked.
 func (s *Server) ActiveCalls() int { return s.dialogs.count() }
 
-// Registrations is one page of the live client bindings, optionally
-// filtered by user, with the total matching. See Location.Registrations.
 func (s *Server) Registrations(user string, limit, offset int) ([]RegistrationInfo, int) {
 	return s.loc.Registrations(user, limit, offset)
 }
 
-// CarrierRegistrations lists the switch's live registrations at carriers.
 func (s *Server) CarrierRegistrations() []CarrierRegistrationInfo {
 	return s.carrierRegs.snapshot()
 }
@@ -487,8 +466,6 @@ func (s *Server) SwitchNodes() []SwitchNodeInfo {
 // by name.
 func (s *Server) Carriers() []CarrierInfo { return s.carriers.snapshotInfo() }
 
-// SetDraining enters (on) or leaves (!on) drain mode and reports whether the
-// state changed. See drain.go.
 func (s *Server) SetDraining(on bool) (changed bool) {
 	changed = s.drain.set(on)
 	if changed {
@@ -613,8 +590,7 @@ type ListenerInfo struct {
 }
 
 // ListenerInfos is Listeners with the advertised address beside each bound
-// one, from the startup snapshot. With a shared socket there is no separate
-// private entry: the udp listener carries Shared instead.
+// one, from the startup snapshot.
 func (s *Server) ListenerInfos() []ListenerInfo {
 	var out []ListenerInfo
 	for _, l := range s.publicListeners() {
@@ -636,7 +612,6 @@ type bound struct {
 	addr      string
 }
 
-// publicListeners is the public socket set on public.bind.
 func (s *Server) publicListeners() []bound {
 	bind := s.boot.PublicBind()
 	var out []bound
@@ -699,7 +674,8 @@ func localInterface(ip netip.Addr) (string, bool, error) {
 	return "", false, nil
 }
 
-// CheckLocalAddr is the rule behind run and `freesbc check --local-addresses`.
+// CheckLocalAddr is the rule behind run and `freesbc check --deploy
+// --local-addresses`.
 // It fails unless ip is assigned to a local interface, or is an IPv4 loopback
 // address the kernel binds without an alias (any 127/8 address on Linux): a
 // bind to anything else fails late and obscurely, and an address that is not
@@ -737,13 +713,7 @@ func (s *Server) Ready() bool {
 }
 
 // Run binds every listener and blocks until ctx is cancelled. It returns
-// the first fatal bind error, or nil on clean shutdown.
-//
-// Shutdown is graceful: new dialogs are refused (503 + Retry-After), both
-// ends of every confirmed call get a BYE while the listeners are still open
-// (byeOnShutdown), Run waits at most shutdownByeWait for the answers, and
-// only then closes the sockets and ends what is left. Early dialogs get no
-// CANCEL; they end with the rest.
+// the first fatal error, or nil on clean shutdown.
 func (s *Server) Run(ctx context.Context) error {
 	if _, err := CheckLocalAddr("public.bind", s.boot.PublicBind()); err != nil {
 		return err
@@ -807,10 +777,6 @@ func (s *Server) Run(ctx context.Context) error {
 	s.shield = sh
 	s.shieldMu.Unlock()
 
-	// sipgo's Server.handleRequest ends in ServerTx.TerminateGracefully,
-	// which since v1.6.0 returns at once for a finalised unreliable
-	// transaction and leaves it to its timers, so a finished transaction
-	// parks no goroutine (TestServerTxDoesNotParkGoroutines guards it).
 	srv.OnRegister(s.guard(s.onRegister))
 	srv.OnInvite(s.guard(s.onInvite))
 	srv.OnAck(s.guard(s.onAck))
@@ -829,9 +795,6 @@ func (s *Server) Run(ctx context.Context) error {
 	listenCtx, listenCancel := context.WithCancel(context.Background())
 	defer listenCancel()
 
-	// With a shared socket the public udp listener is the private socket
-	// too: one bind, and no private BPF filter (openListener), because
-	// public traffic arrives on the same NIC.
 	listeners := s.publicListeners()
 	if !s.shared {
 		listeners = append(listeners, bound{"udp-private", s.privAddr.String()})
@@ -900,13 +863,11 @@ func (s *Server) Run(ctx context.Context) error {
 		"advertised", advertised,
 		"bind", binds,
 		"private", s.privAddr.String(),
-		// True when the private socket is the public udp listener.
 		"shared_socket", s.shared,
 		"switches", len(s.switches().names),
 		"switch_nodes", strings.Join(s.switches().names, ","),
 		"draining", strings.Join(s.switches().drainedNames(), ","),
-		// edge.carrier_sources and literal-IP edge.carriers. Empty means only
-		// registered clients may place calls on a public listener.
+		// edge.carrier_sources and literal-IP edge.carriers.
 		"carrier_sources", s.carriers.snapshot().sourcesString(),
 		"max_sessions", s.sessionLimit(s.store.Current()),
 		"invite_rate_limit", s.store.Current().Shield.InviteRateLimit,
@@ -993,8 +954,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// ends, still over the open listeners and stream connections. Then close
 	// the listeners and wait for them, and end every dialog left, so no
 	// socket, port reservation or relay goroutine outlives Run
-	// (docs/design.md §4.5). A second signal during the wait ends the process
-	// (withSignals, cmd/freesbc).
+	// (docs/design.md §4.5).
 	s.dialogs.close()
 	s.subs.close()
 	s.byeOnShutdown()
@@ -1021,11 +981,7 @@ func (s *Server) byeBudget() time.Duration {
 
 // byeOnShutdown ends every confirmed call with reason shutdown and sends a
 // BYE to both of its ends (byeBothEnds), then returns once every BYE is
-// answered or has failed, or after byeBudget. Run calls it after closing the
-// dialog table, so no new call can begin meanwhile, and before the listeners
-// close, so each BYE leaves by the socket or stream connection its end is
-// reached on. Early dialogs are left to closeAll; a call answered during the
-// wait is ended there too, without a BYE.
+// answered or has failed, or after byeBudget.
 func (s *Server) byeOnShutdown() {
 	up := s.dialogs.confirmedDialogs()
 	if len(up) == 0 {
@@ -1401,9 +1357,8 @@ func sameListenerAddr(local, bind netip.AddrPort) bool {
 // requester is answered 500 only when it has not already had a final
 // response: a transaction finalises once.
 //
-// A request whose transport source address cannot be parsed is dropped before
-// anything else looks at it. The arrival marker is read and stripped FIRST,
-// for every request on every transport, before anything can copy, log or
+// The arrival marker is read and stripped FIRST, for every request on every
+// transport, before anything can copy, log or
 // forward the headers.
 func (s *Server) guard(next handler) func(*sip.Request, sip.ServerTransaction) {
 	return func(req *sip.Request, stx sip.ServerTransaction) {
@@ -1577,20 +1532,10 @@ func (in inbound) private() bool { return in.arr == arrPrivate }
 
 type handler func(*sip.Request, sip.ServerTransaction, inbound)
 
-// onOptions answers a keepalive locally. An OPTIONS ping is a liveness
-// check on FreeSBC itself; forwarding every phone's keepalive upstream
-// would multiply load on the switch for no information gain.
-//
-// From the switch an OPTIONS is classified by its Request-URI like every
-// other out-of-dialog request (classifySwitchRequest), and only one to a
-// carrier is proxied. A public OPTIONS is answered only when admitted
-// (admitPublicLocal), so a scanner learns neither liveness nor the method
-// list. Admission is decided before drain, so a stranger gets silence while
-// draining too.
-//
-// While draining (drain.go) the carrier-facing answers become 503 +
-// Retry-After, so a trunk health check sees the node leave. A source that is
-// also a live registration is a client, not a carrier.
+// onOptions answers a keepalive locally: forwarding every phone's keepalive
+// upstream would multiply load on the switch for no information gain. Only one
+// from the switch to a carrier is proxied. Admission is decided before drain, so
+// a stranger gets silence while draining too.
 func (s *Server) onOptions(req *sip.Request, tx sip.ServerTransaction, in inbound) {
 	outOfDialog := fsip.ToTag(req) == ""
 	draining := outOfDialog && s.drain.on()

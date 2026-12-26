@@ -10,11 +10,6 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// Unit tests for the shared primitives. Most of these functions are also
-// exercised end to end by the edge suite, but a regression in
-// one of them should fail here, next to the code, and not only as an
-// unexplained call failure two packages away (audit P1-010).
-
 func parseRequest(t *testing.T, raw string) *sip.Request {
 	t.Helper()
 	msg, err := sip.NewParser().ParseSIP([]byte(raw))
@@ -521,7 +516,7 @@ func TestTeardownRequestRouteSet(t *testing.T) {
 		t.Errorf("hostname route: destination %s, Route %s", b.Destination(), routes(b))
 	}
 
-	// No Record-Route: the remote target at the 2xx's source, as before.
+	// No Record-Route: the remote target at the 2xx's source.
 	plain := parseResponse(t, test200)
 	plain.SetSource("192.0.2.10:5060")
 	if b := TeardownRequest(sip.BYE, plain, via, 2, OwnRecordRoute(self)); routes(b) != "" || b.Destination() != "192.0.2.10:5060" {

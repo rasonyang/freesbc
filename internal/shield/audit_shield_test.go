@@ -21,8 +21,7 @@ func auditEdgeShield(t *testing.T) *Shield {
 }
 
 // docs/design.md §14.1: a forgeable datagram must not blackhole a third
-// party. The edge plane (New) enforces the in-memory ban on every
-// later request, so one spoofed UDP scanner datagram locks the victim out.
+// party.
 func TestAuditUDPScannerVerdictDoesNotBanVictim(t *testing.T) {
 	s := auditEdgeShield(t)
 	victim := netip.MustParseAddr("198.51.100.20")
@@ -34,8 +33,6 @@ func TestAuditUDPScannerVerdictDoesNotBanVictim(t *testing.T) {
 	}
 }
 
-// banCap forged UDP sources fill the ban table; afterwards a real scanner
-// (arriving over TCP, where the verdict is trustworthy) cannot be banned.
 func TestAuditForgedUDPFloodFillsBanTable(t *testing.T) {
 	if testing.Short() {
 		t.Skip("fills a 64k table")
@@ -74,9 +71,6 @@ func TestAuditRateLimiterBucketMapBounded(t *testing.T) {
 	}
 }
 
-// With a 10/h limit, a drained bucket refills 10 tokens per hour. prune
-// deletes it after one idle minute and the next request gets a fresh, full
-// bucket.
 func TestAuditPruneDoesNotResetHourlyBucket(t *testing.T) {
 	r := newRateLimiter()
 	clock := time.Unix(1_700_000_000, 0)

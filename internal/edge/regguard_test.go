@@ -12,13 +12,8 @@ import (
 	"github.com/freesbc/freesbc/internal/shield"
 )
 
-// Tests for the REGISTER credential guard (regguard.go, issue #181).
-// Timing-based over real UDP guardSrc: re-run once before treating a flake
-// as failure.
-
 var guardSrc = netip.MustParseAddr("127.0.0.1")
 
-// setRegisterBan hot-reloads shield.register_ban.
 func setRegisterBan(h *harness, v string) {
 	next := *h.store.Current()
 	next.Shield.RegisterBan = v
@@ -35,8 +30,6 @@ func authFailures(h *harness) uint64 { return h.srv.metrics.Snapshot().RegisterA
 
 func bannedLoopback(h *harness) bool { return bannedIP(h, guardSrc.String()) }
 
-// digest is an Authorization value answering the fake switch's challenge
-// (nonce "abc123nonce") with a guessed response.
 func digest(user, nonce, response string) string {
 	return fmt.Sprintf(`Digest username="%s", realm="example.com", nonce="%s", uri="sip:example.com", response="%s", algorithm=MD5`,
 		user, nonce, response)
@@ -187,7 +180,6 @@ func TestRegisterGuardCountsSameBranchReplay(t *testing.T) {
 	}
 }
 
-// A UDP retransmission of one failed attempt counts once.
 func TestRegisterGuardRetransmissionCountsOnce(t *testing.T) {
 	h := startHarnessStrict(t, false, false)
 	setRegisterBan(h, "1/10m")
@@ -281,7 +273,6 @@ func TestRegisterGuardRefreshOfLiveBindingExempt(t *testing.T) {
 	}
 }
 
-// A carrier source is never struck or banned.
 func TestRegisterGuardCarrierSourceNeverBanned(t *testing.T) {
 	h := startHarness(t, false) // 127.0.0.1 is a carrier source
 	setRegisterBan(h, "1/10m")
@@ -315,8 +306,7 @@ func TestRegisterGuardUnissuedNonceNeverCounts(t *testing.T) {
 }
 
 // Unit: the guard counts only nonces issued to the same source key, counts
-// an attempt once, honours the replay window and the nonce TTL, and stays
-// within its cap under a many-source flood.
+// an attempt once, and honours the replay window and the nonce TTL.
 func TestRegGuardCountable(t *testing.T) {
 	g := newRegGuard()
 	now := time.Unix(1_700_000_000, 0)

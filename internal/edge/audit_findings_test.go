@@ -18,13 +18,12 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// auditSeqIs matches an RTP packet by its sequence number.
 func auditSeqIs(seq uint16) func([]byte) bool {
 	return func(b []byte) bool { return len(b) >= 12 && binary.BigEndian.Uint16(b[2:4]) == seq }
 }
 
 // The public RTP leg must not hand the stream to whichever source sends to
-// the SBC port first (docs/design.md §8.3). An attacker on another port sends one packet before
+// the SBC port first (docs/design.md §8.3). An attacker on another port sends before
 // the phone does; afterwards FreeSWITCH's audio must not reach the attacker
 // and the phone's audio must still reach FreeSWITCH.
 func TestAuditLooseLatchHijack(t *testing.T) {
@@ -52,7 +51,6 @@ func TestAuditLooseLatchHijack(t *testing.T) {
 	sbcPublic := auditLocalAddr(answer.Audio.Port)
 	sbcPrivate := auditLocalAddr(up.Audio.Port)
 
-	// The attacker's single packet arrives before any phone RTP.
 	attacker := auditUDP(t)
 	for i := 0; i < 3; i++ {
 		_, _ = attacker.WriteToUDP(rtpPacket(0, 7000+uint16(i), 160), sbcPublic)
@@ -134,9 +132,8 @@ func TestAuditByeWrongTagsTearsDownCall(t *testing.T) {
 	}
 }
 
-// Request metrics are keyed by the method string the client sent, before
-// the shield. Distinct invented methods must not grow the map without
-// bound (the known-method set times the transports is bounded).
+// Distinct invented methods must not grow the metrics map without bound (the
+// known-method set times the transports is bounded).
 func TestAuditMethodNameMetricsUnbounded(t *testing.T) {
 	h := startHarness(t, false)
 	c := auditUDP(t)
@@ -174,7 +171,7 @@ func TestAuditMethodNameMetricsUnbounded(t *testing.T) {
 	}
 }
 
-// RFC 3261 §16.7 step 10 / §13.3.1.4, RFC 6026 §7.2: a proxy forwards every
+// RFC 3261 §16.7 step 5 / §13.3.1.4, RFC 6026 §7.2: a proxy forwards every
 // 2xx retransmission, because the UAS retransmits its 200 until it sees an
 // ACK and the proxy's server transaction does not. The phone here never
 // ACKs; FreeSWITCH retransmits its 200 twice. The phone must see more than
@@ -382,7 +379,7 @@ func TestAuditReInviteNewPortApplied(t *testing.T) {
 	}
 }
 
-// RFC 3261 §13.3.1.4 / §17.1.1.3: a 2xx to a re-INVITE must be ACKed or it
+// RFC 3261 §13.3.1.4 / §13.2.2.4: a 2xx to a re-INVITE must be ACKed or it
 // is retransmitted and the UAS ends the call. FreeSWITCH answers the
 // phone's re-INVITE with a 200 the SBC cannot anchor (a renumbered payload
 // type); whatever the phone is told, FreeSWITCH must get its ACK.

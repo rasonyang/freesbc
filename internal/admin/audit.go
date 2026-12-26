@@ -7,20 +7,18 @@ import (
 	"time"
 )
 
-// AuditType is the kind of admin event an audit entry records.
 type AuditType string
 
 const (
-	// AuditLoginOK is the first successful verification of a credential
-	// from a source, or a successful POST /api/login. Requests that hit the
-	// verified-credentials cache or carry a session cookie are not logged.
+	// AuditLoginOK is a successful verification of a credential, or a
+	// successful POST /api/login. Requests that hit the verified-credentials
+	// cache or carry a session cookie are not logged.
 	AuditLoginOK AuditType = "login_ok"
 	// AuditLoginFailed is a request with Basic credentials, or a POST
 	// /api/login, that did not verify. A request with no Authorization header
 	// is not an event.
 	AuditLoginFailed AuditType = "login_failed"
-	// AuditLoginLimited is a request answered 429 by the per-source
-	// auth-failure limiter.
+	// AuditLoginLimited is the first 429 of a source's lockout window.
 	AuditLoginLimited AuditType = "login_limited"
 	// AuditLogout is a POST /api/logout that dropped a live session. A
 	// logout with no cookie or an unknown one is not an event.
@@ -35,7 +33,6 @@ const (
 	AuditReload AuditType = "reload"
 )
 
-// AuditResult is the outcome recorded with an event.
 type AuditResult string
 
 const (
@@ -48,7 +45,6 @@ const (
 // exported from zero.
 var authFailureReasons = []AuditResult{AuditResultBadCredentials, AuditResultRateLimited}
 
-// auditRingSize is how many events the ring keeps; the oldest is dropped first.
 const auditRingSize = 256
 
 // AuditEvent is one entry of the admin audit log. It never carries a
@@ -96,7 +92,6 @@ func (a *auditLog) record(t AuditType, source string, res AuditResult) {
 	}
 }
 
-// snapshot returns the events newest first; never nil.
 func (a *auditLog) snapshot() []AuditEvent {
 	a.mu.Lock()
 	defer a.mu.Unlock()

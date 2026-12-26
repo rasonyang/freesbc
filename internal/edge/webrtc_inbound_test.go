@@ -29,9 +29,7 @@ import (
 	"github.com/freesbc/freesbc/internal/sip/sdp"
 )
 
-// This file covers a call FreeSWITCH places to a browser registered over
-// ws or wss (issue #79): FreeSBC offers the browser DTLS-SRTP, and the
-// browser's answer starts ICE and DTLS. The "browser" is built from the
+// The "browser" is built from the
 // same pion primitives a real one's stack is equivalent to — a full ICE
 // agent (controlling), a DTLS endpoint and SRTP contexts keyed from the
 // handshake — so the test exercises real connectivity checks, a real
@@ -104,7 +102,6 @@ func (b *fakeBrowser) close() {
 	_ = b.agent.Close()
 }
 
-// fingerprint is the browser certificate's a=fingerprint value.
 func (b *fakeBrowser) fingerprint() string {
 	if b.fpOverride != "" {
 		return b.fpOverride
@@ -114,9 +111,8 @@ func (b *fakeBrowser) fingerprint() string {
 
 // answerSDP is the browser's answer to offer: its ICE credentials,
 // fingerprint and DTLS role, rtcp-mux, and the offer's first codec plus
-// telephone-event — reusing the offer's payload numbers, as RFC 3264
-// requires. connAddr is its c= address ("0.0.0.0" is what a browser that
-// has not gathered writes).
+// telephone-event — reusing the offer's payload numbers. connAddr is its
+// c= address ("0.0.0.0" is what a browser that has not gathered writes).
 func (b *fakeBrowser) answerSDP(offer *sdp.Session, connAddr string) string {
 	var pts []string
 	var maps strings.Builder
@@ -265,7 +261,6 @@ func (b *fakeBrowser) establish(offerBody []byte) error {
 	return nil
 }
 
-// waitReady waits for connect's outcome.
 func (b *fakeBrowser) waitReady(t *testing.T) {
 	t.Helper()
 	select {
@@ -278,7 +273,6 @@ func (b *fakeBrowser) waitReady(t *testing.T) {
 	}
 }
 
-// send encrypts one RTP packet and sends it to FreeSBC.
 func (b *fakeBrowser) send(t *testing.T, pkt []byte) {
 	t.Helper()
 	b.mu.Lock()
@@ -534,7 +528,6 @@ func placeBrowserCall(t *testing.T, h *harness, transport, setup, connAddr strin
 	return c, b, call, fsRTP
 }
 
-// assertMediaBothWays sends audio each way through the anchored session.
 func assertMediaBothWays(t *testing.T, b *fakeBrowser, fsRTP *net.UDPConn, upstreamAnswer *sdp.Session) {
 	t.Helper()
 	sbcPriv := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: upstreamAnswer.Audio.Port}
@@ -580,7 +573,6 @@ func assertMediaBothWays(t *testing.T, b *fakeBrowser, fsRTP *net.UDPConn, upstr
 	}
 }
 
-// browserUASBye is the BYE the browser sends as the UAS of the call.
 func browserUASBye(t *testing.T, c *client, call inboundBrowserCall) *sip.Request {
 	t.Helper()
 	bye := phoneUASBye(t, c, call.invite, call.toTag)
@@ -885,9 +877,6 @@ func TestInboundBrowserCallPlainAnswerRefused(t *testing.T) {
 	waitWebRTCSessions(t, h, 0)
 }
 
-// TestInboundCallToUDPPhoneStaysPlainWithWebRTCOn is the regression guard:
-// with webrtc enabled, a phone registered over UDP is still offered plain
-// RTP/AVP and anchored on the RTP↔RTP relay.
 func TestInboundCallToUDPPhoneStaysPlainWithWebRTCOn(t *testing.T) {
 	h := startHarness(t, true)
 	phone := newUDPClient(t)

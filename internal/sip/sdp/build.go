@@ -30,14 +30,11 @@ type Build struct {
 	SessionID      uint64
 	SessionVersion uint64
 
-	// --- WebRTC-only fields. All zero for a plain RTP leg. ---
-
 	// DTLS turns on the browser-facing block: the UDP/TLS/RTP/SAVPF
 	// profile, ICE-Lite credentials, a host candidate at Address:Port, the
 	// certificate fingerprint and the DTLS role. SDES (see Crypto) is the
 	// other secure profile.
-	DTLS bool
-	// RTCPMux writes a=rtcp-mux.
+	DTLS        bool
 	RTCPMux     bool
 	ICEUfrag    string
 	ICEPwd      string
@@ -47,8 +44,6 @@ type Build struct {
 	// when it is the client, and "actpass" in the proxy's own initial
 	// offer to a browser, which leaves the choice to the answerer.
 	Setup string
-
-	// --- SDES-only field. Empty for a plain RTP leg. ---
 
 	// Crypto turns on SDES: the transport becomes RTP/SAVP and each entry
 	// is written as an a=crypto line, in order. An offer carries one line

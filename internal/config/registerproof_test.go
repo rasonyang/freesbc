@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// edge.allow_register_auth_mismatch parses, defaults to false and is not
-// accepted as anything but a bool.
 func TestAllowRegisterAuthMismatchConfig(t *testing.T) {
 	if mustParse(t, minimalYAML).Edge.AllowRegisterAuthMismatch {
 		t.Error("allow_register_auth_mismatch defaults to true, want false")

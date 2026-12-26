@@ -165,7 +165,7 @@ func TestALGOutboundCarrierCall(t *testing.T) {
 		t.Fatal("dialog never confirmed")
 	}
 	// The BYE's route set was learned from the restored list: it names no
-	// NAT address, and the carrier gets exactly what it always did.
+	// NAT address.
 	if bye := o.fs.uacBye(t, res); bye.StatusCode != 200 {
 		t.Fatalf("BYE from the switch: %d", bye.StatusCode)
 	}

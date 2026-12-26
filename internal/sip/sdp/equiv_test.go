@@ -352,7 +352,7 @@ func benchBuildsT(t *testing.T) map[string]Build {
 	}
 }
 
-// TestCryptoValueMatchesReference pins Value (and so Build's a=crypto
+// TestCryptoValueMatchesReference pins appendValue (and so Build's a=crypto
 // lines) to the rendering it had before issue #173.
 func TestCryptoValueMatchesReference(t *testing.T) {
 	r := rand.New(rand.NewPCG(173, 3))

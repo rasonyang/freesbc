@@ -23,8 +23,8 @@ const (
 	// StrikeAdmissionUDP is the offender-table reason of admission strikes
 	// from UDP, counted apart from stream ones (see StrikeOn).
 	StrikeAdmissionUDP = StrikeAdmission + "_udp"
-	// StrikeMalformed is a public datagram the read filter's scan found
-	// malformed. It shares shield.admission_ban with StrikeAdmission: one
+	// StrikeMalformed is a public message found malformed or over a
+	// structural cap. It shares shield.admission_ban with StrikeAdmission: one
 	// budget per source and scope, so a source that alternates both kinds is
 	// counted once. The offender view keeps the two reasons apart.
 	StrikeMalformed = BanReasonMalformed
@@ -395,9 +395,9 @@ type OffenderInfo struct {
 
 const maxOffenders = 1000
 
-// Offenders returns up to limit (clamped to 1..maxOffenders) sources with
+// Offenders returns up to limit (clamped to 1..maxOffenders) rows with
 // strikes in an open window, most strikes first, and the total number of such
-// sources.
+// rows.
 func (s *Shield) Offenders(limit int) (top []OffenderInfo, total int) {
 	limit = min(max(limit, 1), maxOffenders)
 	live := s.offenders.live()

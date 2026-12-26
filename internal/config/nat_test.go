@@ -39,8 +39,6 @@ the other ports MUST be reachable from clients.
 	}
 }
 
-// Without a ws listener the list is unchanged; with one, only the ws line is
-// labelled and the closing line says the other ports must be reachable.
 func TestNATChecklistWS(t *testing.T) {
 	with := mustParse(t, natYAML).NATChecklist()
 	for _, w := range []string{"  tcp/8080 (ws, only a same-host TLS proxy: do not forward)\n", "  tcp/7443 (wss)\n", "the other ports MUST be reachable from clients.\n",

@@ -102,8 +102,6 @@ func TestDiagCountersAreExported(t *testing.T) {
 	}
 }
 
-// A path that does not answer is reported whatever the other path says; a
-// mismatch beside a path nothing listens on stays one.
 func TestDiagHungBesideAnotherPath(t *testing.T) {
 	other, mismatch := serveDiagStub(t, nil, admin.Deps{})
 	cfg, answers := serveDiagStub(t, nil, admin.Deps{})

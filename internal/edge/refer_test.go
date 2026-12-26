@@ -9,13 +9,6 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// Tests for REFER through the edge proxy (issue #112): call transfer is the
-// endpoints' business, so a REFER in a call dialog is forwarded unchanged
-// (Refer-To, Referred-By and the Replaces of an attended transfer reach the
-// other end byte for byte), the 202 and the Event: refer NOTIFYs travel
-// back, and a REFER that names no dialog, or a carrier's dialog, is not
-// forwarded.
-
 // inDialogRequest turns buildBye's in-dialog request for a call the client
 // placed into one of method with CSeq seq.
 func inDialogRequest(c *client, method sip.RequestMethod, seq uint32, invite *sip.Request, res *sip.Response) *sip.Request {
@@ -32,7 +25,6 @@ func inDialogRequest(c *client, method sip.RequestMethod, seq uint32, invite *si
 	return req
 }
 
-// referAccepted makes the fake switch answer a REFER 202 Accepted.
 func referAccepted(f *fakeSwitch) {
 	f.setNoRouteHook(func(req *sip.Request, tx sip.ServerTransaction) bool {
 		if req.Method != sip.REFER {
@@ -160,7 +152,6 @@ func TestReferBlindAndAttended(t *testing.T) {
 	}
 }
 
-// toTagOf is the To tag of a response.
 func toTagOf(res *sip.Response) string {
 	tag, _ := res.To().Params.Get("tag")
 	return tag

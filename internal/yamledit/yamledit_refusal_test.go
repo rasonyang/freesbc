@@ -41,7 +41,6 @@ func TestRefusalAnchorOnPath(t *testing.T) {
 		_, err := Apply(src, Set(KeyPath("a"), IntValue(3)))
 		assertRefusal(t, err, ErrAnchor)
 
-		// Unrelated sibling succeeds.
 		out, err := Apply(src, Set(KeyPath("b"), IntValue(4)))
 		if err != nil {
 			t.Fatalf("unrelated sibling failed: %v", err)
@@ -76,7 +75,6 @@ func TestRefusalAliasOnPath(t *testing.T) {
 	_, err = Apply(src, Delete(KeyPath("ref")))
 	assertRefusal(t, err, ErrAlias)
 
-	// Unrelated sibling succeeds.
 	out, err := Apply(src, Set(KeyPath("other"), IntValue(3)))
 	if err != nil {
 		t.Fatalf("unrelated sibling failed: %v", err)
@@ -101,7 +99,6 @@ func TestRefusalMergeKeyOnPath(t *testing.T) {
 	_, err = Locate(src, KeyPath("sub", "x"))
 	assertRefusal(t, err, ErrMergeKey)
 
-	// Unrelated sibling succeeds.
 	out, err := Apply(src, Set(KeyPath("other"), IntValue(4)))
 	if err != nil {
 		t.Fatalf("unrelated sibling failed: %v", err)
@@ -290,7 +287,6 @@ func TestRefusalReviewCases(t *testing.T) {
 		_, err = Apply([]byte("list:\n  - !!str bar\n"), Set(Path{Key("list"), Index(0)}, StringValue("x")))
 		assertRefusal(t, err, ErrTag)
 
-		// Unrelated tagged sibling does not block editing another key.
 		out, err := Apply([]byte("foo: !!str bar\nok: 1\n"), Set(KeyPath("ok"), IntValue(2)))
 		if err != nil {
 			t.Fatalf("unrelated tagged sibling failed: %v", err)
@@ -326,8 +322,8 @@ func TestRefusalReviewCases(t *testing.T) {
 }
 
 func TestRefusalReviewRound2(t *testing.T) {
-	// Rows a through j from PR #447 review of 0520193: every one must return a
-	// typed *RefusalError rather than a corrupted document.
+	// Every one must return a typed *RefusalError rather than a corrupted
+	// document.
 	cases := []struct {
 		name string
 		src  string

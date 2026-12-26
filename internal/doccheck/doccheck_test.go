@@ -1,6 +1,4 @@
-// Package doccheck keeps the code citations in the Markdown docs valid. It
-// covers README.md, AGENTS.md, docs/ and the SKILL.md embedded in
-// the binary.
+// Package doccheck keeps the code citations in the Markdown docs valid.
 // It also keeps the Prometheus example rules in step with the exported
 // metrics (TestAlertRulesMetricNames).
 //
@@ -24,9 +22,9 @@
 //     (`confirm`, `internal/edge/dialog.go`)
 //     (`allocateRTP`, `edge/media.go`; a caller's leg)
 //     (`respToSwitch`, `hideResponse`, `hide.go`)
-//     Only the span directly before the path is the symbol. In form b a span
-//     that is itself a path or is not symbol-shaped (spaces, "/", "=", ...)
-//     is not taken as a symbol and is skipped; in form a it is a violation.
+//     Only the span directly before the path is the symbol. A span that is
+//     itself a path is skipped. One that is not symbol-shaped (spaces, "/",
+//     "=", ...) is skipped in form b and a violation in form a.
 //     The symbol is Name, Name(args), Recv.Name, pkg.Name or Type.Field. It
 //     must be declared at top level in the cited file: a func, type, var or
 //     const Name; a method Name (bare: any receiver; Recv.Name: that receiver
@@ -418,9 +416,8 @@ func repoRoot(t testing.TB) string {
 	}
 }
 
-// docFiles lists the documents to check as repo-relative or given paths:
-// README.md, AGENTS.md (the agent guidance; CLAUDE.md only imports it), the
-// SKILL.md embedded in the binary and docs/*.md.
+// docFiles lists the documents to check as repo-relative or given paths.
+// CLAUDE.md is left out: it only imports AGENTS.md.
 func docFiles(t testing.TB, root string) []string {
 	t.Helper()
 	if env := os.Getenv("DOCCHECK_FILES"); env != "" {
@@ -492,8 +489,6 @@ func TestDocCitations(t *testing.T) {
 		}
 	}
 }
-
-// --- tests of the checker itself ---
 
 const fixtureSrc = `package sample
 

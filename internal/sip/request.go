@@ -12,7 +12,7 @@ import (
 // Forwardable reports whether a response received on a client transaction
 // may be passed back to the requester at all.
 //
-// A 100 Trying is hop-by-hop: RFC 3261 §16.7 step 2 says a proxy MUST NOT
+// A 100 Trying is hop-by-hop: RFC 3261 §16.7 step 5 says a proxy MUST NOT
 // forward it, and the server transaction generates its own 100 for the
 // requester.
 func Forwardable(res *sip.Response) bool { return res.StatusCode != 100 }
@@ -47,8 +47,7 @@ func BuildCancel(invite *sip.Request) *sip.Request {
 }
 
 // CSeqNumber returns a message's CSeq sequence number, or 1 when the
-// header is missing — the RFC 3261 §8.1.1.5 starting value, and the only
-// sequence a dialog built from a message without one could be at.
+// header is missing.
 func CSeqNumber(msg sip.Message) uint32 {
 	if c := msg.CSeq(); c != nil {
 		return c.SeqNo
@@ -73,10 +72,6 @@ func CSeqNumber(msg sip.Message) uint32 {
 // goes to the transport source of res, the nearest hop's own address.
 // With no route set it goes to the remote target, addressed to the
 // transport source of res, where the far end demonstrably is.
-//
-// It is for a dialog the element tracks itself. Where a dialog is owned by
-// sipgo's DialogClientSession, its Ack and Bye methods must be used
-// instead.
 func TeardownRequest(method sip.RequestMethod, res *sip.Response, via sip.Header, seq uint32, opts ...TeardownOption) *sip.Request {
 	var o teardownOptions
 	for _, opt := range opts {

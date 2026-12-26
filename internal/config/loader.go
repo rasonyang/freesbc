@@ -31,7 +31,6 @@ func Sum(data []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-// ReadFile reads the config file at path without parsing it.
 func ReadFile(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -40,14 +39,9 @@ func ReadFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-// Parse strictly unmarshals the raw YAML (unknown keys are errors), then
-// expands ${ENV_VAR} references in the decoded string fields, applies
-// defaults, and validates.
-//
-// Expansion runs after unmarshalling, not on the raw bytes, so that: (a)
-// parse errors never echo secret values, only the literal ${VAR} text the
-// user wrote; (b) ${VAR} inside YAML comments is inert; (c) secrets containing
-// quotes or newlines survive verbatim.
+// Parse runs the steps of docs/config.md "Loading rules". Expansion runs after
+// unmarshalling, not on the raw bytes, also so that secrets containing quotes
+// or newlines survive verbatim.
 //
 // Secrets are expanded into memory only: callers must never write the
 // expanded form back to disk.

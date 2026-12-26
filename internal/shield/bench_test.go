@@ -7,9 +7,6 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// Micro-benchmarks for the shield hot path (issue #109). They run only
-// under -bench.
-
 // benchShield builds a shield with a rate limit high enough that no
 // benchmark source is ever limited, so the figure is the admit path.
 func benchShield(b *testing.B) *Shield {

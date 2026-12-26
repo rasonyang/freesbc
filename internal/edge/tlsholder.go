@@ -187,7 +187,6 @@ func (h *tlsHolder) check() {
 	}
 }
 
-// run periodically checks the files on disk until ctx is done.
 func (h *tlsHolder) run(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = tlsCheckInterval
@@ -204,8 +203,6 @@ func (h *tlsHolder) run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// sameCertChain reports whether two DER certificate chains are identical, in
-// order.
 func sameCertChain(a, b [][]byte) bool {
 	if len(a) != len(b) {
 		return false

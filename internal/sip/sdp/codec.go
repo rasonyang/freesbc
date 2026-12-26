@@ -6,9 +6,7 @@ import (
 )
 
 // HasMedia reports whether a codec list contains at least one codec that
-// actually carries audio — telephone-event alone is not a call. Used to
-// reject a negotiation that intersected down to DTMF only, which would
-// otherwise "succeed" and then carry silence.
+// actually carries audio — telephone-event alone is not a call.
 func HasMedia(in []Codec) bool {
 	for _, c := range in {
 		if !c.IsTelephoneEvent() {

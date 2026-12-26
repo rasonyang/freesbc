@@ -139,11 +139,8 @@ func bump(m *sync.Map, key string) {
 	v.(*atomic.Uint64).Add(1)
 }
 
-// metricOther is the label of the bucket every unknown method or
-// transport is counted in.
 const metricOther = "OTHER"
 
-// metricMethods are the request methods counted under their own label.
 var metricMethods = [...]sip.RequestMethod{
 	sip.INVITE, sip.ACK, sip.CANCEL, sip.BYE, sip.REGISTER, sip.OPTIONS,
 	sip.SUBSCRIBE, sip.NOTIFY, sip.REFER, sip.INFO, sip.MESSAGE, sip.PRACK,
@@ -173,7 +170,6 @@ func transportIndex(transport string) int {
 	return len(metricTransports)
 }
 
-// RequestIn counts one received request by method and transport.
 func (m *Metrics) RequestIn(method, transport string) {
 	m.requestsIn[methodIndex(method)][transportIndex(transport)].Add(1)
 }
@@ -198,46 +194,33 @@ func (m *Metrics) ResponseOut(code int) {
 func (m *Metrics) Registered()         { m.registrationTotal.Add(1) }
 func (m *Metrics) RegistrationFailed() { m.registrationFailure.Add(1) }
 
-// RegisterUnanswered counts one REGISTER attempt that drew no response from a
-// switch node.
 func (m *Metrics) RegisterUnanswered()      { m.registerUnanswered.Add(1) }
 func (m *Metrics) RegisterBreakerRejected() { m.registerBreakerRejects.Add(1) }
 func (m *Metrics) RegisterAuthFailed()      { m.registerAuthFailures.Add(1) }
 func (m *Metrics) SetRegistrations(n int)   { m.registrations.Store(int64(n)) }
 
-// SetSubscriptions publishes the live subscription record count.
 func (m *Metrics) SetSubscriptions(n int) { m.subscriptions.Store(int64(n)) }
 
 func (m *Metrics) PortAllocationFailed() { m.portFailures.Add(1) }
 
-// AdmissionDropped counts one public request dropped by admission.
 func (m *Metrics) AdmissionDropped(r dropReason) { m.admissionDrops[r].Add(1) }
 
-// CallEnded counts one confirmed call that ended, by reason.
 func (m *Metrics) CallEnded(r endReason) { m.callsEnded[r].Add(1) }
 
-// AckMissed counts one 2xx ACK that never arrived from plane p.
 func (m *Metrics) AckMissed(p plane) { m.ackMissed[p].Add(1) }
 
-// MediaNeverLatched counts one call whose public leg sent nothing usable.
 func (m *Metrics) MediaNeverLatched() { m.mediaNeverLatched.Add(1) }
 
-// InviteRejected counts one out-of-dialog INVITE the edge refused itself.
 func (m *Metrics) InviteRejected(r inviteReject) { m.inviteRejects[r].Add(1) }
 
-// InviteFailed counts one out-of-dialog INVITE that never connected.
 func (m *Metrics) InviteFailed(leg failLeg, dir int, class failClass) {
 	m.inviteFailures[leg][dir][class].Add(1)
 }
 
-// CredentialMismatch counts one request refused for an unproved credential.
 func (m *Metrics) CredentialMismatch(c credMethod) { m.credentialMismatches[c].Add(1) }
 
-// RegisterBindingRejected counts one 2xx REGISTER that recorded no binding.
 func (m *Metrics) RegisterBindingRejected(r bindingReject) { m.registerBindingRejects[r].Add(1) }
 
-// StreamConnOpened and StreamConnClosed move the open-connection gauge of
-// one stream transport.
 func (m *Metrics) StreamConnOpened(transport string) {
 	if i := streamIndex(transport); i >= 0 {
 		m.streamConns[i].Add(1)
@@ -250,13 +233,10 @@ func (m *Metrics) StreamConnClosed(transport string) {
 	}
 }
 
-// StreamRefused counts one connection refused at accept.
 func (m *Metrics) StreamRefused(r streamRefusal) { m.streamRefused[r].Add(1) }
 
-// StreamClosed counts one connection closed by policy.
 func (m *Metrics) StreamClosed(r streamClose) { m.streamClosed[r].Add(1) }
 
-// CarrierRequest counts one request of the carrier path.
 func (m *Metrics) CarrierRequest(carrier, direction, method string) {
 	label := metricOther
 	if i := methodIndex(method); i < len(metricMethods) {
@@ -265,8 +245,6 @@ func (m *Metrics) CarrierRequest(carrier, direction, method string) {
 	bump(&m.carrierReqs, carrier+"/"+direction+"/"+label)
 }
 
-// SetCarrierRegistrations publishes the live carrier registration counts
-// per carrier name.
 func (m *Metrics) SetCarrierRegistrations(counts map[string]int) {
 	next := make(map[string]int64, len(counts))
 	for k, v := range counts {
@@ -277,35 +255,28 @@ func (m *Metrics) SetCarrierRegistrations(counts map[string]int) {
 	m.carrierRegsMu.Unlock()
 }
 
-// HandlerPanicked counts a SIP handler panic the guard recovered.
 func (m *Metrics) HandlerPanicked() { m.handlerPanics.Add(1) }
 
-// ParseFailed counts one read sipgo's parser rejected, by transport.
 func (m *Metrics) ParseFailed(transport string) { m.parseFailures[transportIndex(transport)].Add(1) }
 
-// UpgradeFailed counts one failed WebSocket upgrade, by transport.
 func (m *Metrics) UpgradeFailed(transport string) {
 	m.upgradeFailures[transportIndex(transport)].Add(1)
 }
 
-// PeerError counts one sipgo error triggered by a remote peer, by kind.
 func (m *Metrics) PeerError(kind string) {
 	if i := peerErrorKindIndex(kind); i >= 0 {
 		m.peerErrors[i].Add(1)
 	}
 }
 
-// StructureDropped counts one public message dropped over a structural cap.
 func (m *Metrics) StructureDropped(l fsip.Limit) {
 	if l > fsip.LimitNone && l < fsip.NumLimits {
 		m.structureDrops[l].Add(1)
 	}
 }
 
-// SetSessions publishes the dialog table's session count.
 func (m *Metrics) SetSessions(n int) { m.sessions.Store(int64(n)) }
 
-// SetDraining publishes the drain-mode gauge.
 func (m *Metrics) SetDraining(on bool) {
 	if on {
 		m.draining.Store(1)
@@ -357,8 +328,6 @@ func (m *Metrics) MediaEnded(webrtc bool, key any, stats func() media.Stats) {
 	m.rtpBytesTx.Add(t.RTPBytesTx)
 }
 
-// rtpTotals is the finished sessions' totals plus the live sessions'
-// current counters.
 func (m *Metrics) rtpTotals() (t media.LegStats, rejectedPublic, rejectedPrivate uint64) {
 	m.mediaMu.Lock()
 	defer m.mediaMu.Unlock()
@@ -409,13 +378,10 @@ type Snapshot struct {
 	ActiveMediaSessions  int64
 	ActiveWebRTCSessions int64
 
-	// Draining is true while the edge refuses new carrier calls (drain.go).
 	Draining bool
 
-	RegistrationTotal   uint64
-	RegistrationFailure uint64
-	// RegisterAuthFailures is the failed REGISTER credential attempts
-	// struck against their source (shield.register_ban).
+	RegistrationTotal      uint64
+	RegistrationFailure    uint64
 	RegisterAuthFailures   uint64
 	RegisterUnanswered     uint64
 	RegisterBreakerRejects uint64
@@ -430,8 +396,6 @@ type Snapshot struct {
 	RTPRejectedPublic  uint64
 	RTPRejectedPrivate uint64
 
-	// MediaNeverLatched is the calls whose public leg should have been
-	// sending and had no RTP accepted.
 	MediaNeverLatched uint64
 
 	MediaPortAllocationFailures uint64

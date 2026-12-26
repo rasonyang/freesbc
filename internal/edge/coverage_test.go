@@ -8,9 +8,6 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// Tests for production paths the rest of the suite never reached
-// (audit P1-010).
-
 // TestUnhandledMethodGets405WithAllow covers onNoRoute: a method the proxy
 // does not handle gets a 405 naming the methods it does, rather than
 // silence that would leave the client retransmitting. It also reads the

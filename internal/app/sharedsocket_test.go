@@ -51,7 +51,6 @@ func TestInitSingleIPLayout(t *testing.T) {
 	}
 }
 
-// check names the moved shared socket, and the 5060 rule is gone.
 func TestCheckSharedSocketMovedPort(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "c.yaml")
 	src := "public: { ip: 203.0.113.7, bind: 10.77.0.2 }\nprivate: { ip: 10.77.0.2 }\nedge:\n  switch: [10.77.0.3:5080]\n  listen: { udp: 16060 }\n"
@@ -69,7 +68,6 @@ func TestCheckSharedSocketMovedPort(t *testing.T) {
 	}
 }
 
-// check adds the shared-socket note only when private.ip equals public.bind.
 func TestCheckSharedSocketNote(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "c.yaml")
 	src := "public: { ip: 203.0.113.7, bind: 10.77.0.2 }\nprivate: { ip: 10.77.0.2 }\nedge:\n  switch: [10.77.0.3:5080]\n  listen: { udp: 5060 }\n"

@@ -288,7 +288,6 @@ func TestHeadersNamedMatchesGetHeaders(t *testing.T) {
 	}
 }
 
-// The rewritten helpers allocate nothing on their common path.
 func TestSignalingHelpersDoNotAllocate(t *testing.T) {
 	m := mustMarker(t)
 	req := parseReq(t, []byte(strings.Replace(arrOptions, "\r\nVia:", "\r\nUser-Agent: phone\r\nAllow: INVITE\r\nP-Charge-Info: x\r\nVia:", 1)))

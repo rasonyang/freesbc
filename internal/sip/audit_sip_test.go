@@ -32,7 +32,7 @@ const auditRegister200 = "SIP/2.0 200 OK\r\n" +
 	"Contact: <sip:1000@10.77.0.2:16060;fsbc=THEIRS>;expires=%s\r\n" +
 	"Content-Length: 0\r\n\r\n"
 
-// RFC 3261 §10.2.4 / §10.3: expires is delta-seconds (non-negative). A
+// RFC 3261 §20.19: expires is delta-seconds (non-negative). A
 // negative value or one that overflows time.Duration must not come back as
 // a negative lifetime (the edge treats <= 0 as "binding removed").
 func TestAuditGrantedExpiresRejectsNegativeAndOverflow(t *testing.T) {
@@ -78,7 +78,6 @@ func TestAuditTeardownRequestHonoursRouteSet(t *testing.T) {
 	}
 }
 
-// SetSDPBody must leave the message with a typed Content-Type.
 func TestAuditSetSDPBodyTypedContentType(t *testing.T) {
 	req := sip.NewRequest(sip.INVITE, sip.Uri{User: "b", Host: "y"})
 	SetSDPBody(req, []byte("v=0\r\n"))

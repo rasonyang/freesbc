@@ -111,11 +111,8 @@ func TestPoolConcurrentAllocate(t *testing.T) {
 	}
 }
 
-// TestPoolBindsRTPBindIP proves the media sockets bind to rtp.bind_ip, not
-// the wildcard: a NAT/VPN deployment binds media privately (e.g. the VPN
-// address) while the SDP advertises the public rtp.advertised_ip — the
-// signaling side handles that split (Server.mediaIP); the pool only owns
-// the bind plane.
+// TestPoolBindsRTPBindIP proves the media sockets bind to
+// PlaneParams.BindIP, not the wildcard.
 func TestPoolBindsRTPBindIP(t *testing.T) {
 	bind := netip.MustParseAddr("127.0.0.1")
 	p := NewPlanePool("test", func() PlaneParams {
@@ -133,9 +130,7 @@ func TestPoolBindsRTPBindIP(t *testing.T) {
 		}
 	}
 
-	// A hot-reloaded empty bind address applies to the NEXT allocation:
-	// bind all interfaces again (wildcard), without disturbing the
-	// established pair.
+	// The zero BindIP binds all interfaces (wildcard).
 	bind = netip.Addr{}
 	next, err := p.allocatePair()
 	if err != nil {
@@ -179,8 +174,8 @@ func TestPoolRangeBounds(t *testing.T) {
 		pairs = append(pairs, pair)
 	}
 
-	// Exhaustion: the error must be errors.Is-compatible (sig maps it to
-	// 503) and name the configured range.
+	// Exhaustion: the error must be errors.Is-compatible (the edge maps it
+	// to 503) and name the configured range.
 	_, err := p.allocatePair()
 	if !errors.Is(err, ErrPortsExhausted) {
 		t.Fatalf("want ErrPortsExhausted, got %v", err)
@@ -208,7 +203,6 @@ func TestPoolRangeBounds(t *testing.T) {
 	}
 }
 
-// TestPoolStatsOddCapacity proves Stats totals the pairs a range can hold.
 func TestPoolStatsOddCapacity(t *testing.T) {
 	p := testPool(21000, 21003) // 4 ports → 2 pairs
 	if inUse, total := p.Stats(); inUse != 0 || total != 2 {

@@ -148,7 +148,7 @@ func FuzzAuditDemux(f *testing.F) {
 }
 
 // FuzzAuditSRTPUnprotect feeds arbitrary bytes to every SRTP/SRTCP
-// transform the relay applies to inbound packets, for both suites.
+// transform.
 func FuzzAuditSRTPUnprotect(f *testing.F) {
 	auditSeedPackets(f)
 	key := bytes.Repeat([]byte{0x5a}, testKeyLen)

@@ -7,8 +7,6 @@ import (
 	"github.com/freesbc/freesbc/internal/admin"
 )
 
-// A carrier added with Apply is loaded by the running process, which the
-// edit returning nil says (exit 0).
 func TestCarrierAddApplyOnRunningProcess(t *testing.T) {
 	a := startRunningApp(t, nil)
 	a.wait(t, func(st admin.StatusResponse) bool { return st.Reload.Watching })

@@ -12,11 +12,7 @@ import (
 // A 2xx whose ACK never arrives (issue #163): reason ack_timeout, the
 // freesbc_edge_ack_missed_total counter and terminated_by in the "call
 // ended" line.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
 
-// ackMissed is the ACK-miss counter of every plane.
 func ackMissed(h *harness) map[string]uint64 { return h.srv.metrics.Snapshot().AckMissed }
 
 func assertAckMissed(t *testing.T, h *harness, public, private uint64) {
@@ -94,7 +90,6 @@ func TestAckMissedPrivatePlane(t *testing.T) {
 	assertAckMissed(t, h, 0, 1)
 }
 
-// An ACKed call whose callee then hangs up is an ordinary bye_callee.
 func TestAckReceivedCalleeByeIsByeCallee(t *testing.T) {
 	h, rec := startHarnessRecorded(t, false)
 	tags := make(chan string, 1)
@@ -114,7 +109,6 @@ func TestAckReceivedCalleeByeIsByeCallee(t *testing.T) {
 	assertAckMissed(t, h, 0, 0)
 }
 
-// A caller that hangs up before ACKing is still bye_caller.
 func TestAckMissingCallerByeIsByeCaller(t *testing.T) {
 	h, rec := startHarnessRecorded(t, false)
 	h.fs.setInviteHook(auditTaggedAnswerHook(h.fs, nil, nil))

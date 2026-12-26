@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// HealthSeverity is how bad an active condition is.
 type HealthSeverity string
 
 const (
@@ -36,16 +35,14 @@ func (v HealthSeverity) norm() HealthSeverity {
 	return HealthDegraded
 }
 
-// HealthCondition is one raw active condition, derived from live state on each
-// Deps.Health call, with no memory.
+// HealthCondition is one raw active condition.
 type HealthCondition struct {
 	// ID is stable for as long as the condition is the same one, for
 	// example "switch_cooldown:10.77.0.10:5060".
 	ID       string
 	Severity HealthSeverity
 	Message  string
-	// Detail is optional extra text for the operator.
-	Detail string
+	Detail   string
 }
 
 // ActiveCondition is a HealthCondition with the time it was first seen active.
@@ -57,7 +54,6 @@ type ActiveCondition struct {
 	Detail   string         `json:"detail,omitempty"`
 }
 
-// HealthEventType is what a history entry records.
 type HealthEventType string
 
 const (
@@ -79,15 +75,13 @@ type HealthEvent struct {
 }
 
 const (
-	// healthRingSize is how many events the in-memory history keeps; the
-	// oldest is dropped first. A restart clears it.
 	healthRingSize = 200
 	// healthInterval is how often the tracker evaluates with nobody polling,
 	// so the history and each since are accurate to this granularity.
 	healthInterval = 5 * time.Second
 )
 
-// healthTracker turns the stateless Deps.Health into active conditions with
+// healthTracker turns Deps.Health into active conditions with
 // a since time and a bounded transition history. All state sits behind one
 // mutex, held across the closure call too, so two concurrent evaluations
 // cannot apply their results out of order.
@@ -175,7 +169,6 @@ func (t *healthTracker) evaluate() []ActiveCondition {
 	return out
 }
 
-// history returns the events newest first; never nil.
 func (t *healthTracker) history() []HealthEvent {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -193,8 +186,6 @@ func healthStatus(conds []ActiveCondition) string {
 	return status
 }
 
-// healthLevel is the freesbc_admin_health_status gauge value: 0 ok,
-// 1 degraded, 2 critical.
 func healthLevel(status string) float64 {
 	switch status {
 	case string(HealthCritical):

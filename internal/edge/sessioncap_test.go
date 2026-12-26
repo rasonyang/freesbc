@@ -17,16 +17,6 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// Global call admission control (issue #114): shield.max_sessions caps the
-// calls holding a session slot and shield.invite_rate_limit bounds new
-// out-of-dialog INVITEs. An admitted peer over either limit gets 503 +
-// Retry-After and costs no media port; an unknown public source keeps the
-// silent drop; a re-INVITE is never charged; every teardown path gives the
-// slot back.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
-
 // setShield publishes the hot admission settings of the harness, the way a
 // reload does.
 func setShield(h *harness, maxSessions int, inviteRate string) {
@@ -43,7 +33,6 @@ func portsInUse(h *harness) int {
 	return pub + priv
 }
 
-// assertBusy checks a 503 carrying Retry-After.
 func assertBusy(t *testing.T, res *sip.Response, retryAfter string) {
 	t.Helper()
 	if res.StatusCode != 503 {
@@ -112,7 +101,6 @@ func TestSessionCapClientToSwitch(t *testing.T) {
 	}
 }
 
-// The switch placing a call to a registered client is held to the cap too.
 func TestSessionCapSwitchToClient(t *testing.T) {
 	h := startHarness(t, false)
 	setShield(h, 1, "")
@@ -150,7 +138,6 @@ func TestSessionCapSwitchToClient(t *testing.T) {
 	}
 }
 
-// The switch placing a call out through a carrier is held to the cap.
 func TestSessionCapSwitchToCarrier(t *testing.T) {
 	o := startOutboundRig(t)
 	setShield(o.harness, 1, "")
@@ -173,7 +160,6 @@ func TestSessionCapSwitchToCarrier(t *testing.T) {
 	assertRejects(t, o.harness, map[inviteReject]uint64{rejectSessionCap: 1})
 }
 
-// A carrier delivering a call is held to the cap.
 func TestSessionCapCarrierToSwitch(t *testing.T) {
 	carrier := newUDPClient(t)
 	rig := startCarrierRig(t, fmt.Sprintf("alpha: 127.0.0.1:%d", portOf(carrier.local)), "", nil)
@@ -313,10 +299,6 @@ func TestSessionGauge(t *testing.T) {
 		t.Errorf("gauge = %d after CANCEL, want 0", g)
 	}
 }
-
-// ---------------------------------------------------------------------
-// Leak test: every teardown path gives the slot back
-// ---------------------------------------------------------------------
 
 // cancelRinging sends invite from c to dest, waits until the far end has
 // it, CANCELs and waits for the 487.
@@ -605,10 +587,6 @@ func assertNoCapRejects(t *testing.T, h *harness) {
 	}
 }
 
-// ---------------------------------------------------------------------
-// shield.invite_rate_limit
-// ---------------------------------------------------------------------
-
 func TestInviteRetryAfter(t *testing.T) {
 	for _, tc := range []struct {
 		limit string
@@ -672,7 +650,6 @@ func TestInviteRateLimit(t *testing.T) {
 	}
 }
 
-// One INVITE costs one token however often it is retransmitted.
 func TestInviteRateRetransmissionChargedOnce(t *testing.T) {
 	h := startHarness(t, false)
 	setShield(h, 0, "2/m")
@@ -726,10 +703,6 @@ func TestInviteRateHotAndOrder(t *testing.T) {
 		t.Errorf("call after turning the rate limit off: %d", code)
 	}
 }
-
-// ---------------------------------------------------------------------
-// dialogTable unit tests
-// ---------------------------------------------------------------------
 
 func unitInvite(callID string) *sip.Request {
 	req := sip.NewRequest(sip.INVITE, sip.Uri{User: "2002", Host: "example.com"})

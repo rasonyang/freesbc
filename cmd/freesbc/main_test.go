@@ -18,7 +18,6 @@ import (
 // ./freesbc.yaml: a positional argument is a usage error, exit 2.
 func TestPositionalArgumentIsUsageError(t *testing.T) {
 	dir := t.TempDir()
-	// A valid ./freesbc.yaml would make the old behaviour exit 0.
 	good := filepath.Join(dir, "freesbc.yaml")
 	if err := os.WriteFile(good, []byte(`
 public: { ip: 127.0.0.1 }
@@ -125,8 +124,6 @@ func TestSecondSignalForcesExit(t *testing.T) {
 	}
 }
 
-// `freesbc init` takes no positional argument and rejects unknown flags,
-// like run and check, and never touches the filesystem when it does.
 func TestInitArgumentHandling(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "freesbc.yaml")
 	for _, args := range [][]string{
@@ -159,8 +156,6 @@ func TestInitArgumentHandling(t *testing.T) {
 	}
 }
 
-// check --local-addresses without --deploy is a usage error; check --deploy
-// on a config with nothing to open passes, and fails on a missing tls pair.
 func TestCheckDeployFlags(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, extra string) string {

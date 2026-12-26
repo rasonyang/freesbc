@@ -25,11 +25,6 @@ var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // in every exported string field, including slices, maps, and nested
 // structs/pointers.
 //
-// Only fields whose Go type is string are expanded. Typed scalars (Duration,
-// PortRange) and ints/bools are decoded by the strict YAML step, before
-// expansion runs, so `rtp: ${R}` is a parse error ("invalid port range"),
-// not an expanded value.
-//
 // Every substitution is recorded on c (envRedaction), because a validation
 // message must never echo an expanded environment value.
 //
@@ -122,9 +117,8 @@ func (r envRedaction) args(args []any) []any {
 }
 
 // detail returns err for display, unless value came from ${VAR} expansion.
-// Some errors quote only part of the value they reject (a regexp compile
-// error shows the offending fragment), which apply cannot recognise, so for
-// an expanded value the detail is withheld altogether.
+// Some errors quote only part of the value they reject, which apply cannot
+// recognise, so for an expanded value the detail is withheld altogether.
 func (r envRedaction) detail(value string, err error) error {
 	if _, ok := r.fields[value]; ok {
 		return fmt.Errorf("invalid value from %s (details withheld: it would echo the expanded environment value)", r.fields[value])

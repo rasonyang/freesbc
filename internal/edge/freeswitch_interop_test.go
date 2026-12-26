@@ -37,9 +37,6 @@ import (
 //   - does it accept a REGISTER whose Contact names a host other than the
 //     sender, with two Vias in front of it;
 //   - does a hangup on the switch side actually traverse the proxy?
-//
-// A failure here is a real deployment failure, which is why it is a test
-// and not a note in the README.
 
 func fsEnv(t *testing.T) (addr, local, user, pass string) {
 	t.Helper()
@@ -258,7 +255,7 @@ func TestFreeSWITCHRegistrationStoresProxyContact(t *testing.T) {
 	phone.registerWithDigest(t, user, pass, domain, h.publicUDP, 0)
 }
 
-// TestFreeSWITCHInboundCallAndHangup is Blocker A live: FreeSWITCH calls
+// TestFreeSWITCHInboundCallAndHangup: FreeSWITCH calls
 // the registered contact through the proxy, and then hangs up. Both the
 // INVITE and the BYE have to traverse FreeSBC.
 func TestFreeSWITCHInboundCallAndHangup(t *testing.T) {
@@ -345,9 +342,8 @@ func TestFreeSWITCHInboundCallAndHangup(t *testing.T) {
 	}
 }
 
-// TestFreeSWITCHMediaEcho is acceptance criteria 4, 6, 7 and 8 against the
-// real thing: FreeSWITCH runs its echo application, the phone sends RTP
-// through the SBC, and the same audio must come back through the SBC.
+// TestFreeSWITCHMediaEcho: FreeSWITCH runs its echo application, the phone sends
+// RTP through the SBC, and the same audio must come back through the SBC.
 //
 // It proves the whole media path at once — that FreeSWITCH accepted the
 // SDP FreeSBC built for it, that it is sending to the SBC's private port
@@ -434,7 +430,7 @@ func TestFreeSWITCHMediaEcho(t *testing.T) {
 			continue
 		}
 		// Whatever arrives must arrive FROM the SBC — never from
-		// FreeSWITCH's own media address (acceptance 10).
+		// FreeSWITCH's own media address.
 		if src.Port != offer.Audio.Port {
 			t.Fatalf("media arrived from %s, not from the SBC's public port %d — "+
 				"the media path bypassed the SBC", src, offer.Audio.Port)
@@ -483,10 +479,6 @@ func TestFreeSWITCHOutboundInvite(t *testing.T) {
 			"a=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-16\r\na=sendrecv\r\n", local, rtpPort))
 	res := phone.do(t, invite, h.publicUDP)
 
-	// Anything in the 4xx-6xx range means sofia understood the request and
-	// declined it at the dialplan. A 400 (Bad Request) or 482 (Loop
-	// Detected) would mean it did not — those are the failures worth
-	// naming.
 	switch {
 	case res.StatusCode == 400:
 		t.Fatalf("FreeSWITCH rejected the proxied INVITE as malformed:\n%s", res.String())

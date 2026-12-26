@@ -54,8 +54,6 @@ func (c *Config) validate() error {
 	return nil
 }
 
-// specificIP parses an address that must be a specific unicast-style
-// literal: set, valid, not 0.0.0.0 / ::.
 func specificIP(fail failFunc, label, value string) (netip.Addr, bool) {
 	if value == "" {
 		fail("%s: required", label)
@@ -177,8 +175,7 @@ func (c *Config) validateSharedSocket(fail failFunc) {
 	}
 }
 
-// validateRTP needs an unprivileged range that holds a pair. PortRange already
-// guarantees 0 < min < max.
+// PortRange already guarantees 0 < min < max.
 func (c *Config) validateRTP(fail failFunc) {
 	r := c.RTP
 	if r.Min < 1024 {
@@ -615,8 +612,8 @@ func (c *Config) validateAdmin(fail failFunc) {
 	if cerr != nil {
 		fail("admin.password_hash: must be a bcrypt hash: %v", c.envRedact.detail(c.Admin.PasswordHash, cerr))
 	} else if cost < MinBcryptCost {
-		// Cost 4 (min) makes offline cracking ~50x cheaper; the hash
-		// travels in backups, logs and the config itself.
+		// Cost 4 (min) makes offline cracking 64x cheaper than cost 10; the
+		// hash travels in backups and the config itself.
 		const then = " is below the minimum of %d; regenerate the hash with `freesbc hash-password`"
 		if from := c.envRedact.refs(c.Admin.PasswordHash); from != "" {
 			fail("admin.password_hash: the bcrypt cost of %s"+then, from, MinBcryptCost)
@@ -770,9 +767,7 @@ func allowedPrefix(fail failFunc, label, s string) (netip.Prefix, bool) {
 	}
 	// Cap prefix width. carrier_sources is a trust boundary (source-IP
 	// admission), so a fat-fingered 0.0.0.0/0 — or an over-wide range —
-	// silently admits every host it covers. The floors are /8 (IPv4) and
-	// /32 (IPv6): the widest real-world allocation boundaries. A bare IP
-	// parses as its full-length prefix and always passes.
+	// silently admits every host it covers.
 	minBits := 8
 	if pfx.Addr().Is6() {
 		minBits = 32
@@ -792,8 +787,6 @@ func checkPort(fail failFunc, label string, port int) {
 	}
 }
 
-// parsePrefixOrAddr accepts "10.0.0.0/8" or a bare "203.0.113.7"
-// (treated as a single-host prefix).
 func parsePrefixOrAddr(s string) (netip.Prefix, error) {
 	if pfx, err := netip.ParsePrefix(s); err == nil {
 		return pfx, nil

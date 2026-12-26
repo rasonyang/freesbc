@@ -141,8 +141,7 @@ func TestOverLimit(t *testing.T) {
 		{"typed header at cap", []string{contactLine(maxHeaderLine)}, LimitNone, 0},
 		{"typed header over cap", []string{contactLine(maxHeaderLine + 1)}, limitHeaderLine, maxHeaderLine + 1},
 		{"typed via over cap", []string{sized(viaLine(0)+";x=", maxHeaderLine+1)}, limitHeaderLine, maxHeaderLine + 1},
-		// A compact name counts in full: m: is written back as Contact:, so
-		// this line of 6 bytes under the cap is measured one over it.
+		// A compact name counts in full: m: is written back as Contact:.
 		{"compact name at cap", []string{"m:" + strings.TrimPrefix(contactLine(maxHeaderLine), "Contact:")},
 			LimitNone, 0},
 		{"compact name over cap", []string{"m:" + strings.TrimPrefix(contactLine(maxHeaderLine+1), "Contact:")},

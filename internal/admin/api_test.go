@@ -10,7 +10,7 @@ import (
 )
 
 func TestAPIStatus(t *testing.T) {
-	s := testServer(t) // from server_test.go; wire ActiveCalls/Ports to known values
+	s := testServer(t)
 	body := authGET(t, s, "/api/status")
 	var st map[string]any
 	if err := json.Unmarshal(body, &st); err != nil {
@@ -73,7 +73,6 @@ func TestAPIStatusListenerInfo(t *testing.T) {
 }
 
 func TestAPICalls(t *testing.T) {
-	// override the Calls dep to return one call, assert it's reflected.
 	s := testServerWithCalls(t, []Call{{ID: "abc", FromPeer: "a", ToPeer: "b", StartUnixNano: time.Now().UnixNano(),
 		RTPPublicPort: 20000, RTPPrivateTarget: "10.77.0.10:30000", RTPPrivatePort: 20002}})
 	body := authGET(t, s, "/api/calls")
@@ -94,8 +93,6 @@ func TestAPICalls(t *testing.T) {
 }
 
 func TestAPICallsEmptyIsEmptyArray(t *testing.T) {
-	// An empty call list must serialize as [] not null, so API consumers
-	// can rely on a stable array shape.
 	s := testServer(t)
 	body := authGET(t, s, "/api/calls")
 	if strings.TrimSpace(string(body)) != "[]" {
@@ -104,7 +101,6 @@ func TestAPICallsEmptyIsEmptyArray(t *testing.T) {
 }
 
 func TestAPIConfigRedactsSecrets(t *testing.T) {
-	// a config with an admin hash; assert redaction.
 	s := testServerWithSecretConfig(t, "s3cr3t-admin-hash")
 	body := authGET(t, s, "/api/config")
 	str := string(body)

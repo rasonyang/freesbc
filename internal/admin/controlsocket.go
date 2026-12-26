@@ -53,13 +53,8 @@ func defaultAllowUID(uid uint32) bool {
 	return uid == 0 || int(uid) == os.Geteuid()
 }
 
-// ControlSocketPath resolves the process-side control socket path:
-//  1. flagVal (from run --control-socket PATH|off); "off" disables the socket.
-//  2. FREESBC_CONTROL_SOCKET; "off" disables the socket.
-//  3. control.sock inside RUNTIME_DIRECTORY (set by systemd RuntimeDirectory).
-//  4. .<config base name>.sock beside the absolute config path (symlinks not resolved).
-//
-// An empty return value means the control socket is disabled.
+// ControlSocketPath resolves the process-side control socket path (docs/cli.md,
+// "freesbc run"). An empty return value means the control socket is disabled.
 func ControlSocketPath(flagVal, cfgPath string) string {
 	if flagVal != "" {
 		if flagVal == "off" {
@@ -84,11 +79,7 @@ func ControlSocketPath(flagVal, cfgPath string) string {
 }
 
 // ControlSocketCandidates returns the socket paths the client should try, in
-// order:
-//  1. socketFlag alone (from --socket PATH).
-//  2. FREESBC_CONTROL_SOCKET alone ("off" yields no candidates).
-//  3. /run/freesbc/control.sock, then the beside-config path of
-//     ControlSocketPath.
+// order (docs/cli.md, "Commands that ask the running process").
 func ControlSocketCandidates(socketFlag, cfgPath string) []string {
 	if socketFlag != "" {
 		return []string{socketFlag}
@@ -186,9 +177,8 @@ func (s *Server) newControlHTTPServer() *http.Server {
 	}
 }
 
-// bindControlSocket removes only a stale socket and creates the new one
-// directly with mode 0600 through a temporary umask, never a post-bind path
-// chmod. The returned cleanup removes the file only while it is still ours.
+// bindControlSocket removes only a stale socket. The returned cleanup removes
+// the file only while it is still ours.
 // Any failure logs a WARN, never fatal to the process, and returns nil, nil.
 func (s *Server) bindControlSocket(path string) (*net.UnixListener, func()) {
 	if !controlSocketSupported {

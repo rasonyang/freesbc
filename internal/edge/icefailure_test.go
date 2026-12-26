@@ -90,8 +90,6 @@ func waitBrowserByes(t *testing.T, c *client, d time.Duration) int {
 	}
 }
 
-// waitCallEndedFor waits for the confirmed call to disappear from the
-// dialog table.
 func waitCallEndedFor(t *testing.T, h *harness, limit time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(limit)
@@ -151,7 +149,7 @@ func assertICEFailedCallEnded(t *testing.T, h *harness, rec *logRecorder, c *cli
 	waitWebRTCSessions(t, h, 0)
 }
 
-// Test A: a browser disappears mid-call; FreeSBC must end the call through
+// A browser disappears mid-call; FreeSBC must end the call through
 // ICE Failed well before the 5-minute silence watchdog, tell both ends,
 // record ice_failed by the proxy, and release everything.
 func TestICEFailedEndsInboundBrowserCall(t *testing.T) {
@@ -176,8 +174,7 @@ func TestICEFailedEndsInboundBrowserCall(t *testing.T) {
 }
 
 // browserOfferForTest builds the SDP offer of a fakeBrowser calling out
-// through FreeSBC: DTLS-SRTP, ICE with the browser's real credentials, its
-// certificate fingerprint, a=rtcp-mux and Opus/PCMU/PCMA/telephone-event.
+// through FreeSBC.
 func browserOfferForTest(b *fakeBrowser) string {
 	return fmt.Sprintf("v=0\r\no=- 7000 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"+
 		"m=audio 9 UDP/TLS/RTP/SAVPF 111 0 8 110\r\nc=IN IP4 127.0.0.1\r\n"+
@@ -243,8 +240,6 @@ func placeOutboundBrowserCall(t *testing.T, h *harness, setup string, rewriteAns
 	}
 }
 
-// Test B (browser-originated direction): same as test A, with the browser as
-// the caller and FreeSWITCH as the callee.
 func TestICEFailedEndsOutboundBrowserCall(t *testing.T) {
 	const disconnected = 2500 * time.Millisecond
 	const failed = 1000 * time.Millisecond
@@ -264,7 +259,7 @@ func TestICEFailedEndsOutboundBrowserCall(t *testing.T) {
 	assertICEFailedCallEnded(t, h, rec, call.client, callID)
 }
 
-// Test C: a held call whose browser sends no RTP/RTCP but keeps answering
+// A held call whose browser sends no RTP/RTCP but keeps answering
 // ICE checks must stay up for at least three times the total ICE timeout.
 // The timeouts stay above pion's 2 s keepalive interval, or a healthy call
 // would time out between consecutive checks.
@@ -325,8 +320,6 @@ func candidateAddrFromSDP(t *testing.T, body []byte) *net.UDPAddr {
 	return nil
 }
 
-// rewriteCandidateAddr replaces the candidate address and port in an SDP
-// body, preserving everything else.
 func rewriteCandidateAddr(t *testing.T, body []byte, addr *net.UDPAddr) []byte {
 	t.Helper()
 	lines := strings.Split(string(body), "\n")
@@ -428,7 +421,7 @@ func (r *udpRelay) loop() {
 	}
 }
 
-// Test D: a blackout long enough to drive FreeSBC's ICE agent through
+// A blackout long enough to drive FreeSBC's ICE agent through
 // Disconnected, but ending before Failed, must not end the call; after the
 // path returns the call stays up.
 func TestICEDisconnectedDoesNotEndCall(t *testing.T) {
@@ -476,7 +469,7 @@ func TestICEDisconnectedDoesNotEndCall(t *testing.T) {
 	}
 }
 
-// Test F: ICE Failed racing a normal BYE or a direct Close must not panic
+// ICE Failed racing a normal BYE or a direct Close must not panic
 // or deadlock, must release each port once, and must count the call ended
 // exactly once. The BYE/Close offsets straddle the expected Failed time.
 func TestICEFailedRacesByeAndClose(t *testing.T) {

@@ -73,7 +73,6 @@ func fingerprint(c *x509.Certificate) string {
 	return strings.Join(parts, ":")
 }
 
-// keyInfo gives the size in bits, and the curve for ECDSA only.
 func keyInfo(c *x509.Certificate) (typ string, bits int, curve string) {
 	switch k := c.PublicKey.(type) {
 	case *rsa.PublicKey:
@@ -93,7 +92,6 @@ func expiry(c *x509.Certificate, now time.Time) (days int, expired, soon bool) {
 	return days, expired, !expired && left < tlsExpiryWarn
 }
 
-// body uses cached state only; it reads no file.
 func (r *tlsRecord) body(now time.Time) TLSResponse {
 	c := r.leaf
 	b := TLSResponse{

@@ -185,7 +185,6 @@ func hepTLSConfig(h *config.HEPConfig) (*tls.Config, error) {
 	return hep.TLSConfig(ca, cert, key, host)
 }
 
-// closeHEPSender flushes the queue, for at most 3 s.
 func closeHEPSender(s *hep.Sender, log *slog.Logger) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

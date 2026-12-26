@@ -15,13 +15,8 @@ import (
 )
 
 // A provisional response the switch sends right before its final must reach
-// the caller before that final (issue #213): sipgo hands each response to
-// the client transaction on its own goroutine, so the 200 can win and the
-// transaction then drops the 180 (prov.go). The caller here is a raw socket,
+// the caller before that final (prov.go). The caller here is a raw socket,
 // because a sipgo client phone has the same race on its own side.
-//
-// Timing-based over real loopback sockets: re-run once before treating a
-// flake as failure.
 
 // provSwitchHook answers with a provisional (180, or 183 carrying the
 // answer's SDP) and the final back to back, on one To tag.
@@ -41,7 +36,6 @@ func provSwitchHook(h *harness, prov, final int) func(*sip.Request, sip.ServerTr
 			res.AppendHeader(&sip.ContactHeader{Address: sip.Uri{User: "fs", Host: "127.0.0.1", Port: portOf(h.fs.addr)}})
 			return res
 		}
-		// 180 has no body; 183 carries the answer.
 		_ = tx.Respond(mk(prov, map[int]string{180: "Ringing", 183: "Session Progress"}[prov], prov == 183))
 		if final == 200 {
 			_ = tx.Respond(mk(200, "OK", true))
@@ -78,7 +72,6 @@ func (r *rawSIP) send(req *sip.Request) {
 	}
 }
 
-// read returns the next message as parsed from the wire.
 func (r *rawSIP) read(d time.Duration) (*sip.Response, error) {
 	var raw []byte
 	if r.udp != nil {
@@ -106,7 +99,6 @@ func (r *rawSIP) read(d time.Duration) (*sip.Response, error) {
 	return res, nil
 }
 
-// readMessage reads one whole message, body included.
 func (c *rawConn) readMessage(d time.Duration) ([]byte, error) {
 	_ = c.SetReadDeadline(time.Now().Add(d))
 	return readRawMessage(c.br)

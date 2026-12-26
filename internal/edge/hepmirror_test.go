@@ -133,7 +133,6 @@ func (c *hepCollector) all() []hepPkt {
 	return append([]hepPkt(nil), c.pkts...)
 }
 
-// has reports whether a packet matches every non-zero criterion.
 func (c *hepCollector) find(callID, linePrefix string, src, dst string) (hepPkt, bool) {
 	for _, p := range c.all() {
 		if callID != "" && p.callID != callID {

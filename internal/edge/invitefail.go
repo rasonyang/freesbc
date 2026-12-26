@@ -12,15 +12,10 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// Why an out-of-dialog INVITE never connected. Every such INVITE that ends
-// without a confirmed dialog produces exactly one "invite failed" log line
+// Why an out-of-dialog INVITE never connected. Every admitted one that ends
+// without a confirmed dialog or a 3xx produces exactly one "invite failed" log line
 // and, unless the caller's own CANCEL ended it, one count in
 // freesbc_edge_invite_failures_total{leg,direction,class}.
-//
-// The line is written from the point where the outcome is known: the pump
-// that relays the far end's final (pumpInvite), rejectInvite for a final the
-// edge generates, giveUp when there is no final at all, and the CANCEL
-// bridge. inviteFlow.done makes the first caller the only one.
 
 // failLeg names the far end the INVITE was heading for.
 type failLeg int
@@ -150,7 +145,6 @@ func classOf(code int) (failClass, bool) {
 	return 0, false
 }
 
-// clipText bounds s for the log.
 func clipText(s string) string {
 	if len(s) > maxFailText {
 		s = s[:maxFailText]

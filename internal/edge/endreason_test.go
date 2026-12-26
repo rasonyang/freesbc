@@ -20,9 +20,6 @@ import (
 // ended" log line and freesbc_edge_calls_ended_total{reason} for every
 // confirmed call, and freesbc_edge_invite_rejects_total{reason} for every
 // final response the edge itself sends to an out-of-dialog INVITE.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
 
 // startHarnessRecorded is startHarness (plus a ws listener when webrtc is
 // set) with the proxy's log kept for inspection.
@@ -59,7 +56,6 @@ func callEndedLine(t *testing.T, rec *logRecorder, callID string) recordedLog {
 	return recordedLog{}
 }
 
-// callsEnded is the counter of every end reason.
 func callsEnded(h *harness) map[string]uint64 { return h.srv.metrics.Snapshot().CallsEnded }
 
 // assertEnded checks that callID's "call ended" line and the counters both
@@ -456,7 +452,6 @@ func assertRejects(t *testing.T, h *harness, want map[inviteReject]uint64) {
 	}
 }
 
-// waitRejects waits until the counter of r reaches n.
 func waitRejects(t *testing.T, h *harness, r inviteReject, n uint64) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

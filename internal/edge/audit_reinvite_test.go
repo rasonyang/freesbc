@@ -1,7 +1,5 @@
 package edge
 
-// Regression tests for edge re-INVITE handling (issue #24).
-
 import (
 	"strings"
 	"testing"

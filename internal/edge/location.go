@@ -102,8 +102,6 @@ const (
 	defaultMaxPerAOR   = 10
 )
 
-// ErrTooManyBindings is returned when the table is full; the caller maps
-// it to a 503 rather than silently dropping the registration.
 type ErrTooManyBindings struct{ Scope string }
 
 func (e *ErrTooManyBindings) Error() string {
@@ -125,9 +123,6 @@ func NewLocation() *Location {
 // (AoR, Call-ID) pair — the same client re-registering — and reuses the
 // existing token, so the contact FreeSWITCH has stored stays valid across
 // refreshes.
-//
-// It returns the stored binding, whose Token is the one to advertise
-// upstream.
 func (l *Location) Put(b Binding) (*Binding, error) {
 	defer l.flushRemoved()
 	l.mu.Lock()
@@ -140,8 +135,6 @@ func (l *Location) Put(b Binding) (*Binding, error) {
 	existing := l.byAOR[b.AOR]
 	for _, e := range existing {
 		if e.CallID == b.CallID {
-			// Refresh in place: the token must not change, or FreeSWITCH
-			// would be left holding a contact that no longer resolves.
 			b.Token = e.Token
 			// A refresh with no proving credential keeps the username a
 			// credential already proved.
@@ -330,8 +323,7 @@ func (l *Location) deleteLocked(aor string, i int) {
 	l.byAOR[aor] = list
 }
 
-// SetOnRemove registers f to be told the tokens of bindings that are
-// removed (un-REGISTER, WebSocket close, expiry, the per-AoR sweep in Put).
+// SetOnRemove registers f to be told the tokens of bindings that are removed.
 // f runs after the table's lock is released, on the goroutine that made the
 // change, so it may take locks of its own. A binding that is refreshed in
 // place keeps its token and is not reported. Call it before the table is
@@ -474,7 +466,6 @@ func (l *Location) Registrations(user string, limit, offset int) (page []Registr
 	return append([]RegistrationInfo{}, all[offset:min(offset+limit, total)]...), total
 }
 
-// clientString is the proxy-reported client of b, "" when there is none.
 func clientString(b *Binding) string {
 	if b.Client.IsValid() {
 		return b.Client.String()

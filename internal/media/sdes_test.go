@@ -17,9 +17,6 @@ import (
 // SDES-SRTP leg tests: side A is the SDES side, side B plain RTP. The far
 // end of A is pion/srtp driven directly over real loopback UDP. Ports are
 // in 21300-21399 (media test band).
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
 
 var sdesSuites = []struct {
 	name    string

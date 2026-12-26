@@ -7,9 +7,6 @@ import (
 )
 
 func TestScalarRoundTripTable(t *testing.T) {
-	// Required cases from issue #414 "Done when":
-	// an IPv6 address with a port, 0x10, null, ~, true, 1e3, an empty string,
-	// a value with ": " in it, a value with " #" in it, plus extra tricky cases.
 	cases := []struct {
 		name      string
 		val       string
@@ -95,7 +92,6 @@ func TestScalarQuotingStylePreservation(t *testing.T) {
 	if got := formatScalar(String("line1\nline2"), quoteSingle, ctxBlock); got != `"line1\nline2"` {
 		t.Fatalf("single quote fallback = %s", got)
 	}
-	// Double-quoted preserved.
 	if got := formatScalar(String("10.0.0.5:5060"), quoteDouble, ctxFlowSeq); got != `"10.0.0.5:5060"` {
 		t.Fatalf("double quote = %s", got)
 	}

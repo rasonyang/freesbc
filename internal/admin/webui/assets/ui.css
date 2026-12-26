@@ -1,31 +1,16 @@
-/*
- * FreeSBC admin component layer.
- *
- * Plain-CSS ports of the shadcn/ui primitives the admin needs. Class and
- * variant names follow shadcn (button default/secondary/outline/ghost/
- * destructive, card header/title/description/content, badge, table, alert)
- * so markup reads the same as in a shadcn codebase.
- *
- * Rules: consume tokens from tokens.css only; spacing is calc(var(--spacing)
- * * n); no literal colours; no inline style attributes (CSP forbids them).
- */
+/* Plain-CSS ports of the shadcn/ui primitives the admin needs. Rules:
+ * docs/admin-ui.md. */
 
-/* ---- derived tokens ----------------------------------------------------- */
 :root {
   /* shadcn: dark:bg-input/30 on controls, bg-background on light */
   --control: light-dark(var(--background), color-mix(in oklch, var(--input) 30%, transparent));
   --control-hover: light-dark(var(--accent), color-mix(in oklch, var(--input) 50%, transparent));
   --focus-ring: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
-  /* Text on a status tint. On light, the bare -700 step drops below 4.5:1
-   * once it sits on its own 12% tint, so pull it 15% toward the
-   * foreground. On dark the bare step already clears AA. Set on the
-   * element that defines --tone, since var() resolves where it is used. */
   --tone: var(--muted-foreground);
   --container: 72rem;
   --header-h: calc(var(--spacing) * 14);
 }
 
-/* ---- base --------------------------------------------------------------- */
 *, *::before, *::after { box-sizing: border-box; border: 0 solid var(--border); }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
@@ -70,7 +55,6 @@ code, pre, kbd, .mono { font-family: var(--font-mono); font-size: 0.8125rem; }
 .muted { color: var(--muted-foreground); }
 .num { font-variant-numeric: tabular-nums; }
 
-/* ---- app shell ---------------------------------------------------------- */
 .container {
   width: 100%;
   max-width: var(--container);
@@ -119,7 +103,6 @@ code, pre, kbd, .mono { font-family: var(--font-mono); font-size: 0.8125rem; }
   gap: calc(var(--spacing) * 2);
 }
 
-/* Top navigation: shadcn dashboard "main-nav" style. */
 .nav { display: flex; gap: calc(var(--spacing) * 1); }
 .nav-link {
   display: inline-flex;
@@ -165,7 +148,6 @@ main.container { padding-block: calc(var(--spacing) * 8); }
   grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
 }
 
-/* ---- card --------------------------------------------------------------- */
 .card {
   display: flex;
   flex-direction: column;
@@ -195,7 +177,6 @@ main.container { padding-block: calc(var(--spacing) * 8); }
 .card-content { padding-inline: calc(var(--spacing) * 6); min-width: 0; }
 .card-content.flush { padding-inline: 0; }
 
-/* ---- stat tile ---------------------------------------------------------- */
 .stat { gap: calc(var(--spacing) * 2); }
 .stat .card-header { align-items: center; }
 .stat-label { font-weight: var(--font-weight-medium); }
@@ -225,7 +206,6 @@ main.container { padding-block: calc(var(--spacing) * 8); }
 }
 .stat-foot .icon { width: 0.875rem; height: 0.875rem; }
 
-/* ---- meter (shadcn Progress) ------------------------------------------- */
 .meter {
   --meter-color: var(--primary);
   position: relative;
@@ -248,7 +228,6 @@ main.container { padding-block: calc(var(--spacing) * 8); }
 [data-level="warning"]  > .level-text { color: var(--warning); }
 [data-level="critical"] > .level-text { color: var(--destructive); }
 
-/* ---- button ------------------------------------------------------------- */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -288,7 +267,6 @@ main.container { padding-block: calc(var(--spacing) * 8); }
 .btn[data-size="sm"] { height: calc(var(--spacing) * 8); padding-inline: calc(var(--spacing) * 3); gap: calc(var(--spacing) * 1.5); }
 .btn[data-size="icon"] { width: calc(var(--spacing) * 9); padding: 0; }
 
-/* ---- badge -------------------------------------------------------------- */
 .badge {
   display: inline-flex;
   align-items: center;
@@ -305,8 +283,6 @@ main.container { padding-block: calc(var(--spacing) * 8); }
 }
 .badge[data-variant="secondary"] { background: var(--secondary); color: var(--secondary-foreground); }
 .badge[data-variant="outline"]   { background: transparent; color: var(--foreground); border-color: var(--border); }
-/* Status badges: tinted, text in the status colour. Always paired with a
- * word (and usually a dot or icon), never colour alone. */
 .badge[data-variant="success"],
 .badge[data-variant="warning"],
 .badge[data-variant="info"],
@@ -322,7 +298,6 @@ main.container { padding-block: calc(var(--spacing) * 8); }
 a.badge { text-decoration: none; }
 a.badge:hover { filter: brightness(0.95); }
 
-/* ---- status dot --------------------------------------------------------- */
 .status {
   display: inline-flex;
   align-items: center;
@@ -354,7 +329,6 @@ a.badge:hover { filter: brightness(0.95); }
 }
 @keyframes ping { 75%, 100% { transform: scale(2.4); opacity: 0; } }
 
-/* ---- table -------------------------------------------------------------- */
 .table-wrap { width: 100%; overflow-x: auto; }
 .table {
   width: 100%;
@@ -388,7 +362,6 @@ a.badge:hover { filter: brightness(0.95); }
   text-overflow: ellipsis;
 }
 
-/* ---- list (key/value rows) --------------------------------------------- */
 .list { display: grid; margin: 0; padding: 0; list-style: none; }
 .list > li {
   display: flex;
@@ -412,7 +385,6 @@ a.badge:hover { filter: brightness(0.95); }
 .list[data-layout="grid"] > li[data-wide] > .muted { flex: none; }
 .list[data-layout="grid"] > li[data-wide] .mono { overflow: visible; white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 
-/* ---- empty state -------------------------------------------------------- */
 .empty {
   display: grid;
   justify-items: center;
@@ -433,7 +405,6 @@ a.badge:hover { filter: brightness(0.95); }
 }
 .empty-title { font-weight: var(--font-weight-medium); color: var(--foreground); }
 
-/* ---- form controls ------------------------------------------------------ */
 .textarea {
   display: block;
   width: 100%;
@@ -475,7 +446,6 @@ a.badge:hover { filter: brightness(0.95); }
 
 .subhead { margin: 0; font-size: 0.875rem; font-weight: var(--font-weight-medium); }
 
-/* ---- diff --------------------------------------------------------------- */
 /* Added and removed lines reuse the badge recipe (12% tone tint, ink pulled
  * toward the foreground in light), so TestUITokenContrast covers them. The
  * +/- marker is text, so colour is never the only cue. */
@@ -521,7 +491,6 @@ a.badge:hover { filter: brightness(0.95); }
 .toolbar-status[data-kind="ok"]  { color: var(--success); }
 .toolbar-status[data-kind="err"] { color: var(--destructive); }
 
-/* ---- alert -------------------------------------------------------------- */
 .alert {
   display: grid;
   grid-template-columns: 1rem minmax(0, 1fr);
@@ -554,9 +523,8 @@ a.badge:hover { filter: brightness(0.95); }
   --tone: var(--warning);
   color: light-dark(color-mix(in oklch, var(--tone) 85%, var(--foreground)), var(--tone));
   border-color: color-mix(in oklch, var(--warning) 40%, transparent);
-  /* The light --warning step sits at hue 49 (orange); tinted onto white it
-   * reads pink, so the tint takes the amber hue (85) of the dark step. oklab, not oklch:
-   * the achromatic card has hue 0, which oklch would blend toward. */
+  /* oklab, not oklch: the achromatic card has hue 0, which oklch would blend
+   * toward. */
   background: color-mix(in oklab, var(--warning-amber) 14%, var(--card));
 }
 .alert[data-variant="warning"] .alert-body { color: color-mix(in oklch, var(--warning) 85%, var(--foreground)); }
@@ -577,8 +545,6 @@ a.badge:hover { filter: brightness(0.95); }
   min-height: calc(var(--spacing) * 10);
 }
 
-
-/* ---- motion & forced colours ------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
@@ -592,7 +558,6 @@ a.badge:hover { filter: brightness(0.95); }
   .dot { forced-color-adjust: none; }
 }
 
-/* ---- login page --------------------------------------------------------- */
 /* Top-aligned, not centred, so the card does not move when the error shows. */
 .login-page {
   display: grid;

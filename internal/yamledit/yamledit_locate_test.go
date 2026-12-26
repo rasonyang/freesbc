@@ -12,7 +12,6 @@ func TestLocateAndGetExampleYAML(t *testing.T) {
 		t.Fatalf("read freesbc.example.yaml: %v", err)
 	}
 
-	// Locate mapping key: edge.carriers.secure.transport (line 90, col 7).
 	loc, err := Locate(src, KeyPath("edge", "carriers", "secure", "transport"))
 	if err != nil {
 		t.Fatalf("Locate: %v", err)
@@ -21,7 +20,6 @@ func TestLocateAndGetExampleYAML(t *testing.T) {
 		t.Fatalf("got %+v, want Line=90 Column=7 Found=true", loc)
 	}
 
-	// Locate flow list item: edge.switch[0] (line 43, col 12).
 	loc, err = Locate(src, Path{Key("edge"), Key("switch"), Index(0)})
 	if err != nil {
 		t.Fatalf("Locate switch[0]: %v", err)
@@ -30,7 +28,6 @@ func TestLocateAndGetExampleYAML(t *testing.T) {
 		t.Fatalf("got %+v, want Line=43 Column=12 Found=true", loc)
 	}
 
-	// Locate absent key returns ErrNotFound.
 	if _, err := Locate(src, KeyPath("edge", "carrier_sources")); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Locate absent: got %v, want ErrNotFound", err)
 	}
@@ -44,7 +41,6 @@ func TestLocateAndGetExampleYAML(t *testing.T) {
 		t.Fatalf("Get mobile = %q, want %q", got, "198.51.100.10:16060")
 	}
 
-	// Get flow sequence.
 	got, err = Get(src, KeyPath("edge", "switch"))
 	if err != nil {
 		t.Fatalf("Get switch: %v", err)
@@ -53,7 +49,6 @@ func TestLocateAndGetExampleYAML(t *testing.T) {
 		t.Fatalf("Get switch = %q, want %q", got, "[10.77.0.10:5060]")
 	}
 
-	// Get flow sequence item.
 	got, err = Get(src, Path{Key("edge"), Key("switch"), Index(0)})
 	if err != nil {
 		t.Fatalf("Get switch[0]: %v", err)

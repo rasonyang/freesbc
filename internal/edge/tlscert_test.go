@@ -173,7 +173,6 @@ func TestTLSCertKeptOnLoad(t *testing.T) {
 	}
 }
 
-// A malformed certificate or key still fails the bind, and no leaf is kept.
 func TestTLSMalformedPairFailsBind(t *testing.T) {
 	cert, key := writeTestTLS(t, t.TempDir())
 	if err := os.WriteFile(cert, []byte("not a certificate"), 0o600); err != nil {

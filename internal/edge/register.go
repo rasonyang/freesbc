@@ -58,9 +58,6 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 	}
 	tr := sip.NetworkToLower(req.Transport())
 	if s.enumLimit.blocked(s.clientIP(tr, src)) {
-		// REGISTER enumeration limit (admission.go): this source has had
-		// enumMaxAORs distinct AoRs rejected 403/404 within enumWindow.
-		// Silent, like the INVITE admission drop.
 		s.dropSilently(dropRegisterEnumeration, req, src)
 		return
 	}
@@ -76,9 +73,6 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 		return
 	}
 	if s.aorLockedFor(tr, src, aor) {
-		// shield.register_ban_aor: refused credentials for this AoR passed
-		// the threshold across all sources. A source with no live binding of
-		// it gets silence, not a challenge.
 		s.dropSilently(dropRegisterAORLocked, req, src, "aor", aor)
 		return
 	}
@@ -130,7 +124,6 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 		}
 		allow, probe := s.upstreamCooldown.RegisterAllow(name, registerTimeout)
 		if !allow {
-			// The node's REGISTER breaker is open.
 			continue
 		}
 		dialed = true
@@ -211,8 +204,6 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 			// Provisional only, then silence: the node is alive.
 			s.upstreamCooldown.RegisterAnswered(name)
 		} else {
-			// Zero responses across a whole attempt: penalize the node so the
-			// NEXT registration prefers its alternatives.
 			s.upstreamCooldown.Penalize(name, cooldown)
 			s.registerUnanswered(name, aor, "no response", probe)
 		}
@@ -228,8 +219,7 @@ func (s *Server) onRegister(req *sip.Request, tx sip.ServerTransaction, arrived 
 		return
 	}
 
-	// Every node failed and nothing was relayed: 504 when the shared budget
-	// expired, else 503.
+	// Every node failed: 504 when the shared budget expired, else 503.
 	s.metrics.RegistrationFailed()
 	if ctx.Err() != nil {
 		s.reject(req, tx, 504, "Server Time-out")
@@ -344,7 +334,7 @@ type bindingInput struct {
 // REGISTER, and returns the expiry the registrar granted (in seconds).
 //
 // The lifetime comes from the RESPONSE, never the request: RFC 3261
-// §10.2.4 lets a registrar grant less than was asked for, and a binding
+// §10.3 lets a registrar grant less than was asked for, and a binding
 // that outlived the registrar's own would make FreeSBC accept calls
 // FreeSWITCH no longer routes.
 //
@@ -390,8 +380,6 @@ func (s *Server) recordBinding(res *sip.Response, in bindingInput) int {
 		Client:    s.reportedClient(in.transport, in.source),
 		ExpiresAt: time.Now().Add(granted),
 	}
-	// Only a matching credential proves a digest username; a refresh without
-	// one leaves the stored value (Put).
 	if s.credentialMatches(in) {
 		b.DigestUser = in.head.User
 	}

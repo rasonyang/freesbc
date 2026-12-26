@@ -10,8 +10,6 @@ import (
 // skipped in favour of alternatives until the cooldown window elapses or a
 // later successful exchange Recovers it. There is deliberately no active
 // probing (no OPTIONS): the switch receives only the traffic it is answering.
-//
-// Keyed by NAME, never by address (a bounded, operator-chosen name set).
 type cooldownTable struct {
 	mu    sync.Mutex
 	until map[string]time.Time // name → cooldown-until
@@ -46,8 +44,6 @@ type regBreaker struct {
 }
 
 const (
-	// registerBreakerThreshold is how many consecutive unanswered REGISTER
-	// attempts open a node's breaker.
 	registerBreakerThreshold = 3
 	// registerWarnWindow bounds the unanswered-REGISTER WARN to one per
 	// node per window.
@@ -135,7 +131,7 @@ func (h *cooldownTable) Available(name string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	t, ok := h.until[name]
-	return !ok || !time.Now().Before(t) // now >= t ⇒ expired ⇒ available
+	return !ok || !time.Now().Before(t)
 }
 
 func (h *cooldownTable) Penalize(name string, cooldown time.Duration) {
@@ -146,7 +142,6 @@ func (h *cooldownTable) Penalize(name string, cooldown time.Duration) {
 	h.lastFail[name] = now
 }
 
-// Recover clears any cooldown on the target.
 func (h *cooldownTable) Recover(name string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

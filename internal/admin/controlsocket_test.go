@@ -36,7 +36,6 @@ func shortSockDir(t *testing.T) string {
 	return dir
 }
 
-// writeDummyConfig writes a minimal config file in dir and returns its path.
 func writeDummyConfig(t *testing.T, dir, name string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
@@ -196,7 +195,6 @@ func TestControlSocketNoAdminSection(t *testing.T) {
 	cancel, _, wait := startServerRun(t, s)
 	waitUnixStatus(t, sockPath)
 
-	// Socket file must be mode 0600.
 	fi, err := os.Lstat(sockPath)
 	if err != nil {
 		t.Fatalf("Lstat control socket: %v", err)
@@ -234,7 +232,6 @@ func TestControlSocketNoAdminSection(t *testing.T) {
 		t.Fatalf("unexpected /api/tls: %+v", tlsResp)
 	}
 
-	// Switch drain on and back off with no credentials and no Origin header.
 	var dr DrainResponse
 	if err := cli.Post(ctx, "/api/drain", &dr); err != nil {
 		t.Fatalf("POST /api/drain: %v", err)
@@ -263,7 +260,6 @@ func TestControlSocketNoAdminSection(t *testing.T) {
 		t.Errorf("drain log missing remote=%q:\n%s", wantSource, logs.String())
 	}
 
-	// Shutdown must remove the socket file cleanly.
 	cancel()
 	if err := wait(); err != nil {
 		t.Fatalf("Run returned %v, want nil", err)
@@ -299,7 +295,6 @@ func TestControlSocketWithAdminSection(t *testing.T) {
 	startServerRun(t, s)
 	waitUnixStatus(t, sockPath)
 
-	// Wait for TCP door too.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		resp, err := http.Get("http://" + tcpAddr + "/healthz")
@@ -313,7 +308,6 @@ func TestControlSocketWithAdminSection(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	// TCP door: 401 without credentials.
 	resp, err := http.Get("http://" + tcpAddr + "/api/status")
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +317,6 @@ func TestControlSocketWithAdminSection(t *testing.T) {
 		t.Errorf("TCP without creds = %d, want 401", resp.StatusCode)
 	}
 
-	// TCP door: 421 for a wrong Host.
 	req, _ := http.NewRequest(http.MethodGet, "http://"+tcpAddr+"/api/status", nil)
 	req.Host = "evil.example.com"
 	req.SetBasicAuth("admin", "secret")
@@ -336,7 +329,6 @@ func TestControlSocketWithAdminSection(t *testing.T) {
 		t.Errorf("TCP wrong Host = %d, want 421", resp.StatusCode)
 	}
 
-	// TCP door with valid creds: /api/status has pid and config_path.
 	req, _ = http.NewRequest(http.MethodGet, "http://"+tcpAddr+"/api/status", nil)
 	req.SetBasicAuth("admin", "secret")
 	resp, err = http.DefaultClient.Do(req)
@@ -414,7 +406,6 @@ func TestControlPeerCredRejected(t *testing.T) {
 	startServerRun(t, s)
 	waitUnixStatus(t, sockPath)
 
-	// Direct HTTP request must get 403 and Connection: close; handler must not run.
 	hc := unixHTTPClient(sockPath)
 	resp, err := hc.Post("http://localhost/api/drain", "", nil)
 	if err != nil {
@@ -431,7 +422,6 @@ func TestControlPeerCredRejected(t *testing.T) {
 		t.Errorf("handler ran %d times for rejected uid, want 0", got)
 	}
 
-	// DialControl must classify 403 as permission_denied.
 	cli := DialControl(cfgPath, sockPath)
 	var st StatusResponse
 	err = cli.Get(context.Background(), "/api/status", &st)
@@ -444,8 +434,6 @@ func TestControlPeerCredRejected(t *testing.T) {
 	}
 }
 
-// TestControlAllowUIDSeam verifies the uid check function value can be replaced
-// and that uid 0 is permitted by defaultAllowUID.
 func TestControlAllowUIDSeam(t *testing.T) {
 	if !defaultAllowUID(0) {
 		t.Error("defaultAllowUID(0) = false, want true")
@@ -473,9 +461,6 @@ func TestControlAllowUIDSeam(t *testing.T) {
 	}
 }
 
-// TestControlSocketBindCases checks stale socket replacement, live socket
-// preservation, regular file preservation, unwritable directory, path length
-// limit, and os.SameFile unlink guard.
 func TestControlSocketBindCases(t *testing.T) {
 	t.Run("stale socket replaced", func(t *testing.T) {
 		dir := shortSockDir(t)
@@ -530,7 +515,6 @@ func TestControlSocketBindCases(t *testing.T) {
 			}
 			time.Sleep(15 * time.Millisecond)
 		}
-		// Second server must stay running until cancelled.
 		select {
 		case <-done2:
 			t.Fatalf("second server exited early: %v", wait2())
@@ -540,7 +524,6 @@ func TestControlSocketBindCases(t *testing.T) {
 		if err := wait2(); err != nil {
 			t.Fatalf("second server returned %v, want nil", err)
 		}
-		// First server's socket must still exist and answer.
 		var st StatusResponse
 		if err := DialControl(cfgPath, sockPath).Get(context.Background(), "/api/status", &st); err != nil {
 			t.Fatalf("first server broken after second stopped: %v", err)
@@ -661,7 +644,6 @@ func TestControlSocketBindCases(t *testing.T) {
 		if fi.Mode().Perm() != 0o600 {
 			t.Errorf("socket mode under umask 0000 = %04o, want 0600", fi.Mode().Perm())
 		}
-		// Process umask must have been restored to 0000.
 		got := syscall.Umask(orig)
 		if got != 0o000 {
 			t.Errorf("process umask after bind = %04o, want restored 0000", got)
@@ -703,9 +685,9 @@ func TestControlSocketBindCases(t *testing.T) {
 	})
 }
 
-// TestControlResponseWireShapes compares the exact JSON member sets of
+// TestControlResponseWireShapes pins the exact JSON member sets of
 // /api/status, /api/health, /api/registrations, /api/drain, /api/calls and
-// /api/shield/bans against the pre-struct wire contract (plus pid and config_path on /api/status).
+// /api/shield/bans.
 func TestControlResponseWireShapes(t *testing.T) {
 	dir := shortSockDir(t)
 	cfgPath := writeDummyConfig(t, dir, "freesbc.yaml")
@@ -769,7 +751,6 @@ func TestControlResponseWireShapes(t *testing.T) {
 		}
 	}
 
-	// Verify on both TCP (authGET) and control socket (unix HTTP).
 	hc := unixHTTPClient(sockPath)
 	fetchBoth := func(path string) []struct {
 		door string
@@ -861,8 +842,6 @@ func TestControlResponseWireShapes(t *testing.T) {
 	}
 }
 
-// TestControlSocketPathRules checks both ControlSocketPath (process side) and
-// ControlSocketCandidates (client side), including symlink non-resolution.
 func TestControlSocketPathRules(t *testing.T) {
 	dir := shortSockDir(t)
 	realDir := filepath.Join(dir, "real")
@@ -932,9 +911,6 @@ func TestControlSocketPathRules(t *testing.T) {
 	})
 }
 
-// TestControlClientErrorsAndDiscovery tests all four typed error codes,
-// symlink matching, late-starting process discovery on candidate 2, and
-// candidate error precedence.
 func TestControlClientErrorsAndDiscovery(t *testing.T) {
 	t.Setenv("FREESBC_CONTROL_SOCKET", "")
 
@@ -1081,7 +1057,6 @@ func TestControlClientErrorsAndDiscovery(t *testing.T) {
 		defaultControlSocket = cand1
 		t.Cleanup(func() { defaultControlSocket = origDefault })
 
-		// Helper: start a hung listener on path.
 		startHung := func(t *testing.T, path string) {
 			t.Helper()
 			ln, err := net.Listen("unix", path)

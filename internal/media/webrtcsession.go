@@ -70,7 +70,7 @@ type WebRTCSessionConfig struct {
 // allocated private RTP port pair. The leg's handshake may still be in
 // flight — Start waits for it.
 //
-// On error the private pair is released; the caller still owns the leg
+// On error the caller still owns the leg
 // (it holds the port and credentials that already went out in SDP).
 func NewWebRTCSession(leg *WebRTCLeg, privPool *PlanePool, cfg WebRTCSessionConfig) (*WebRTCSession, error) {
 	par := privPool.params() // once: one allocation, one snapshot
@@ -133,10 +133,9 @@ func (s *WebRTCSession) RelatchPrivate(addr netip.AddrPort) {
 	relatchPair(s.privRTP, s.privRTCP, addr)
 }
 
-// Done is closed when the session ends (Close or silence timeout).
+// Done is closed when the session ends.
 func (s *WebRTCSession) Done() <-chan struct{} { return s.done }
 
-// Stats returns the session's packet counters.
 func (s *WebRTCSession) Stats() Stats { return s.counters.snapshot() }
 
 // Start waits for the WebRTC leg to finish ICE and DTLS, then launches the

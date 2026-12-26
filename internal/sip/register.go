@@ -8,15 +8,15 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// maxDeltaSeconds is the largest expires value RFC 3261 §20.19 keeps: a
-// larger one is taken as 2**32-1. It also keeps the Duration well clear of
+// maxDeltaSeconds is the largest expires value RFC 3261 §20.19 allows.
+// It also keeps the Duration well clear of
 // overflow (2**32-1 s is about 136 years).
 const maxDeltaSeconds = 1<<32 - 1
 
 // DeltaSeconds parses an RFC 3261 delta-seconds value (1*DIGIT), as used
 // by the expires Contact parameter and the Expires header. Anything that
 // is not all digits is not a value at all (ok false). A value above 2**32-1
-// is clamped to it, per §20.19.
+// is clamped to it, per §10.2.
 func DeltaSeconds(v string) (d time.Duration, ok bool) {
 	v = strings.TrimSpace(v)
 	if v == "" {

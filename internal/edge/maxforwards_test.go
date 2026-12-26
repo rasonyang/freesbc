@@ -9,8 +9,7 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// Regression tests for GitHub issue #70: prepareForward mishandled
-// Max-Forwards. RFC 3261 §16.3 step 3 rejects only a request that ARRIVES
+// RFC 3261 §16.3 step 3 rejects only a request that ARRIVES
 // with 0, and §16.6 step 3 then decrements, so a request arriving with 1 is
 // forwarded with 0.
 
@@ -97,7 +96,6 @@ func TestPrepareForwardMaxForwards(t *testing.T) {
 	})
 }
 
-// A REGISTER arriving with Max-Forwards 1 must reach FreeSWITCH with 0.
 func TestMaxForwardsOneIsForwardedAsZero(t *testing.T) {
 	h := startHarness(t, false)
 	phone := newUDPClient(t)
@@ -116,7 +114,6 @@ func TestMaxForwardsOneIsForwardedAsZero(t *testing.T) {
 	}
 }
 
-// A REGISTER arriving with Max-Forwards 0 is answered 483 and goes nowhere.
 func TestMaxForwardsZeroGets483(t *testing.T) {
 	h := startHarness(t, false)
 	phone := newUDPClient(t)

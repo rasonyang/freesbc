@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// Tests for production paths the rest of the suite never reached
-// (audit P1-010).
-
 // TestSetRTCPRemoteOverridesOnlyRTCP covers the a=rtcp override: it moves
 // the RTCP destination of one side and leaves that side's RTP destination
 // and the other side alone.

@@ -77,7 +77,6 @@ func sendFromSwitch(t *testing.T, f *fakeSwitch, req *sip.Request) *sip.Response
 	}
 }
 
-// contactParam reads a parameter of a request's first Contact URI.
 func contactToken(req *sip.Request) string {
 	u, ok := fsip.ContactURI(req)
 	if !ok {

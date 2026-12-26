@@ -1,6 +1,5 @@
 // Package shield is FreeSBC's front-door security plane: per-IP rate limiting,
-// scanner fingerprinting, and an in-memory ban list. Every inbound SIP
-// request passes Shield.CheckScanner before identification; denials are silent drops.
+// scanner fingerprinting, and an in-memory ban list.
 package shield
 
 import "strings"

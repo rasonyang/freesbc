@@ -15,8 +15,8 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// REGISTER credential guard. REGISTER is never admission-gated: every one is
-// forwarded to the registrar, which challenges it. A source that keeps
+// REGISTER credential guard. A REGISTER needs no registration or carrier source
+// to reach the registrar, which challenges it. A source that keeps
 // presenting credentials the registrar refuses is brute-forcing or
 // enumerating accounts, and the enumeration limit (enumLimiter) never sees it
 // when the registrar answers 401 rather than 403/404. So each refused

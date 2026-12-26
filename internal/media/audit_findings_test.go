@@ -286,8 +286,6 @@ func TestAuditMED006LooseLatchFirstPacketHijack(t *testing.T) {
 	}
 }
 
-// After a hot reload shrinks the port range, Stats must not report more in
-// use than the new total.
 func TestAuditMED011StatsInUseExceedsTotalAfterShrink(t *testing.T) {
 	pool := newAuditPool("audit", 24240, 24251, "127.0.0.1") // 6 pairs
 	var pairs []*portPair

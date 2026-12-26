@@ -13,12 +13,10 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// carrierCmd splits args at spaces and adds the file.
 func carrierCmd(path, args string) []string {
 	return append(append([]string{"carrier"}, strings.Fields(args)...), "-c", path)
 }
 
-// replaceOnce is body with the one from in it replaced by to.
 func replaceOnce(t *testing.T, body, from, to string) string {
 	t.Helper()
 	if strings.Count(body, from) != 1 {

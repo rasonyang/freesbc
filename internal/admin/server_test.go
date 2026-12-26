@@ -26,7 +26,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// minimalConfigYAML is a minimal valid v2 freesbc.yaml.
 const minimalConfigYAML = `
 public: { ip: 203.0.113.7 }
 private: { ip: 10.77.0.2 }
@@ -35,9 +34,6 @@ edge:
   listen: { udp: 5060 }
 `
 
-// mustCfg parses a minimal valid config for tests that need a *config.Config
-// to build a config.Store (the admin server reads config through the store,
-// not through the AdminConfig it's constructed with).
 func mustCfg(t *testing.T) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse([]byte(minimalConfigYAML))
@@ -69,8 +65,6 @@ func newTestServer(t *testing.T, deps Deps) *Server {
 
 func testServer(t *testing.T) *Server { return newTestServer(t, emptyDeps()) }
 
-// testServerWithCalls returns a test server whose Deps.Calls is overridden to
-// return the given calls, for exercising /api/calls.
 func testServerWithCalls(t *testing.T, calls []Call) *Server {
 	t.Helper()
 	deps := emptyDeps()
@@ -78,9 +72,6 @@ func testServerWithCalls(t *testing.T, calls []Call) *Server {
 	return newTestServer(t, deps)
 }
 
-// testServerWithSecretConfig returns a test server whose store carries an
-// admin section with the given placeholder password hash, for exercising
-// /api/config redaction.
 func testServerWithSecretConfig(t *testing.T, adminHash string) *Server {
 	t.Helper()
 	hash, _ := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
@@ -107,13 +98,11 @@ func authGET(t *testing.T, s *Server, path string) []byte {
 func TestAuthRequired(t *testing.T) {
 	s := testServer(t)
 	h := s.handler()
-	// no creds → 401
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, newReq("GET", "/api/status", nil))
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("no creds: got %d want 401", rr.Code)
 	}
-	// wrong pass → 401
 	rr = httptest.NewRecorder()
 	req := newReq("GET", "/api/status", nil)
 	req.SetBasicAuth("admin", "wrong")
@@ -131,7 +120,6 @@ func TestAuthRequired(t *testing.T) {
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong username: got %d want 401", rr.Code)
 	}
-	// correct → not 401
 	rr = httptest.NewRecorder()
 	req = newReq("GET", "/api/status", nil)
 	req.SetBasicAuth("admin", "secret")
@@ -159,9 +147,7 @@ func TestMetricsBehindAuth(t *testing.T) {
 	}
 }
 
-// TestHTTPServerTimeouts (T-24/D3-4): the admin http.Server must reclaim
-// idle keep-alive connections and bound slow clients — pinned here on the
-// constructed server rather than waited out at runtime (30s each).
+// Pinned on the constructed server rather than waited out at runtime (30s each).
 func TestHTTPServerTimeouts(t *testing.T) {
 	srv := testServer(t).newHTTPServer()
 	if srv.IdleTimeout != 30*time.Second {
@@ -178,10 +164,6 @@ func TestHTTPServerTimeouts(t *testing.T) {
 	}
 }
 
-// TestSensitiveResponsesNoStore (T-16/F-18 red test): the API serves live
-// state and — on /api/config/raw — the full config with every credential
-// in plaintext; responses must carry Cache-Control: no-store so browsers
-// never persist them to disk. /healthz stays exempt (static poll target).
 func TestSensitiveResponsesNoStore(t *testing.T) {
 	s := testServer(t)
 	for _, path := range []string{"/api/config/raw", "/api/config", "/api/status", "/"} {
@@ -200,12 +182,8 @@ func TestSensitiveResponsesNoStore(t *testing.T) {
 	}
 }
 
-// TestAdminLoginFailureRateLimit (T-09/F-14 red test): the 11th wrong-password
-// request from the same RemoteAddr within a minute must be refused 429 —
-// bounding brute force — while the first 10 get the ordinary 401. While an
-// IP is over its budget even CORRECT credentials are refused: the limiter
-// gates before any credential work (that is what bounds the bcrypt CPU a
-// single address can demand).
+// While an IP is over its budget even correct credentials are refused, unless
+// they were verified before: the limiter gates before any bcrypt work.
 func TestAdminLoginFailureRateLimit(t *testing.T) {
 	s := testServer(t)
 	h := s.handler()
@@ -231,14 +209,8 @@ func TestAdminLoginFailureRateLimit(t *testing.T) {
 	}
 }
 
-// TestRequireAuthSkipsKDFOnMissingHeader (T-09/F-14 red test): with a
-// REALISTIC-cost hash (DefaultCost, ~60ms per compare), the pre-fix
-// requireAuth ran bcrypt even for requests carrying no Authorization header
-// at all. Post-fix the headerless path must return 401 with no KDF work —
-// the P99 latency over 50 requests must stay far under 5ms (the threshold
-// is deliberately generous against CI jitter). Each request uses a DISTINCT
-// RemoteAddr so the auth-failure rate limiter never kicks in (a 429 would
-// be equally fast, but this test is about the KDF skip, not the limiter).
+// One compare of a DefaultCost hash takes ~60ms, so a p99 under 5ms (generous
+// against CI jitter) shows that no KDF ran.
 func TestRequireAuthSkipsKDFOnMissingHeader(t *testing.T) {
 	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.DefaultCost)
 	if err != nil {
@@ -266,9 +238,6 @@ func TestRequireAuthSkipsKDFOnMissingHeader(t *testing.T) {
 	}
 }
 
-// TestAuthLimiterWindowRollover: after authFailLimit failures an IP is over;
-// once the window rolls, its budget is fresh again — and a single failure in
-// the new window must not trip the limit.
 func TestAuthLimiterWindowRollover(t *testing.T) {
 	var l authLimiter
 	now := time.Unix(1000, 0)
@@ -291,8 +260,6 @@ func TestAuthLimiterWindowRollover(t *testing.T) {
 	}
 }
 
-// TestAuthLimiterPrunesExpired: the table sheds expired entries on access —
-// after the window rolls, one new failure leaves exactly one entry behind.
 func TestAuthLimiterPrunesExpired(t *testing.T) {
 	var l authLimiter
 	now := time.Unix(1000, 0)
@@ -332,7 +299,6 @@ func TestAdminIgnoresReloadedHash(t *testing.T) {
 	}
 }
 
-// The user name is the constant "admin", not configurable.
 func TestAdminUserIsConstant(t *testing.T) {
 	h := testServer(t).handler()
 	rr := httptest.NewRecorder()
@@ -386,11 +352,6 @@ func testCertPEMs(t *testing.T) (certPath, keyPath string, roots *x509.CertPool)
 	return certPath, keyPath, roots
 }
 
-// TestAdminServesTLS (T-26b): with allow_remote and the top-level tls identity, the
-// listener serves HTTPS with that certificate — a client that verifies
-// against the cert (NO skip-verify) completes the handshake, sees the
-// configured certificate, and gets the API. This is the LAN-deployment path
-// the card exists for.
 func TestAdminServesTLS(t *testing.T) {
 	certPath, keyPath, roots := testCertPEMs(t)
 	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)

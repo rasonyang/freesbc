@@ -16,9 +16,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// newTestServerWithFile writes yaml to a temp config file, builds a Store
-// from it (via config.Parse, same as production startup), and returns a
-// Server whose cfgPath points at that file, plus the file's path.
 func newTestServerWithFile(t *testing.T, yaml string) (*Server, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -275,14 +272,12 @@ func TestConfigValidateMethodAndSize(t *testing.T) {
 
 func TestConfigValidateGuards(t *testing.T) {
 	s, _ := newTestServerWithFile(t, validCfg)
-	// No credentials: 401.
 	req := newReq(http.MethodPost, "/api/config/validate", strings.NewReader(validCfg))
 	rr := httptest.NewRecorder()
 	s.handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Errorf("no auth: %d, want 401", rr.Code)
 	}
-	// Foreign Origin: 403 before auth.
 	req = newReq(http.MethodPost, "/api/config/validate", strings.NewReader(validCfg))
 	req.Header.Set("Origin", "http://evil.example.com")
 	req.SetBasicAuth("admin", "secret")

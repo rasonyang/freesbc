@@ -11,15 +11,6 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// The "invite failed" line and freesbc_edge_invite_failures_total (issue
-// #335): every out-of-dialog INVITE that ends without a confirmed dialog is
-// reported once, with the far end's own status line, over real loopback
-// sockets.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
-
-// failedLines are the "invite failed" records, in order.
 func failedLines(rec *logRecorder) []recordedLog {
 	var out []recordedLog
 	for _, r := range rec.snapshot() {
@@ -30,7 +21,6 @@ func failedLines(rec *logRecorder) []recordedLog {
 	return out
 }
 
-// waitFailedLine waits for the first "invite failed" record.
 func waitFailedLine(t *testing.T, rec *logRecorder) recordedLog {
 	t.Helper()
 	deadline := time.Now().Add(8 * time.Second)
@@ -123,8 +113,6 @@ func startStrictRec(t *testing.T) (*harness, *logRecorder) {
 	return h, rec
 }
 
-// refuseWith makes a fake far end answer every INVITE with code, a Reason
-// header, and the reason phrase phrase.
 func refuseWith(f *fakeSwitch, code int, phrase, reason string) {
 	f.setInviteHook(func(req *sip.Request, tx sip.ServerTransaction) bool {
 		res := sip.NewResponseFromRequest(req, code, phrase, nil)
@@ -173,7 +161,6 @@ func TestInviteFailedKeepsEveryReasonHeader(t *testing.T) {
 	}
 }
 
-// A far end's text is bounded in the log.
 func TestInviteFailedTextIsBounded(t *testing.T) {
 	o, rec := startOutboundRigRec(t)
 	refuseWith(o.carrier, 486, "Busy", "SIP;cause=486;text="+strings.Repeat("x", 2000))
@@ -211,8 +198,6 @@ func TestInviteFailedCarrierTimeout(t *testing.T) {
 	})
 }
 
-// A carrier that sends nothing at all, not even a 100 or 180, is the same
-// timeout.
 func TestInviteFailedCarrierSilent(t *testing.T) {
 	o, rec := startOutboundRigRec(t)
 	o.srv.inviteBackstop.Store(int64(700 * time.Millisecond))
@@ -412,7 +397,6 @@ func TestInviteFailedCancelIsNotAFailure(t *testing.T) {
 	}
 }
 
-// Every combination of the counter exists from the start, at zero.
 func TestInviteFailuresStartAtZero(t *testing.T) {
 	snap := NewMetrics().Snapshot()
 	if len(snap.InviteFailures) != int(numFailLegs)*int(numFailDirs)*int(numFailClasses) {

@@ -14,13 +14,6 @@ import (
 	"github.com/freesbc/freesbc/internal/sip/sdp"
 )
 
-// This file tests UPDATE carrying SDP (RFC 3311): the offer and its answer
-// are rebuilt like a re-INVITE's, media follows them, and a refusal, a
-// glare or an unusable answer leaves the session as it was.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
-
 // sdpWith is a phone offer on port with the given direction.
 func sdpWith(port int, dir string) string {
 	return strings.Replace(phoneOfferSDP(port), "a=sendrecv", "a="+dir, 1)
@@ -79,7 +72,6 @@ func startUpdRigOn(t *testing.T, h *harness, register bool) *updRig {
 	return r
 }
 
-// phoneUpdate sends an UPDATE from the phone inside the call's dialog.
 func (r *updRig) phoneUpdate(t *testing.T, cseq uint32, body string) *sip.Response {
 	t.Helper()
 	req := uacRequest(sip.UPDATE, r.invite, r.res, cseq, "127.0.0.1", 0)
@@ -246,8 +238,7 @@ func TestUpdateSDPRefusedLeavesSessionIntact(t *testing.T) {
 // offer, its next offer may not be refused 491 on account of the one before
 // (issue #511). A requester on the network sees the final only after
 // FreeSBC sent it, so racing the next UPDATE against the end of the handler
-// proves little: TestUpdateSDPRefusedLeavesSessionIntact won that race only
-// most of the time. As in inviteretry_test.go, the handler runs on a
+// proves little. As in inviteretry_test.go, the handler runs on a
 // transaction that hands each response to the test, and the next UPDATE is
 // handled from inside that call, at the very moment the final goes out.
 
@@ -314,7 +305,6 @@ func (r *updRig) handle(t *testing.T, req *sip.Request, onFinal func()) []int {
 	return append([]int(nil), codes...)
 }
 
-// switchSawUpdate reports whether the switch received the UPDATE with cseq.
 func (r *updRig) switchSawUpdate(cseq uint32) bool {
 	for _, u := range r.h.fs.received(sip.UPDATE) {
 		if fsip.CSeqNumber(u) == cseq {
@@ -430,8 +420,6 @@ func TestUpdateSDPRenumberedAnswerRejected(t *testing.T) {
 	waitForRelease(t, r.h)
 }
 
-// A renumbered offer is refused up front, before anything reaches the far
-// end.
 func TestUpdateSDPNoUsableCodecRejected(t *testing.T) {
 	r := startUpdRig(t)
 	body := fmt.Sprintf("v=0\r\no=phone 1 2 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"+

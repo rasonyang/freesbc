@@ -27,7 +27,7 @@ import (
 // with the transport layer on shutdown.
 //
 // The TLS config sipgo itself would use is made to trust nothing (Run), so a
-// connection sipgo dials in a race, after this file's check and before its
+// tls connection sipgo dials in a race, after this file's check and before its
 // write, can only fail closed.
 
 // dialListener is the net.Listener through which dialed carrier connections
@@ -50,8 +50,6 @@ type carrierConns struct {
 	locks map[string]*sync.Mutex // one dial at a time per destination
 }
 
-// newCarrierConns builds the tcp and tls dial listeners. bind is
-// public.bind, the address every dial leaves from.
 func newCarrierConns(s *Server, bind netip.Addr) *carrierConns {
 	cc := &carrierConns{s: s, lis: map[string]*streamListener{}, locks: map[string]*sync.Mutex{}}
 	for _, tr := range []string{config.CarrierTCP, config.CarrierTLS} {

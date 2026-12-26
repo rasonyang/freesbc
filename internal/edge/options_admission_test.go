@@ -8,11 +8,6 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// A public OPTIONS is answered only for an admitted source (issue #188): a
-// live registration, a carrier source, or a To tag naming a live dialog.
-// Anyone else gets silence, nothing reaches the switch, and the drop is
-// counted.
-
 func TestOptionsUnregisteredSourceDropped(t *testing.T) {
 	h := startHarnessStrict(t, false, false)
 	stranger := newUDPClient(t)

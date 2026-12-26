@@ -50,7 +50,7 @@ func capIP(i int) netip.Addr {
 	return netip.AddrFrom4([4]byte{byte(i >> 16), byte(i >> 8), byte(i)})
 }
 
-// TestBanListCap is the T-03 (F-05) red test: a unique-source flood must
+// A unique-source flood must
 // not grow the ban table past its hard cap — at the cap, bans are refused
 // (after a lazy sweep of expired entries) and each refusal is counted.
 func TestBanListCap(t *testing.T) {

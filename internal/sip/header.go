@@ -47,7 +47,6 @@ func SetHeader(msg Editable, name, value string) {
 	msg.AppendHeader(sip.NewHeader(name, value))
 }
 
-// SetSDPBody replaces a message's body with an SDP one.
 func SetSDPBody(msg Editable, body []byte) {
 	RemoveHeaders(msg, "Content-Type")
 	msg.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))

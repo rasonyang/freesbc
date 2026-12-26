@@ -12,9 +12,6 @@ import (
 	"github.com/goccy/go-yaml"
 )
 
-// TestErrorTextPinned pins the exact Error() text of Parse and Load for every
-// error format before and after adding Problems, so structured errors never
-// alter existing text output.
 func TestErrorTextPinned(t *testing.T) {
 	t.Run("read_failed", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "absent.yaml")

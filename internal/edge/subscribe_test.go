@@ -12,12 +12,6 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// Tests for SUBSCRIBE dialogs through the edge proxy (issue #112): a
-// registered client's SUBSCRIBE (BLF, MWI) reaches the hashed switch with
-// FreeSBC's Contact and double Record-Route, the NOTIFYs come back along
-// the subscription, and the proxy keeps a bounded record of each dialog.
-
-// buildSubscribe builds an out-of-dialog SUBSCRIBE from c.
 func (c *client) buildSubscribe(user, event string, expires int) *sip.Request {
 	req := sip.NewRequest(sip.SUBSCRIBE, sip.Uri{User: "2002", Host: "example.com"})
 	f := &sip.FromHeader{Address: sip.Uri{User: user, Host: "example.com"}, Params: sip.NewParams()}
@@ -58,7 +52,6 @@ func subscribeResponse(f *fakeSwitch, req *sip.Request, tag string) *sip.Respons
 	return res
 }
 
-// subscribeAccepted makes the fake switch answer every SUBSCRIBE 200.
 func subscribeAccepted(f *fakeSwitch, tag string) {
 	f.setNoRouteHook(func(req *sip.Request, tx sip.ServerTransaction) bool {
 		if req.Method != sip.SUBSCRIBE {
@@ -315,7 +308,6 @@ func trySendFS(f *fakeSwitch, req *sip.Request) *sip.Response {
 	}
 }
 
-// A failed SUBSCRIBE leaves no record.
 func TestSubscribeRefusedLeavesNoRecord(t *testing.T) {
 	h := startHarnessStrict(t, false, false)
 	phone := newUDPClient(t)
@@ -427,7 +419,6 @@ func TestSubscribeFromSwitchToClient(t *testing.T) {
 	}
 	waitSubs(t, h, 0)
 
-	// A token nobody holds, and a carrier Request-URI, are refused.
 	unknown := sip.Uri{User: "9999", Host: "127.0.0.1", Port: portOf(h.privateSIP), UriParams: sip.NewParams()}
 	unknown.UriParams.Add(contactTokenParam, "no-such-token")
 	bad := h.fs.callRequest(unknown, h.privateSIP, "")
@@ -548,8 +539,6 @@ func TestSubscribeStrayRequestsAre481(t *testing.T) {
 	waitSubs(t, h, 1)
 }
 
-// A binding that leaves the table takes its subscriptions with it:
-// un-REGISTER, expiry (Prune) and the per-binding sweep.
 func TestSubscribeRecordsFollowTheBinding(t *testing.T) {
 	t.Run("unregister", func(t *testing.T) {
 		h := startHarnessStrict(t, false, false)
@@ -664,8 +653,6 @@ func TestSubscribeCaps(t *testing.T) {
 	})
 }
 
-// Nothing outlives the proxy: records are closed at shutdown and no
-// goroutine of ours is left behind.
 func TestSubscribeShutdownLeaksNothing(t *testing.T) {
 	baseline, _ := auditOwnedGoroutines()
 	h := startHarnessStrict(t, false, false)
@@ -835,7 +822,6 @@ func TestSubscribeWrongDirectionIs481(t *testing.T) {
 	waitSubs(t, h, 1)
 }
 
-// count is the number of records.
 func (t *subTable) count() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()

@@ -10,11 +10,6 @@ import (
 	"github.com/pion/srtp/v3"
 )
 
-// Micro-benchmarks for the media plane (issue #109). They run only under
-// -bench; plain `go test` never executes them. Fixed ports come from
-// 20200-20999, a range no test in this package uses (the test band is
-// 20000-24999, with 20102-20999 unclaimed).
-
 // g711Packet builds a 172-byte RTP packet (12-byte header + 160 bytes of
 // G.711 payload, 20 ms) with the given sequence number.
 func g711Packet(seq uint16) []byte {

@@ -72,7 +72,6 @@ func newWSOut() *wsOut {
 	return &wsOut{gate: make(chan struct{}, 1), done: make(chan struct{})}
 }
 
-// release gives the gate back.
 func (o *wsOut) release() { <-o.gate }
 
 // takeGate waits for the write gate within the write timeout.

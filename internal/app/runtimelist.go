@@ -165,9 +165,9 @@ func listResult[T any](items []T, total int, cut bool) ListResult[T] {
 //
 // The table moves between pages, so each later page starts before the end of
 // the one read, and counts only when it reaches back to what has been read:
-// else entries have left, and the ones that moved up are further back. key is
-// what the route orders by; entries that share it are told apart by their
-// number in a page.
+// else entries have left, and the ones that moved up are further back. Entries
+// that share a key must be adjacent in the route's order; they are told apart
+// by their number in a page.
 func readPages[K comparable, T any](limit int, get func(n, offset int) ([]T, int, error),
 	key func(T) K) (items []T, total int, cut bool, err error) {
 	items = []T{}

@@ -15,9 +15,8 @@ func countingPool(name string, lo, hi uint16, n *atomic.Int32) *PlanePool {
 	})
 }
 
-// One allocation reads each pool's configuration once: a reload landing
-// between two reads must never give one session a range from one snapshot
-// and a timeout or loopback policy from another.
+// One allocation reads each pool's configuration once, so one session never
+// mixes two snapshots.
 func TestAllocationReadsParamsOncePerPool(t *testing.T) {
 	var n, na, nb atomic.Int32
 

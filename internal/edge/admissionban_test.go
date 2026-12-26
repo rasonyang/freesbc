@@ -11,10 +11,6 @@ import (
 	"github.com/freesbc/freesbc/internal/shield"
 )
 
-// Tests for the admission-drop ban (shield.admission_ban, issue #180).
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
-
 func setAdmissionBan(h *harness, v string) {
 	next := *h.store.Current()
 	next.Shield.AdmissionBan = v
@@ -22,8 +18,7 @@ func setAdmissionBan(h *harness, v string) {
 }
 
 // scanOnce sends one INVITE from a fresh UDP socket (a new source port per
-// request, as the scanner in the issue does) and does not wait for an
-// answer: admission drops it silently.
+// request) and does not wait for an answer: admission drops it silently.
 func scanOnce(t *testing.T, h *harness) {
 	t.Helper()
 	conn := auditUDP(t)
@@ -108,7 +103,6 @@ func TestAdmissionBanLowAndSlowScanner(t *testing.T) {
 	}
 }
 
-// "off" never bans, however many requests are dropped.
 func TestAdmissionBanOff(t *testing.T) {
 	h := startHarnessStrict(t, false, false)
 	setAdmissionBan(h, "off")
@@ -140,7 +134,6 @@ func TestAdmissionBanSparesRegisteredIP(t *testing.T) {
 	}
 }
 
-// A carrier source is never struck.
 func TestAdmissionBanSparesCarrierSource(t *testing.T) {
 	h := startHarnessFull(t, false, false, "127.0.0.0/8")
 	setAdmissionBan(h, "1/5m")
@@ -155,7 +148,6 @@ func TestAdmissionBanSparesCarrierSource(t *testing.T) {
 	}
 }
 
-// Location.HasIP follows bindings across refresh, move and removal.
 func TestLocationHasIP(t *testing.T) {
 	l := NewLocation()
 	ip := netip.MustParseAddr("198.51.100.7")
@@ -344,8 +336,6 @@ func TestAdmissionBanRegisterEnumerationStream(t *testing.T) {
 	}
 }
 
-// A carrier source and an IP with a live binding keep their enumeration
-// drops free of strikes.
 func TestAdmissionBanRegisterEnumerationSparesExempt(t *testing.T) {
 	t.Run("registered", func(t *testing.T) {
 		h := startHarnessStrict(t, false, false)

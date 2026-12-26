@@ -22,11 +22,9 @@ func uiGet(t *testing.T, s *Server, path string, auth bool) *httptest.ResponseRe
 
 func TestUIServedBehindAuth(t *testing.T) {
 	s := testServer(t)
-	// no creds → 401
 	if rr := uiGet(t, s, "/", false); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("GET / no creds: %d want 401", rr.Code)
 	}
-	// with creds → 200 HTML
 	rr := uiGet(t, s, "/", true)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET / with creds: %d want 200", rr.Code)
@@ -43,7 +41,6 @@ func TestUIServedBehindAuth(t *testing.T) {
 			t.Errorf("UI does not load %q", a)
 		}
 	}
-	// the SPA must actually wire the API endpoints it depends on
 	app := uiGet(t, s, "/assets/app.js", true).Body.String()
 	for _, ep := range []string{"/api/status", "/api/calls", "/api/drain", "/api/config/raw", "/api/config"} {
 		if !strings.Contains(app, ep) {
@@ -173,12 +170,10 @@ func TestUIColoursComeFromTokens(t *testing.T) {
 
 func TestUIDoesNotShadowAPI(t *testing.T) {
 	s := testServer(t)
-	// /api/status must still hit the JSON handler, not the UI catch-all.
 	rr := uiGet(t, s, "/api/status", true)
 	if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		t.Fatalf("/api/status Content-Type = %q, want application/json (UI shadowed it?)", ct)
 	}
-	// /healthz still open (no auth)
 	if rr := uiGet(t, s, "/healthz", false); rr.Code != http.StatusOK {
 		t.Fatalf("/healthz: %d want 200", rr.Code)
 	}
@@ -248,7 +243,6 @@ func TestUIConfigIsReadOnly(t *testing.T) {
 			t.Errorf("app.js still has %q", bad)
 		}
 	}
-	// API strings reach the DOM through textContent only.
 	for _, id := range []string{"validate-errors-text", "validate-restart-keys"} {
 		if !strings.Contains(js, `$("`+id+`").textContent =`) {
 			t.Errorf("%s must be filled via textContent", id)
@@ -288,8 +282,6 @@ func TestUIDrainPanel(t *testing.T) {
 	}
 }
 
-// The Audit tab is wired: nav link, view section, the API it reads, and its
-// rows are built with textContent (no innerHTML).
 func TestUIAuditTab(t *testing.T) {
 	s := testServer(t)
 	page := uiGet(t, s, "/", true).Body.String()
@@ -311,9 +303,6 @@ func TestUIAuditTab(t *testing.T) {
 	}
 }
 
-// The Health tab and the header badge are wired: nav link, badge linking to
-// the view, the conditions and history tables, both APIs, and every string
-// from the API goes in through textContent.
 func TestUIHealthTab(t *testing.T) {
 	s := testServer(t)
 	page := uiGet(t, s, "/", true).Body.String()
@@ -342,8 +331,6 @@ func TestUIHealthTab(t *testing.T) {
 	}
 }
 
-// The TLS card is wired: hidden until /api/tls reports a loaded leaf, filled
-// with textContent, and the banner follows the server's verdicts.
 func TestUITLSCard(t *testing.T) {
 	read := func(name string) string {
 		b, err := webuiFS.ReadFile(name)

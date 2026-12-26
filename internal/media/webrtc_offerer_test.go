@@ -38,7 +38,7 @@ func TestWebRTCOffererLegSetup(t *testing.T) {
 	pool := testPlanePool(t, "public", 21100, 21119)
 	for setup, want := range map[string]string{
 		"active":  "passive", // the browser is the DTLS client: we serve
-		"":        "passive", // RFC 4145 §4: absent means active
+		"":        "passive", // absent is taken as active
 		"passive": "active",  // the browser serves: we are the client
 	} {
 		leg := newOffererLeg(t, pool)
@@ -162,7 +162,6 @@ func runOffererSession(t *testing.T, pubPool, privPool *PlanePool, setup string)
 	sess.SetPrivateRemote(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"),
 		uint16(fsConn.LocalAddr().(*net.UDPAddr).Port)))
 
-	// --- the browser receives the offer: our ufrag/pwd and host candidate ---
 	lf := logging.NewDefaultLoggerFactory()
 	lf.DefaultLogLevel = logging.LogLevelError
 	browser, err := ice.NewAgentWithOptions(
@@ -184,7 +183,6 @@ func runOffererSession(t *testing.T, pubPool, privPool *PlanePool, setup string)
 		t.Fatal(err)
 	}
 
-	// --- the answer arrives ---
 	if err := leg.SetRemote(WebRTCRemote{
 		Ufrag: bUfrag, Pwd: bPwd, Setup: setup,
 		FingerprintHash: "sha-256", FingerprintValue: fingerprintOf(browserCert),
@@ -281,7 +279,6 @@ func runOffererSession(t *testing.T, pubPool, privPool *PlanePool, setup string)
 		t.Fatal(err)
 	}
 
-	// private → public
 	privAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: sess.PrivateRTPPort()}
 	fsPacket := rtpPacket(0, 1000, 160)
 	got := make(chan []byte, 1)
@@ -318,7 +315,6 @@ func runOffererSession(t *testing.T, pubPool, privPool *PlanePool, setup string)
 		t.Fatal("private → public audio never reached the browser")
 	}
 
-	// public → private
 	browserPacket := rtpPacket(0, 2000, 160)
 	protected, ok := browserOut.protectRTP(browserPacket)
 	if !ok {

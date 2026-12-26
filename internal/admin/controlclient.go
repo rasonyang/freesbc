@@ -90,13 +90,12 @@ func (e *ControlStatusError) Error() string { return e.msg }
 type ControlClient struct {
 	cfgPath string
 	socket  string
-	// Timeout is the per-request timeout; zero uses controlClientTimeout (5 s).
+	// Timeout is per candidate socket; zero uses controlClientTimeout.
 	Timeout time.Duration
 }
 
 // DialControl returns a ControlClient targeting the process running cfgPath.
-// socket is the explicit --socket value (empty uses FREESBC_CONTROL_SOCKET,
-// else /run/freesbc/control.sock followed by the beside-config socket path).
+// socket is the explicit --socket value, or empty (ControlSocketCandidates).
 func DialControl(cfgPath, socket string) *ControlClient {
 	return &ControlClient{
 		cfgPath: cfgPath,
@@ -117,12 +116,10 @@ func (c *ControlClient) GetText(ctx context.Context, path string) ([]byte, error
 	return body, err
 }
 
-// Post is Get with POST.
 func (c *ControlClient) Post(ctx context.Context, path string, out any) error {
 	return c.do(ctx, http.MethodPost, path, out)
 }
 
-// Delete is Get with DELETE.
 func (c *ControlClient) Delete(ctx context.Context, path string, out any) error {
 	return c.do(ctx, http.MethodDelete, path, out)
 }

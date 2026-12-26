@@ -342,7 +342,6 @@ func TestAdminRunServesRotatedTLS(t *testing.T) {
 		t.Fatalf("/metrics missing updated expiry %q:\n%s", wantExpiry, metrics)
 	}
 
-	// Failing UseTLS still fails Run fatally.
 	badDeps := emptyDeps()
 	badDeps.UseTLS = func() (func(*tls.ClientHelloInfo) (*tls.Certificate, error), error) {
 		return nil, errors.New("broken pair")

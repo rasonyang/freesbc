@@ -20,9 +20,6 @@ import (
 // FreeSBC or a carrier host. Client calls in both directions are admitted.
 // Everything that belongs to a call or registration already in place is
 // unchanged. Runtime state only.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
 
 // assertNothingAllocated checks that a refused INVITE left no dialog, no
 // session slot and no media port.

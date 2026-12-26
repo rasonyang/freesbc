@@ -48,8 +48,6 @@ type hepPort struct {
 	port  uint16
 }
 
-// hepAdvPorts is the advPorts table of a config: every public listener whose
-// advertised port differs from the one it binds. Nil when none does.
 func hepAdvPorts(cfg *config.Config) map[hepPort]uint16 {
 	var out map[hepPort]uint16
 	for _, tr := range config.Transports {

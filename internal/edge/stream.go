@@ -45,8 +45,7 @@ import (
 // there so the edge stays up under a connection flood (docs/design.md §15.2).
 const (
 	// streamMaxConnsPerIP caps open stream connections from one source
-	// address (an IPv6 source by its /64), across tcp, tls, ws and wss. A
-	// carrier or an office NAT with a few hundred phones fits well under it.
+	// address (an IPv6 source by its /64), across tcp, tls, ws and wss.
 	streamMaxConnsPerIP = 256
 	// streamMaxConns caps open stream connections in all. Each costs a
 	// goroutine, a 32 KiB read buffer and a file descriptor, so the process
@@ -489,7 +488,7 @@ func (l *streamListener) bindClient(c *streamConn) bool {
 	return true
 }
 
-// streamConn is one accepted stream connection. sipgo reads it from one
+// streamConn is one stream connection. sipgo reads it from one
 // goroutine; Close may come from any.
 type streamConn struct {
 	net.Conn

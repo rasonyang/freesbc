@@ -30,7 +30,6 @@ func ToTag(msg sip.Message) string {
 	return ""
 }
 
-// UserAgent returns req's User-Agent header value, or "" if absent.
 func UserAgent(req *sip.Request) string {
 	hs := req.GetHeaders("User-Agent")
 	if len(hs) == 0 {

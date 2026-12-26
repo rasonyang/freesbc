@@ -6,12 +6,9 @@ import (
 	"testing"
 )
 
-// The latch's per-packet API takes and returns netip.AddrPort (issue
-// #173: ReadFromUDPAddrPort allocates no *net.UDPAddr per packet). The
-// latch tests were written against *net.UDPAddr and stay that way through
-// these adapters, so they keep checking the semantics the relay had
-// before: net.IPv4 builds a 16-byte IPv4-mapped IP, which the latch must
-// still treat as the plain IPv4 address.
+// These adapters let the latch tests use *net.UDPAddr: net.IPv4 builds a
+// 16-byte IPv4-mapped IP, which the latch must
+// treat as the plain IPv4 address.
 
 func (l *latch) accept(src *net.UDPAddr) bool { return l.acceptFrom(src.AddrPort()) }
 
@@ -60,8 +57,7 @@ func (l *latch) target() *net.UDPAddr {
 	return nil
 }
 
-// TestLatchSourceFormsCompareLikeNetIP pins the comparison the relay made
-// with net.IP.Equal on a *net.UDPAddr: a source read as an IPv4-mapped
+// A source read as an IPv4-mapped
 // IPv6 address (a dual-stack socket) is the same source as its IPv4 form,
 // in either order, and an IPv6 zone does not make a source different.
 // What is sent to is the unmapped form, which both socket families accept.

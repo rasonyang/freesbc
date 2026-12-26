@@ -10,25 +10,14 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// This file holds the INVITE client-transaction side of the proxy: relaying
-// each response of a forwarded INVITE back to the caller, per early dialog
-// (fork), confirming the dialog on the 2xx BEFORE the caller can see it,
-// and keeping the client transaction alive through Timer M so every 2xx
-// retransmission is relayed (RFC 3261 §13.3.1.4, §16.7 step 10; RFC 6026
-// §7.2).
-
 // calleeKind says who answers the forwarded INVITE, which decides which
 // media side a fork's answer points and whether the caller-facing answer
 // carries the WebRTC block.
 type calleeKind int
 
 const (
-	// calleeUpstream: FreeSWITCH answers a public client's call.
 	calleeUpstream calleeKind = iota
-	// calleeClient: a registered client answers FreeSWITCH's call.
 	calleeClient
-	// calleeCarrier: a carrier answers the switch's call. Its legs are the
-	// plain RTP relay, like a client's that was not offered WebRTC.
 	calleeCarrier
 )
 
@@ -115,7 +104,6 @@ func (s *Server) onLate2xx(h *dialogHook, tx sip.ServerTransaction, src string, 
 			return
 		}
 	}
-	// The record has ended (or is not early).
 	s.refuse2xx(h, far, res)
 }
 
@@ -130,28 +118,15 @@ func (s *Server) refuse2xx(h *dialogHook, far side, res *sip.Response) {
 	go s.ack2xx(res, far)
 }
 
-// errNoAnswer reports a 2xx that carries no SDP on a fork that never
-// answered.
 var errNoAnswer = errors.New("proxy: 2xx without an answer")
 
-// errDialogGone reports a 2xx for a call whose record has already ended
-// (shutdown racing the answer).
 var errDialogGone = errors.New("proxy: dialog already ended")
 
 // relayInviteResponse relays one response of a forwarded INVITE to the
 // caller.
 //
-// Each response is attributed to its fork by its To tag. The first body a
-// fork sends is negotiated into that fork's own answer; a later body on the
-// same fork is answered with the same body again; a body-less 2xx is given
-// the fork's answer (or, for a far end that answered in one early dialog
-// and confirmed in another without restating, the answer the media is
-// following). The caller always sees FreeSBC as the remote target.
-//
-// A 2xx confirms the dialog BEFORE it is relayed, so the ACK the caller
-// sends the moment it sees the 2xx always finds the record. A 2xx that
-// cannot be anchored is ACKed and BYEd instead, and the error is returned
-// for the caller's final to be decided by the pump.
+// A 2xx that cannot be anchored is ACKed and BYEd instead, and the error is
+// returned for the caller's final to be decided by the pump.
 func (s *Server) relayInviteResponse(l *inviteLeg, res *sip.Response) error {
 	is2xx := res.StatusCode/100 == 2
 	err := s.relayResponseHide(l.req, l.out, l.tx, res, l.resp, func(out *sip.Response) error {
@@ -365,8 +340,7 @@ const cancelLinger = 32 * time.Second
 const maxCancelLingers = 4096
 
 // drainCancelledInvite reads whatever the far end still has to say after the
-// call has been cancelled, without relaying any of it: the caller's server
-// transaction is already terminated.
+// call has been cancelled, without relaying any of it.
 //
 // The final the CANCEL provokes (the 487, or a 2xx that raced the CANCEL) may
 // still be in flight. A final response that matches no transaction is never
@@ -441,8 +415,7 @@ func awaitCancelledFinal(clTx sip.ClientTransaction, wait time.Duration, on2xx f
 
 // ackThenBye completes and immediately tears down a dialog FreeSBC
 // accepted at the SIP layer but cannot anchor media for. RFC 3261 requires
-// a 2xx to be ACKed; without that the far end retransmits its 200 until
-// Timer H.
+// a 2xx to be ACKed; without that the far end retransmits its 200 for 64*T1.
 func (s *Server) ackThenBye(res *sip.Response, from side) {
 	if !s.ack2xx(res, from) {
 		return
@@ -481,8 +454,6 @@ func (s *Server) teardownOpts(from side) []fsip.TeardownOption {
 	return []fsip.TeardownOption{fsip.FromListener(from.laddr), fsip.OwnRecordRoute(s.topo.isSelfRoute)}
 }
 
-// commit confirms the dialog an answered INVITE established. It runs before
-// the 2xx is relayed.
 func (s *Server) commit(l *inviteLeg, final *sip.Response) bool {
 	return l.dialog().confirm(fsip.ToTag(final), s.legRoute(l, final))
 }
@@ -532,10 +503,6 @@ func (s *Server) cancelCall(d *dialog, why cancelReason) bool {
 
 // sendCancel sends a CANCEL for an INVITE FreeSBC forwarded.
 //
-// The CANCEL must carry the SAME top Via branch as the INVITE it cancels
-// (RFC 3261 §9.1), so it is built from the forwarded request rather than from
-// the CANCEL we received, whose branch belongs to a different transaction.
-//
 // Once the CANCEL is on the wire the series context is cancelled: that ends
 // the INVITE's pump (which then drains for the far end's 487) and releases its
 // media promptly, rather than after the forwarded INVITE's own transaction
@@ -558,8 +525,6 @@ func (s *Server) sendCancel(a *inviteAttempt) {
 	}
 }
 
-// abandonAttempt ends the forwarded INVITE of a call being given up on:
-// CANCELs it, then drains for the final the CANCEL provokes.
 func (s *Server) abandonAttempt(l *inviteLeg) {
 	s.cancelAttempt(l)
 	s.drainCancelledInvite(l)

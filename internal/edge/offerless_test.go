@@ -12,13 +12,6 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// This file tests delayed-offer exchanges (offerless.go): an INVITE or
-// re-INVITE without SDP, the callee's offer in its 2xx or a reliable 18x,
-// and the caller's answer in the ACK or the PRACK.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
-
 // relayBlocked reports whether a packet sent through the SBC does NOT come
 // out the other side: no media may flow before an owed answer is applied.
 func relayBlocked(from *net.UDPConn, via *net.UDPAddr, to *net.UDPConn, seq uint16) bool {
@@ -55,7 +48,6 @@ func ackFor(req *sip.Request, res, rr *sip.Response, host string, port int, body
 	return ack
 }
 
-// phoneAck sends the phone's ACK (answer body optional).
 func phoneAck(t *testing.T, h *harness, phone *client, req *sip.Request, res *sip.Response, body string) {
 	t.Helper()
 	ack := ackFor(req, res, res, "127.0.0.1", 0, body)
@@ -91,7 +83,6 @@ func offerIn200(f *fakeSwitch, tag, body string) func(*sip.Request, sip.ServerTr
 	}
 }
 
-// finalResponse reads responses until the 200.
 func (c *uacCall) final200(t *testing.T) *sip.Response {
 	t.Helper()
 	for {
@@ -133,8 +124,6 @@ func earlySession(t *testing.T, h *harness, req *sip.Request) *mediaSession {
 	return nil
 }
 
-// offerlessPhoneCall sends an offerless INVITE from a phone through a
-// harness whose switch offers in its 200, and returns the call.
 type olCall struct {
 	h        *harness
 	phone    *client
@@ -350,7 +339,6 @@ func TestOfferlessReliable183OfferPrackAnswer(t *testing.T) {
 	waitForRelease(t, h)
 }
 
-// A PRACK with SDP when no answer is owed is refused and never forwarded.
 func TestPrackSDPWithoutOwedAnswerRefused(t *testing.T) {
 	h := startHarness(t, false)
 	phone := newUDPClient(t)
@@ -647,7 +635,6 @@ func TestOfferlessReInviteBadAnswerEndsCall(t *testing.T) {
 	waitForRelease(t, r.h)
 }
 
-// A body in an ACK that answers nothing is dropped, not forwarded.
 func TestAckBodyWithoutOwedAnswerDropped(t *testing.T) {
 	h := startHarness(t, false)
 	h.fs.setInviteHook(auditTaggedAnswerHook(h.fs, nil, nil))

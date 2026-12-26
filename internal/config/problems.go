@@ -10,7 +10,6 @@ import (
 	"github.com/goccy/go-yaml/ast"
 )
 
-// Problem codes.
 const (
 	CodeReadFailed    = "read_failed"
 	CodeYAMLSyntax    = "yaml_syntax"

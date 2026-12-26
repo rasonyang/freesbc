@@ -118,9 +118,6 @@ func startAdvertiseHarness(t *testing.T) (h *harness, adv int) {
 // switch gets name the advertised port, and the phone's ACK and BYE, routed
 // by a Route naming that port, are recognised as FreeSBC's and reach the
 // switch.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
 func TestAdvertisedPortClientCall(t *testing.T) {
 	h, adv := startAdvertiseHarness(t)
 	phone := newUDPClient(t)
@@ -181,9 +178,6 @@ func TestAdvertisedPortClientCall(t *testing.T) {
 // A call the switch places to the phone: the INVITE and the BYE that reach
 // the phone carry FreeSBC's Via, and the INVITE its Record-Route and
 // Contact, at the advertised port.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
 func TestAdvertisedPortSwitchCall(t *testing.T) {
 	h, adv := startAdvertiseHarness(t)
 	phone := newUDPClient(t)

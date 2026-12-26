@@ -35,7 +35,6 @@ func TestRedactConfig(t *testing.T) {
 	if !strings.Contains(s, `"password_hash":"***"`) {
 		t.Errorf("password_hash not masked: %s", s)
 	}
-	// non-secret fields preserved
 	for _, want := range []string{"203.0.113.7", "10.77.0.10:5060", "127.0.0.1:8080", `"switch_drain":["10.77.0.11:5060"]`,
 		`"max_sessions":123`, `"invite_rate_limit":"9/s"`, `"register_ban":"7/5m"`,
 		`"register_ban_long":"8/2h"`, `"register_ban_aor_long":"off"`, `"admission_ban_long":"9/3h"`} {

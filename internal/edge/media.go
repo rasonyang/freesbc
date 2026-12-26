@@ -31,7 +31,7 @@ type mediaSession struct {
 	publicPort  int
 	privatePort int
 
-	// mu guards codecs and applied.
+	// mu guards codecs, applied and the state behind sdes.
 	mu sync.Mutex
 	// codecs is the list negotiated for this call.
 	codecs []sdp.Codec
@@ -44,7 +44,6 @@ type mediaSession struct {
 	closeOnce sync.Once
 }
 
-// negotiated is the codec list currently agreed for the call.
 func (m *mediaSession) negotiated() []sdp.Codec {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -129,7 +128,6 @@ func (m *mediaSession) Done() <-chan struct{} {
 	return m.rtp.Done()
 }
 
-// Stats returns the session's packet counters.
 func (m *mediaSession) Stats() media.Stats {
 	if m.webrtc != nil {
 		return m.webrtc.Stats()
@@ -333,8 +331,6 @@ func (s *Server) allocateWebRTC(ctx context.Context, h *dialogHook, offer *sdp.S
 		ICEDisconnectedTimeout: iceDisconnected,
 		ICEFailedTimeout:       iceFailed,
 	}
-	// The a=fingerprint is checked inside the DTLS handshake, so a peer
-	// with the wrong certificate never gets a media path at all.
 	if a.Fingerprint != nil {
 		cfg.RemoteFingerprintHash = a.Fingerprint.Hash
 		cfg.RemoteFingerprintValue = a.Fingerprint.Value
@@ -688,13 +684,9 @@ func (s *Server) pointMedia(sess *mediaSession, p plane, remote, rtcp netip.Addr
 // FROM FreeSWITCH: the private body is the offer, and the client sees a
 // constructed public one.
 //
-// toBrowser selects the public leg's shape. A UDP phone gets a plain RTP↔RTP
-// relay and an RTP/AVP offer. A browser (ws or wss) accepts only DTLS-SRTP: it
-// gets an offerer WebRTC leg and an offer with the browser-facing block:
-// UDP/TLS/RTP/SAVPF, a=ice-lite, one host candidate at the public media
-// address, FreeSBC's a=fingerprint, a=rtcp-mux and a=setup:actpass. That leg
-// is allocated here but starts only when the browser's answer arrives
-// (negotiateFork → startOfferedWebRTC).
+// toBrowser selects the public leg's shape: the plain RTP↔RTP relay, or an
+// offerer WebRTC leg, which is allocated here but starts only when the
+// browser's answer arrives (startOfferedWebRTC).
 //
 // src is the IP the public caller's INVITE came from when this builds the
 // offer for an offerless INVITE from it, else the zero Addr: a public
@@ -903,11 +895,6 @@ func (s *Server) rebuildInDialogOffer(d *dialog, f *earlyFork, body []byte, towa
 		SessionVersion: version,
 	}
 	if toward == planePublic && sess.webrtc != nil {
-		// A re-offer toward a browser describes the SAME DTLS-SRTP stream:
-		// the profile, ICE-Lite credentials, fingerprint and the DTLS role
-		// already in use (RFC 5763 §5, RFC 8842 §5.3). A plain RTP/AVP
-		// re-offer would be refused, or taken as a request to drop the
-		// secure transport.
 		s.setWebRTCBlock(&build, sess.webrtc.Leg())
 	}
 	if toward == planePublic {

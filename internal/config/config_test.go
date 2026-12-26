@@ -11,7 +11,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// minimalYAML is the smallest valid v2 config.
+// minimalYAML is the smallest valid config.
 const minimalYAML = `
 public:
   ip: 203.0.113.7
@@ -115,7 +115,6 @@ shield: { rate_limit: 5/m per_ip, carrier_rate_limit: 9/s per_ip, ban: 30m }
 	}
 }
 
-// Every pre-v2 top-level and nested key is an unknown field.
 func TestParseRejectsPreV2Keys(t *testing.T) {
 	for _, extra := range []string{
 		"peers: []\n",
@@ -349,7 +348,6 @@ func TestParseMalformedEnvRefFails(t *testing.T) {
 	if err := parseErr(t, replace(t, minimalYAML, "203.0.113.7", "${A:-b}")); !strings.Contains(err, "malformed") {
 		t.Errorf("got %s", err)
 	}
-	// ${123} is no longer special: it is malformed like any other.
 	if err := parseErr(t, replace(t, minimalYAML, "203.0.113.7", "${1}")); !strings.Contains(err, "malformed") {
 		t.Errorf("got %s", err)
 	}
@@ -443,8 +441,6 @@ func TestValidateOpensNoFilesAndChecksNoLocality(t *testing.T) {
 	mustParse(t, with("tls: { cert: /nonexistent/c.pem, key: /nonexistent/k.pem }\n"))
 }
 
-// max_sessions defaults to what the rtp range can anchor, and an explicit
-// value up to that is accepted.
 func TestShieldSessionLimits(t *testing.T) {
 	c := mustParse(t, with("rtp: \"30000-30099\"\n"))
 	if c.Shield.MaxSessions != 50 {
@@ -463,8 +459,6 @@ func TestShieldSessionLimits(t *testing.T) {
 	}
 }
 
-// shield.admission_ban defaults to DefaultAdmissionBan, takes an explicit
-// threshold and accepts "off".
 func TestShieldAdmissionBan(t *testing.T) {
 	if c := mustParse(t, with("")); c.Shield.AdmissionBan != DefaultAdmissionBan {
 		t.Errorf("admission_ban default = %q, want %q", c.Shield.AdmissionBan, DefaultAdmissionBan)
@@ -500,8 +494,6 @@ func TestShieldLongStages(t *testing.T) {
 	}
 }
 
-// shield.register_ban defaults to DefaultRegisterBan, takes an explicit
-// threshold and accepts "off".
 func TestShieldRegisterBan(t *testing.T) {
 	if c := mustParse(t, with("")); c.Shield.RegisterBan != DefaultRegisterBan {
 		t.Errorf("register_ban default = %q, want %q", c.Shield.RegisterBan, DefaultRegisterBan)
@@ -550,8 +542,6 @@ func TestAdminPprofKey(t *testing.T) {
 	}
 }
 
-// shield.register_ban_aor defaults to DefaultRegisterBanAOR, takes an
-// explicit value or "off", and is validated like register_ban.
 func TestShieldRegisterBanAOR(t *testing.T) {
 	if c := mustParse(t, with("")); c.Shield.RegisterBanAOR != DefaultRegisterBanAOR {
 		t.Errorf("register_ban_aor default = %q, want %q", c.Shield.RegisterBanAOR, DefaultRegisterBanAOR)

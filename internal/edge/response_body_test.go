@@ -7,13 +7,6 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// This file tests that no SDP the proxy did not build crosses in a
-// response to PRACK or UPDATE, and that a retransmitted ACK restates the
-// answer it carried.
-//
-// Timing-based over real UDP loopback: re-run once before treating a flake
-// as failure.
-
 // sdpResponse answers req with code and the fake switch's own SDP.
 func sdpResponse(f *fakeSwitch, req *sip.Request, code int) *sip.Response {
 	res := sip.NewResponseFromRequest(req, code, "Test", []byte(sdpWith(f.rtpPort, "sendrecv")))

@@ -14,8 +14,8 @@ import (
 // An oversized UDP datagram arrives truncated to the buffer size and a
 // longer WebSocket frame is cut the same way, so both exceed the cap and
 // are dropped before the parser sees a partial message. A stream transport's
-// messages are bounded separately, by sipgo's ParseMaxMessageLength (64 KiB),
-// because a stream read is a chunk and not a message.
+// messages are bounded separately, by the edge's framers, because a stream
+// read is a chunk and not a message.
 //
 // 24 KiB holds the largest SDP body the sdp package accepts (16 KiB) plus
 // a generous 8 KiB of headers; real requests, even a WebRTC INVITE with a

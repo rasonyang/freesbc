@@ -101,9 +101,6 @@ type Listener struct {
 	Shared     bool   `json:"shared"`
 }
 
-// handleStatus reports the SIP listeners the running planes bound, not the
-// hot-reloaded config's: the listener set is restart-only, so that config may
-// name sockets nothing is bound to.
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	var inUse, total int
 	if s.deps.Ports != nil {
@@ -147,8 +144,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 // CallItem is one entry of the /api/calls array, also decoded by
 // ControlClient. Started is in the zone of the process. RTPPublicTarget and
 // RTPPrivateTarget are where the call's media is sent now, empty while nothing
-// is sent to that side. The fields are in the order of their members, as a map
-// would write them.
+// is sent to that side.
 type CallItem struct {
 	CallID           string `json:"call_id"`
 	DurationSeconds  int    `json:"duration_seconds"`
@@ -227,9 +223,6 @@ func (s *Server) drainResponse() DrainResponse {
 	return b
 }
 
-// handleDrain: GET reports the drain state, POST enters drain mode, DELETE
-// leaves it. Both mutations are idempotent, and only an actual change is
-// logged and audited. The state is runtime only (edge drain.go).
 func (s *Server) handleDrain(w http.ResponseWriter, r *http.Request) {
 	if s.deps.DrainState == nil || s.deps.SetDraining == nil {
 		http.NotFound(w, r)
@@ -291,7 +284,6 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return // the client gave up before the watcher took the request
 	}
-	// Audited once taken, whatever the load then gives; its log line says.
 	s.audit.record(AuditReload, requestSource(r), AuditResultOK)
 	select {
 	case st := <-result:

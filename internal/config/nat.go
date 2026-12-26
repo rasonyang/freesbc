@@ -48,10 +48,9 @@ func (f NATForward) String() string {
 // always NAT mode.
 func (c *Config) NATMode() bool { return c.PublicBind() != c.PublicIP() || c.PortTranslated() }
 
-// NATForwards lists every public port that must be reachable from clients:
-// each edge.listen socket by its advertised port, then the rtp range over UDP,
-// which is never translated. It is nil outside NAT mode. The admin API and a
-// separate private socket are not here: neither binds on public.bind.
+// NATForwards lists each edge.listen socket by its advertised port, then the
+// rtp range over UDP, which is never translated. It is nil outside NAT mode.
+// The admin API and a separate private socket are not here.
 func (c *Config) NATForwards() []NATForward {
 	if !c.NATMode() {
 		return nil
@@ -77,7 +76,7 @@ func (c *Config) NATForwards() []NATForward {
 	return out
 }
 
-// NATChecklist is the text `check`, `run` and `init` show for a NAT setup. It
+// NATChecklist is the text `check` and `init` show for a NAT setup. It
 // is empty outside NAT mode, and ends with a newline otherwise.
 func (c *Config) NATChecklist() string {
 	fw := c.NATForwards()
@@ -109,7 +108,7 @@ func (c *Config) NATChecklist() string {
 	return b.String()
 }
 
-// SharedSocketNote is the text `check`, `run` and `init` add in the single-IP
+// SharedSocketNote is the text `check` and `init` add in the single-IP
 // layout (SharedSocket). It is empty otherwise, and ends with a newline when
 // not.
 func (c *Config) SharedSocketNote() string {

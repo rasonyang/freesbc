@@ -264,8 +264,6 @@ func TestInitAdminPasswordMismatch(t *testing.T) {
 	}
 }
 
-// Init prints the NAT checklist after the hint when public.ip differs from
-// public.bind, and nothing extra otherwise.
 func TestInitPrintsNATChecklist(t *testing.T) {
 	for _, tc := range []struct {
 		name, route string
@@ -309,7 +307,6 @@ func TestInitRTPRange(t *testing.T) {
 	if c := parseFile(t, o2.Path); c.RTP != o2.RTP {
 		t.Errorf("rtp = %v, want %v", c.RTP, o2.RTP)
 	}
-	// Only the rtp key differs from the default output.
 	got, _ := os.ReadFile(o2.Path)
 	if strings.Replace(string(got), "\nrtp: \"16062-16090\"\n", "", 1) != string(def) {
 		t.Errorf("output differs beyond the rtp key:\n%s\nvs\n%s", got, def)
@@ -328,8 +325,6 @@ func TestInitRTPInvalidWritesNothing(t *testing.T) {
 	}
 }
 
-// Without a terminal a failed lookup is an error that writes nothing and
-// names both ways out; with --no-public-lookup the same host succeeds.
 func TestInitNonInteractiveLookupFailureIsError(t *testing.T) {
 	o, lookups := fakeInit(t, "10.77.0.2", "192.0.2.10", "")
 	o.Switch = "10.77.0.10"
@@ -362,8 +357,6 @@ func TestInitNonInteractiveLookupFailureIsError(t *testing.T) {
 	}
 }
 
-// On a terminal a failed lookup still falls back to public.bind as the
-// prompt default, which Enter accepts.
 func TestInitInteractiveLookupFailureFallsBack(t *testing.T) {
 	o, _ := fakeInit(t, "10.0.0.2", "192.0.2.10", "")
 	o.Interactive = true

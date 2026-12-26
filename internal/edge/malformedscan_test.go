@@ -12,11 +12,6 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// Tests for the malformed-datagram strike (issue #190): the read filter
-// scans public UDP and WS/WSS reads with fsip.Malformed and feeds the
-// shield's admission_ban budget. Timing-based over real UDP loopback:
-// re-run once before treating a flake as failure.
-
 // scanValid is a corpus every scan must pass and sipgo must parse.
 var scanValid = []string{
 	"INVITE sip:b@example.com SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.1;branch=z9hG4bK1\r\n" +
@@ -100,7 +95,6 @@ func FuzzMalformedScan(f *testing.F) {
 	})
 }
 
-// sendRaw writes one datagram from a fresh socket (a new source port).
 func sendMalformedProbe(t *testing.T, h *harness, data []byte) {
 	t.Helper()
 	conn := auditUDP(t)
@@ -204,13 +198,12 @@ func TestMalformedAndAdmissionShareBudget(t *testing.T) {
 	}
 }
 
-// A valid message or a keep-alive never strikes.
 func TestMalformedScanSparesValidTraffic(t *testing.T) {
 	h := startHarnessStrict(t, false, false)
 	setAdmissionBan(h, "1/5m")
 	// A registration on this IP exempts it from admission strikes, so only
 	// a malformed strike could show up (a public OPTIONS from a socket with
-	// no binding is an admission drop since #188).
+	// no binding is an admission drop).
 	auditRegisterPhone(t, h, newUDPClient(t), "1001")
 	for i := 0; i < 5; i++ {
 		sendMalformedProbe(t, h, rawOptions(auditUDP(t).LocalAddr(), i))
@@ -222,8 +215,6 @@ func TestMalformedScanSparesValidTraffic(t *testing.T) {
 	}
 }
 
-// An IP holding a live registration is never struck by its malformed
-// datagrams.
 func TestMalformedSparesRegisteredIP(t *testing.T) {
 	h := startHarnessStrict(t, false, false)
 	setAdmissionBan(h, "1/5m")
@@ -244,7 +235,6 @@ func TestMalformedSparesRegisteredIP(t *testing.T) {
 	}
 }
 
-// A carrier source is never struck.
 func TestMalformedSparesCarrierSource(t *testing.T) {
 	h := startHarnessFull(t, false, false, "127.0.0.0/8")
 	setAdmissionBan(h, "1/5m")

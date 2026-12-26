@@ -37,7 +37,6 @@ func diagCmd(ctx *cliCtx) int {
 	})
 }
 
-// writeDiag is the report as text.
 func writeDiag(w io.Writer, r app.DiagResult) {
 	if r.Findings.Total == 0 {
 		fmt.Fprintln(w, "findings:      none, FreeSBC sees nothing wrong")

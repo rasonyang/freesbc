@@ -153,7 +153,6 @@ func TestHashPasswordArgumentIsUsageError(t *testing.T) {
 	}
 }
 
-// The terminal path, through the readPass seam.
 func TestHashPasswordTerminal(t *testing.T) {
 	seq := func(entries ...string) func() ([]byte, error) {
 		return func() ([]byte, error) {

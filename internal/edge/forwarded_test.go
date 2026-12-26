@@ -213,7 +213,7 @@ func TestForwardedHeaderIgnoredFromNonLocalSource(t *testing.T) {
 }
 
 // A local source with no header, or with nothing but local entries, is
-// counted by its socket address, as before.
+// counted by its socket address.
 func TestForwardedLocalSourceWithoutUsableHeader(t *testing.T) {
 	for _, tc := range []struct{ name, xff string }{
 		{"no header", ""},

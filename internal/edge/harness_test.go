@@ -145,7 +145,7 @@ type harness struct {
 
 	publicUDP  string // where a SIP/UDP phone sends
 	publicWS   string // where a browser connects
-	publicWSS  string // where a browser connects over TLS ("" unless startHarnessWSS)
+	publicWSS  string // where a browser connects over TLS
 	publicTCP  string // where a SIP/TCP phone connects ("" unless the harness has tcp)
 	publicTLS  string // where a SIP/TLS phone connects ("" unless the harness has tls)
 	privateSIP string // the proxy's FreeSWITCH-facing socket
@@ -197,10 +197,6 @@ func startHarnessWSS(t *testing.T, webrtc bool) *harness {
 	return startHarnessWith(t, webrtc, true)
 }
 
-// startHarnessWith builds every single-switch harness variant. The fake
-// FreeSWITCH, like every other test endpoint, lives on 127.0.0.1, so the
-// suite needs no loopback alias (macOS configures only 127.0.0.1).
-//
 // Every client shares 127.0.0.1, so the shared fixture lists it in
 // edge.carrier_sources (harnessCarrierSources): the INVITE admission check
 // (admission.go) then admits every test client's out-of-dialog INVITE, as
@@ -254,7 +250,7 @@ func writeTestTLS(t testing.TB, dir string) (certPath, keyPath string) {
 	return certPath, keyPath
 }
 
-// harnessYAML renders the v2 config every harness shares: public on
+// harnessYAML renders the config every harness shares: public on
 // 127.0.0.1, a placeholder private.ip (the private socket is overridden by
 // WithPrivateAddr), the given switch nodes, one RTP range for both pools
 // and a shield limit high enough that the harness itself is never throttled
@@ -300,8 +296,8 @@ rtp: "%d-%d"
 		strings.Join(switches, ", "), strings.Join(listen, ", "), carriers)
 }
 
-// newHarness parses the config, builds the proxy with the private socket on
-// 127.0.0.1:priv and starts it; the caller attaches the fake switches.
+// newHarness parses the config and builds the proxy with the private socket on
+// 127.0.0.1:priv; the caller attaches the fake switches.
 func newHarness(t *testing.T, yaml string, priv int, opts ...Option) *harness {
 	t.Helper()
 	return newHarnessLog(t, yaml, priv, slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}), opts...)
@@ -389,7 +385,6 @@ func startHarnessFull(t *testing.T, webrtc, wss bool, carrierSources string) *ha
 	}
 	priv := freePort(t)
 	up := freePort(t)
-	// The media range is per-harness so no two tests contend for a port.
 	mediaBase := nextMediaBase(t)
 
 	h := newHarness(t, harnessYAML(t, []string{fmt.Sprintf("127.0.0.1:%d", up)}, pubUDP, pubWS, pubWSS, mediaBase, carrierSources), priv)
@@ -467,7 +462,7 @@ func (f *fakeSwitch) callAsync(t *testing.T, ruri sip.Uri, dest, body string) (*
 
 // startHarnessSwitches is startHarness with a MULTI-switch edge.switch
 // pool. nodes are the "IP:port" entries, in file order; a node's name in
-// the topology, the cooldown table and the logs is that string.
+// the cooldown table and the logs is that string.
 //
 // A fake switch is started for every node on a LOOPBACK address. A node on
 // any other address (e.g. 10.255.255.1:5060) deliberately gets none: the
@@ -475,9 +470,7 @@ func (f *fakeSwitch) callAsync(t *testing.T, ruri sip.Uri, dest, body string) (*
 // loopback cannot send to a non-loopback address at all — the send fails
 // immediately. That deterministic transport error is exactly what the
 // failover tests need; a closed socket would instead swallow the datagram
-// silently, and a silent node is indistinguishable from a slow one. The
-// dead node's address starts with "10." so it sorts before the loopback
-// nodes, which the failover tests rely on.
+// silently, and a silent node is indistinguishable from a slow one.
 func startHarnessSwitches(t *testing.T, nodes []string) (*harness, map[string]*fakeSwitch) {
 	t.Helper()
 	if len(nodes) == 0 {
@@ -523,12 +516,7 @@ func (h *harness) stop() {
 	}
 }
 
-// ---------------------------------------------------------------------
-// Fake FreeSWITCH
-// ---------------------------------------------------------------------
-
-// fakeSwitch is a minimal upstream: it challenges the first REGISTER,
-// accepts the second, and answers INVITEs with an SDP of its own. Every
+// fakeSwitch is a minimal upstream. Every
 // request it receives is recorded so a test can assert on exactly what
 // FreeSBC sent — which is where the "no private address leaks out, no
 // public address leaks in" guarantees are actually checked.
@@ -540,9 +528,8 @@ type fakeSwitch struct {
 	srv *sipgo.Server
 	cli *sipgo.Client
 
-	mu       sync.Mutex
-	requests []*sip.Request
-	// challenge, when true, makes the next REGISTER get a 401.
+	mu        sync.Mutex
+	requests  []*sip.Request
 	challenge bool
 	// registerStatus, when non-zero, is the final status every REGISTER
 	// gets instead of the challenge-then-200 exchange — a registrar that
@@ -558,9 +545,7 @@ type fakeSwitch struct {
 	// authUsers, when non-nil, limits authStatus to the REGISTERs whose To
 	// user is in it.
 	authUsers map[string]bool
-	// answerSDP is what the switch answers an INVITE with; %d is its RTP
-	// port.
-	rtpPort int
+	rtpPort   int
 	// registeredContacts records the Contact of every accepted REGISTER,
 	// which is what FreeSWITCH would store and later use as a
 	// Request-URI.
@@ -708,18 +693,10 @@ func startFakeSwitch(t *testing.T, addr string) *fakeSwitch {
 // a second socket on the same address, and the caller gets a 503. Run
 // closes Ready only once every UDP listener is pooled; the harnesses check
 // that here, on every start, rather than wait the window out.
-//
-// The addresses checked are the topology's pins, which Run rewrites to
-// each socket's real local address before Ready closes — what outbound
-// requests name and what sipgo keys its pool by. A configured wildcard is
-// not that address: on a host with IPv6, 0.0.0.0 binds a dual-stack
-// socket whose local address is [::]:port.
-//
-// regression: edge startup race
 func assertProxyServing(t *testing.T, srv *Server) {
 	t.Helper()
-	tl := srv.srv.TransportLayer()             // written before Ready closed
-	pins := []sip.Addr{srv.topo.private.laddr} // srv.topo is re-pinned before Ready too
+	tl := srv.srv.TransportLayer() // written before Ready closed
+	pins := []sip.Addr{srv.topo.private.laddr}
 	for _, s := range srv.topo.publicSides() {
 		if s.transport == "udp" {
 			pins = append(pins, s.laddr)
@@ -766,7 +743,6 @@ func (f *fakeSwitch) stop() {
 	_ = f.ua.Close()
 }
 
-// setInviteHook installs an INVITE override.
 func (f *fakeSwitch) setInviteHook(hook func(req *sip.Request, tx sip.ServerTransaction) bool) {
 	f.mu.Lock()
 	f.inviteHook = hook
@@ -829,7 +805,6 @@ func (f *fakeSwitch) setRegisterExtra(hs ...sip.Header) {
 	f.mu.Unlock()
 }
 
-// respondRegister adds the registerExtra headers and sends res.
 func (f *fakeSwitch) respondRegister(tx sip.ServerTransaction, res *sip.Response) {
 	f.mu.Lock()
 	extra := f.registerExtra
@@ -881,7 +856,6 @@ func (f *fakeSwitch) record(req *sip.Request) {
 	f.mu.Unlock()
 }
 
-// received returns every request of a method the switch has seen.
 func (f *fakeSwitch) received(method sip.RequestMethod) []*sip.Request {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -945,9 +919,6 @@ func (f *fakeSwitch) sendResponse(t *testing.T, res *sip.Response) {
 	}
 }
 
-// onRegister challenges once, then accepts — the exact two-step digest
-// exchange a real registrar performs, so the test can prove the challenge
-// and the credential both cross FreeSBC untouched.
 func (f *fakeSwitch) onRegister(req *sip.Request, tx sip.ServerTransaction) {
 	f.record(req)
 	f.mu.Lock()
@@ -1052,7 +1023,6 @@ func portOf(addr string) int {
 	return n
 }
 
-// hostOf returns the host half of a "host:port" address.
 func hostOf(addr string) string {
 	h, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -1118,8 +1088,7 @@ func (f *fakeSwitch) callRequest(ruri sip.Uri, dest, body string, extra ...sip.H
 	req.SetTransport("UDP")
 	req.SetDestination(dest)
 	// Send from the switch's own listening socket, so the proxy sees the
-	// configured upstream address as the source: the proxy's private plane
-	// trusts exactly that address.
+	// configured upstream address as the source.
 	req.Laddr = sip.Addr{IP: net.ParseIP(hostOf(f.addr)), Port: portOf(f.addr)}
 	return req
 }
@@ -1236,7 +1205,7 @@ func (f *fakeSwitch) inDialogDest(t *testing.T, req *sip.Request, res *sip.Respo
 
 // sendAckTo2xx sends the ACK for a 2xx the switch received as the UAC of a
 // call IT placed (the role f.call leaves it in). The ACK for a 2xx is a
-// separate end-to-end transaction (RFC 3261 §17.1.1.3), so it is written
+// separate end-to-end transaction (RFC 3261 §13.2.2.4), so it is written
 // statelessly — never through a client transaction. Request-URI, From/To
 // and Call-ID come from the response, and the route set is the response's
 // Record-Route set in reverse, exactly as a UAC builds it.
@@ -1267,10 +1236,9 @@ func (f *fakeSwitch) sendAckTo2xx(t *testing.T, res *sip.Response) {
 }
 
 // uacBye sends an in-dialog BYE from the fake switch as the UAC of a call
-// IT placed, and waits for the final response. Same shape as fsUacBye —
+// IT placed, and waits for the final response:
 // Request-URI and headers copied from the final response, Route = the
-// Record-Route set in reverse (RFC 3261 §12.1.2) — as a method so a switch
-// on any loopback address sources the request from its own socket.
+// Record-Route set in reverse (RFC 3261 §12.1.2).
 func (f *fakeSwitch) uacBye(t *testing.T, res *sip.Response, extra ...sip.Header) *sip.Response {
 	t.Helper()
 	req := sip.NewRequest(sip.BYE, res.To().Address)

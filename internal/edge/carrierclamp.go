@@ -50,8 +50,8 @@ type carrierAddrPolicy struct {
 	// own is public.ip, public.bind and the private SIP socket's address;
 	// isSwitch reports a switch node's IP, live or retiring, in the pool
 	// current when it is asked, so a reload of edge.switch moves it
-	// (carrierDirectory.reclamp). Both are refused whatever the lift; a nil
-	// isSwitch knows no switch.
+	// (carrierDirectory.reclamp). Both are refused whatever allowPrivate is; a
+	// nil isSwitch knows no switch.
 	own      []netip.Addr
 	isSwitch func(netip.Addr) bool
 }

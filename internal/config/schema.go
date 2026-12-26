@@ -16,15 +16,13 @@ import (
 // layout.
 const PrivateSIPPort = 5060
 
-// DefaultCarrierPort is the port assumed for an edge.carriers entry that
-// names none.
 const DefaultCarrierPort = 5060
 
 // CarrierUnknown is the name stamped on a request from a carrier source that
 // matches no edge.carriers entry. It is reserved.
 const CarrierUnknown = "unknown"
 
-// Config is the root of freesbc.yaml (schema v2).
+// Config is the root of freesbc.yaml. docs/config.md owns the keys.
 //
 // Parse is the only supported entry point. Snapshots are immutable once
 // published: never mutate a *Config after handing it to a Store. Compiled
@@ -39,8 +37,7 @@ type Config struct {
 	Edge    EdgeConfig    `yaml:"edge"`
 	Shield  ShieldConfig  `yaml:"shield"`
 	Admin   *AdminConfig  `yaml:"admin"`
-	// HEP mirrors the edge's SIP signaling to a HOMER collector. Nil means off.
-	HEP *HEPConfig `yaml:"hep"`
+	HEP     *HEPConfig    `yaml:"hep"`
 
 	// envRedact is what ${VAR} expansion substituted, so validate can keep
 	// expanded values out of its error messages.
@@ -49,21 +46,15 @@ type Config struct {
 
 // PublicConfig is the side facing phones, browsers and carriers.
 type PublicConfig struct {
-	// IP is advertised in Contact/Via/Record-Route/SDP.
-	IP string `yaml:"ip"`
-	// Bind is the local address every public socket binds. Empty means IP;
-	// it differs only behind 1:1 NAT, where IP is not a local address.
+	IP   string `yaml:"ip"`
 	Bind string `yaml:"bind"`
 }
 
 // PrivateConfig is the side facing the switch.
 type PrivateConfig struct {
-	// IP is both the bind and the advertised address.
 	IP string `yaml:"ip"`
 }
 
-// TLSConfig is the PEM identity used by edge.listen.tls, edge.listen.wss and a
-// remote admin.
 type TLSConfig struct {
 	Cert string `yaml:"cert"`
 	Key  string `yaml:"key"`
@@ -101,38 +92,16 @@ func (l ListenPorts) Port(transport string) int {
 
 // EdgeConfig is the SIP/RTP/WebRTC edge proxy.
 type EdgeConfig struct {
-	// Switch lists the switch nodes as literal "IP:port" (UDP). One entry
-	// is a single upstream; more is a hash-user pool.
-	Switch []string `yaml:"switch"`
-	// SwitchDrain lists the switch nodes nothing new is hashed to while another
-	// is available. Each is an entry of Switch, and at least one is not listed.
-	SwitchDrain []string `yaml:"switch_drain"`
-	// SwitchCarrierPort is the port on each switch node that receives
-	// carrier traffic; 0 (the default) means the node's own switch port.
-	SwitchCarrierPort int         `yaml:"switch_carrier_port"`
-	Listen            ListenPorts `yaml:"listen"`
-	// Advertise is the public port FreeSBC names in Via, Contact and
-	// Record-Route for each listener, when a NAT in front translates the
-	// port (external 16060 to the listen port 5060). A transport left at 0
-	// advertises its listen port. Signaling only: the rtp range is never
-	// offset.
-	Advertise ListenPorts `yaml:"advertise"`
-	// Carriers maps a carrier name to its destination: "host[:port]", or a
-	// mapping that adds the transport and its TLS settings (CarrierConfig).
-	Carriers CarrierMap `yaml:"carriers"`
-	// CarrierSources are extra inbound carrier IPs/CIDRs.
-	CarrierSources []string `yaml:"carrier_sources"`
-	// SRTP is the SDES-SRTP policy for registered clients: off (the
-	// default), optional or required. Carriers have their own (CarrierConfig.SRTP).
-	SRTP string `yaml:"srtp"`
-	// AllowInsecureSDES lets SDES be used on a public leg whose signaling
-	// is not TLS or WSS, where the keys travel in the clear.
-	AllowInsecureSDES bool `yaml:"allow_insecure_sdes"`
-	// AllowRegisterAuthMismatch lets a 2xx to a REGISTER whose digest
-	// username differs from the To user record a binding. Off by default: a
-	// binding then needs a credential for the AoR it names (or the refresh
-	// of a binding that already has one).
-	AllowRegisterAuthMismatch bool `yaml:"allow_register_auth_mismatch"`
+	Switch                    []string    `yaml:"switch"`
+	SwitchDrain               []string    `yaml:"switch_drain"`
+	SwitchCarrierPort         int         `yaml:"switch_carrier_port"`
+	Listen                    ListenPorts `yaml:"listen"`
+	Advertise                 ListenPorts `yaml:"advertise"`
+	Carriers                  CarrierMap  `yaml:"carriers"`
+	CarrierSources            []string    `yaml:"carrier_sources"`
+	SRTP                      string      `yaml:"srtp"`
+	AllowInsecureSDES         bool        `yaml:"allow_insecure_sdes"`
+	AllowRegisterAuthMismatch bool        `yaml:"allow_register_auth_mismatch"`
 
 	// Compiled by validate.
 	switches    []netip.AddrPort
@@ -148,33 +117,23 @@ const (
 	SRTPRequired = "required"
 )
 
-// Carrier transports.
 const (
 	CarrierUDP = "udp"
 	CarrierTCP = "tcp"
 	CarrierTLS = "tls"
 )
 
-// DefaultCarrierTLSPort is DefaultCarrierPort for a tls carrier.
 const DefaultCarrierTLSPort = 5061
 
 // CarrierConfig is one edge.carriers value as written: the string form
 // "host[:port]" (UDP), or a mapping. UnmarshalYAML accepts both.
 type CarrierConfig struct {
-	Host string `yaml:"host"`
-	// Transport is udp (the default), tcp or tls.
-	Transport string `yaml:"transport"`
-	// CAFile replaces the system roots for this carrier's TLS server
-	// certificate. tls only.
-	CAFile string `yaml:"ca_file"`
-	// ClientCert and ClientKey are the PEM pair presented for mutual TLS:
-	// both or neither. tls only.
+	Host       string `yaml:"host"`
+	Transport  string `yaml:"transport"`
+	CAFile     string `yaml:"ca_file"`
 	ClientCert string `yaml:"client_cert"`
 	ClientKey  string `yaml:"client_key"`
-	// SRTP is the SDES-SRTP policy toward this carrier: off (the default),
-	// optional or required. Anything but off needs transport: tls unless
-	// edge.allow_insecure_sdes is set.
-	SRTP string `yaml:"srtp"`
+	SRTP       string `yaml:"srtp"`
 }
 
 const carrierShapeHint = `want "host[:port]" or a mapping of host, transport, ca_file, client_cert, client_key, srtp`
@@ -183,8 +142,6 @@ const carrierShapeHint = `want "host[:port]" or a mapping of host, transport, ca
 // decoder so entry errors keep the file's own line numbers and name the entry.
 type CarrierMap map[string]CarrierConfig
 
-// UnmarshalYAML decodes edge.carriers through the outer YAML decoder and
-// attaches the offending entry's name to any CarrierConfig decode error.
 func (m *CarrierMap) UnmarshalYAML(unmarshal func(any) error) error {
 	var raw map[string]CarrierConfig
 	err := unmarshal(&raw)
@@ -334,13 +291,10 @@ type Carrier struct {
 	// (RFC 3263 §4.2).
 	ExplicitPort bool
 	// Addr is the literal IP when Host is one, else the zero Addr.
-	Addr netip.Addr
-	// Transport is udp, tcp or tls.
-	Transport string
-	// The tls settings: paths, empty when unset.
+	Addr                          netip.Addr
+	Transport                     string
 	CAFile, ClientCert, ClientKey string
-	// SRTP is the SDES-SRTP policy: off, optional or required.
-	SRTP string
+	SRTP                          string
 }
 
 // DialPort is the port the carrier is dialed on when SRV gives none: the
@@ -353,108 +307,58 @@ func (c Carrier) DialPort() int {
 	return c.Port
 }
 
-// Literal reports whether the carrier host is an IP literal.
 func (c Carrier) Literal() bool { return c.Addr.IsValid() }
 
 type ShieldConfig struct {
-	// RateLimit applies to every public source that is not a carrier.
-	RateLimit string `yaml:"rate_limit"`
-	// CarrierRateLimit applies to carrier sources.
-	CarrierRateLimit string `yaml:"carrier_rate_limit"`
-	// Ban is how long a source fingerprinted as a scanner stays banned
-	// (in memory only).
-	Ban Duration `yaml:"ban"`
-	// MaxSessions caps concurrent calls holding a session slot (ringing or
-	// up), counted from the first out-of-dialog INVITE. 0 = the number of
-	// calls the rtp range can anchor. Hot.
-	MaxSessions int `yaml:"max_sessions"`
-	// InviteRateLimit is a global limit on new out-of-dialog INVITEs from
-	// admitted peers ("<n>/<s|m|h>", no per_ip). Empty = off. Hot.
-	InviteRateLimit string `yaml:"invite_rate_limit"`
-	// RegisterBan bans a public source whose failed REGISTER credential
-	// attempts pass a threshold ("<n>/<window>"), or "off". Hot, like the
-	// other thresholds below, which take the same syntax.
-	RegisterBan string `yaml:"register_ban"`
-	// RegisterBanAOR counts the same refused attempts per AoR across all
-	// sources. Over it, REGISTERs for that AoR from a source with no live
-	// binding of it are dropped silently for shield.ban.
-	RegisterBanAOR string `yaml:"register_ban_aor"`
-	// AdmissionBan bans a public source whose requests admission keeps
-	// dropping (out-of-dialog INVITE, SUBSCRIBE or MESSAGE from a source that
-	// is neither a carrier nor registered) past a threshold.
-	AdmissionBan string `yaml:"admission_ban"`
-	// RegisterBanLong, RegisterBanAORLong and AdmissionBanLong are a second,
-	// long-window stage of the three thresholds above, counted in the same
-	// entries and producing the same bans and locks. They catch a source that
-	// stays under the short window's N for as long as it likes. The short key
-	// stays the master switch of its class: while it is "off" nothing is
-	// counted at either stage.
-	RegisterBanLong    string `yaml:"register_ban_long"`
-	RegisterBanAORLong string `yaml:"register_ban_aor_long"`
-	AdmissionBanLong   string `yaml:"admission_ban_long"`
+	RateLimit          string   `yaml:"rate_limit"`
+	CarrierRateLimit   string   `yaml:"carrier_rate_limit"`
+	Ban                Duration `yaml:"ban"`
+	MaxSessions        int      `yaml:"max_sessions"`
+	InviteRateLimit    string   `yaml:"invite_rate_limit"`
+	RegisterBan        string   `yaml:"register_ban"`
+	RegisterBanAOR     string   `yaml:"register_ban_aor"`
+	AdmissionBan       string   `yaml:"admission_ban"`
+	RegisterBanLong    string   `yaml:"register_ban_long"`
+	RegisterBanAORLong string   `yaml:"register_ban_aor_long"`
+	AdmissionBanLong   string   `yaml:"admission_ban_long"`
 }
 
 type AdminConfig struct {
-	Listen string `yaml:"listen"`
-	// PasswordHash is a bcrypt hash (cost >= 10); the user is always "admin".
-	PasswordHash string `yaml:"password_hash"`
-	// AllowRemote permits a non-loopback listen address, served over HTTPS
-	// with the top-level tls identity.
-	AllowRemote bool `yaml:"allow_remote"`
-	// AllowedHosts are extra host names or IP literals (no port) the admin
-	// server accepts in the Host header, besides listen and, on a loopback
-	// listen, the loopback names.
+	Listen       string   `yaml:"listen"`
+	PasswordHash string   `yaml:"password_hash"`
+	AllowRemote  bool     `yaml:"allow_remote"`
 	AllowedHosts []string `yaml:"allowed_hosts"`
-	// Pprof serves net/http/pprof under /debug/pprof/ behind the same auth as
-	// the rest of the API.
-	Pprof bool `yaml:"pprof"`
+	Pprof        bool     `yaml:"pprof"`
 }
 
-// HEP transports.
 const (
 	HEPUDP = "udp"
 	HEPTCP = "tcp"
 	HEPTLS = "tls"
 )
 
-// HEPConfig is the hep section: where and how the edge ships a copy of every
-// SIP message to HOMER over HEPv3. There is no password: HOMER 11 ignores the
-// HEP auth key chunk.
 type HEPConfig struct {
-	// Address is the collector as a literal IP:port (HOMER 11: 9060 for
-	// udp and tcp, 9061 for tls).
-	Address string `yaml:"address"`
-	// Transport is udp (the default), tcp or tls.
-	Transport string `yaml:"transport"`
-	// TLS holds the client settings; transport: tls only.
-	TLS *HEPTLSConfig `yaml:"tls"`
-	// CaptureID is the capture agent ID (HEP chunk 0x0c).
-	CaptureID uint32 `yaml:"capture_id"`
-	// NodeName is the capture node name (HEP chunk 0x13); optional.
-	NodeName string `yaml:"node_name"`
-	// RedactAuth masks the value of Authorization and Proxy-Authorization
-	// in the mirrored copy. Nil means the default, true.
+	Address   string        `yaml:"address"`
+	Transport string        `yaml:"transport"`
+	TLS       *HEPTLSConfig `yaml:"tls"`
+	CaptureID uint32        `yaml:"capture_id"`
+	NodeName  string        `yaml:"node_name"`
+	// Nil means the default, true.
 	RedactAuth *bool `yaml:"redact_auth"`
 }
 
-// HEPTLSConfig is the TLS client side of the hep section.
 type HEPTLSConfig struct {
-	// CA replaces the system roots for the collector's certificate.
-	CA string `yaml:"ca"`
-	// Cert and Key are the PEM pair presented for HOMER's mutual TLS:
-	// both or neither.
+	CA   string `yaml:"ca"`
 	Cert string `yaml:"cert"`
 	Key  string `yaml:"key"`
 }
 
-// AdminUser is the only admin user name.
 const AdminUser = "admin"
 
 // MinBcryptCost is the lowest bcrypt cost admin.password_hash may carry, and
 // the cost `freesbc hash-password` generates.
 const MinBcryptCost = 10
 
-// DefaultRTP is used when rtp is unset.
 var DefaultRTP = PortRange{Min: 20000, Max: 29999}
 
 func withDefaults(c *Config) {
@@ -508,8 +412,6 @@ func withDefaults(c *Config) {
 	}
 }
 
-// HEPRedact reports whether the hep mirror masks Authorization headers. True
-// when hep is off.
 func (c *Config) HEPRedact() bool {
 	return c.HEP == nil || c.HEP.RedactAuth == nil || *c.HEP.RedactAuth
 }

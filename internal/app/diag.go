@@ -141,7 +141,6 @@ type DiagNote struct {
 	Message string `json:"message"`
 }
 
-// DiagReload is the reload state of the process.
 type DiagReload struct {
 	InSync          bool                  `json:"in_sync"`
 	Watching        bool                  `json:"watching"`
@@ -243,7 +242,6 @@ type DiagResult struct {
 	Runtime     *DiagRuntime          `json:"runtime,omitempty"`
 }
 
-// diagnosis collects one report.
 type diagnosis struct {
 	opts     DiagOptions
 	res      DiagResult

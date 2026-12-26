@@ -96,8 +96,6 @@ func TestAdminDepsDrain(t *testing.T) {
 	}
 }
 
-// The live-state closures reach the edge and return non-nil, empty results
-// on a fresh edge.
 func TestAdminDepsLiveState(t *testing.T) {
 	cfg, err := config.Parse([]byte(edgeOnlyYAML))
 	if err != nil {

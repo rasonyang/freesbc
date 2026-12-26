@@ -79,8 +79,7 @@ func TestAuditMarshalDecliningPreservesOrder(t *testing.T) {
 }
 
 // Invariant: an emitted body is built from scratch; nothing from the other
-// leg's body (in particular no address) may appear in it. The fmtp value is
-// free text that crosses legs verbatim.
+// leg's body (in particular no address) may appear in it.
 func TestAuditFmtpDoesNotCarryOtherLegText(t *testing.T) {
 	cases := map[string]string{
 		"sentinel address in fmtp":  "a=fmtp:0 x=" + auditSentinelIP + "\r\n",
@@ -129,7 +128,7 @@ func TestAuditParseRejectsNonUnicastDestination(t *testing.T) {
 	}
 }
 
-// RFC 3264 §6.1 allows one encoding under several payload types. An answer
+// RFC 3264 §8.3.2 allows one encoding under several payload types. An answer
 // that echoes the offer exactly must not be reported as renumbered.
 func TestAuditNegotiateDuplicateKeyNotRenumbered(t *testing.T) {
 	list := []Codec{
@@ -160,8 +159,6 @@ func TestAuditFingerprintRejectsControlBytes(t *testing.T) {
 	}
 }
 
-// The parseCodecs comment says out-of-range payload types are skipped, not
-// fatal; 128-255 are skipped but 256+ fail the whole body.
 func TestAuditParseSkipsPayloadTypeAbove255(t *testing.T) {
 	body := "v=0\r\no=- 1 1 IN IP4 198.51.100.9\r\ns=-\r\nc=IN IP4 198.51.100.9\r\nt=0 0\r\n" +
 		"m=audio 4000 RTP/AVP 0 300\r\n"

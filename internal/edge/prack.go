@@ -7,8 +7,7 @@ import (
 )
 
 // onPrackUpdate admits a PRACK (RFC 3262) or UPDATE (RFC 3311) and hands it
-// to onInDialog. RAck, RSeq and CSeq are end-to-end values and are not
-// rewritten.
+// to onInDialog.
 //
 // Both are valid in an early dialog (a reliable 18x is PRACKed before any
 // 2xx), so directionFor looks among the early forks too. Both are refused

@@ -10,10 +10,8 @@ import (
 	"github.com/freesbc/freesbc/internal/config"
 )
 
-// These tests cover the per-socket rate floor (shield.AllowRate). Every
-// test source is 127.0.0.1, so a "forged" source is another socket on
-// 127.0.0.1 with a different port. Timing-based over real UDP loopback:
-// re-run once before treating a flake as failure.
+// Every test source is 127.0.0.1, so a "forged" source is another socket on
+// 127.0.0.1 with a different port.
 
 // noRetransmit is below SIP's first UDP retransmission (T1 = 500 ms): an
 // answer faster than this was not preceded by a rate drop.

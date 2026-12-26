@@ -112,20 +112,18 @@ func newCollector(deps Deps, audit *auditLog, health *healthTracker, tlsRec func
 		restartRequired: prometheus.NewDesc("freesbc_config_restart_required", "Restart-only config keys changed on disk and not applied until restart.", nil, nil),
 		reloadFailed:    prometheus.NewDesc("freesbc_config_reload_failed", "1 while the last config reload failed and the previous config is still active, else 0.", nil, nil),
 
-		proxyRegs:       prometheus.NewDesc("freesbc_active_registrations", "Registration bindings the edge proxy currently holds.", nil, nil),
-		proxySubs:       prometheus.NewDesc("freesbc_edge_subscriptions", "SUBSCRIBE dialogs the edge routes NOTIFYs for, pending or active.", nil, nil),
-		proxyDialogs:    prometheus.NewDesc("freesbc_active_sip_dialogs", "Dialogs the edge proxy is currently on the path of.", nil, nil),
-		proxySessions:   prometheus.NewDesc("freesbc_edge_sessions", "Calls holding a session slot, ringing or up; the number shield.max_sessions caps.", nil, nil),
-		proxyDraining:   prometheus.NewDesc("freesbc_edge_draining", "1 while the edge is in drain mode and refuses new carrier calls, else 0.", nil, nil),
-		proxyMedia:      prometheus.NewDesc("freesbc_active_media_sessions", "Media sessions the edge proxy is anchoring.", nil, nil),
-		proxyWebRTC:     prometheus.NewDesc("freesbc_active_webrtc_sessions", "Anchored media sessions whose public leg is WebRTC.", nil, nil),
-		proxyRegTotal:   prometheus.NewDesc("freesbc_registration_total", "Registrations accepted by the upstream registrar through the proxy.", nil, nil),
-		proxyRegFailure: prometheus.NewDesc("freesbc_registration_failure_total", "Registrations that failed at or through the proxy.", nil, nil),
-		proxyRegAuth:    prometheus.NewDesc("freesbc_edge_register_auth_failures_total", "Failed REGISTER credential attempts struck against their source (shield.register_ban).", nil, nil),
-		proxyRegUnans:   prometheus.NewDesc("freesbc_edge_register_unanswered_total", "REGISTER attempts a switch node answered with nothing.", nil, nil),
-		proxyRegBrk:     prometheus.NewDesc("freesbc_edge_register_breaker_rejects_total", "REGISTERs answered 503 locally because every switch node's REGISTER breaker was open.", nil, nil),
-		// method and transport are bounded sets; a Call-ID label here would
-		// create a permanent series per call.
+		proxyRegs:        prometheus.NewDesc("freesbc_active_registrations", "Registration bindings the edge proxy currently holds.", nil, nil),
+		proxySubs:        prometheus.NewDesc("freesbc_edge_subscriptions", "SUBSCRIBE dialogs the edge routes NOTIFYs for, pending or active.", nil, nil),
+		proxyDialogs:     prometheus.NewDesc("freesbc_active_sip_dialogs", "Dialogs the edge proxy is currently on the path of.", nil, nil),
+		proxySessions:    prometheus.NewDesc("freesbc_edge_sessions", "Calls holding a session slot, ringing or up; the number shield.max_sessions caps.", nil, nil),
+		proxyDraining:    prometheus.NewDesc("freesbc_edge_draining", "1 while the edge is in drain mode and refuses new carrier calls, else 0.", nil, nil),
+		proxyMedia:       prometheus.NewDesc("freesbc_active_media_sessions", "Media sessions the edge proxy is anchoring.", nil, nil),
+		proxyWebRTC:      prometheus.NewDesc("freesbc_active_webrtc_sessions", "Anchored media sessions whose public leg is WebRTC.", nil, nil),
+		proxyRegTotal:    prometheus.NewDesc("freesbc_registration_total", "Registrations accepted by the upstream registrar through the proxy.", nil, nil),
+		proxyRegFailure:  prometheus.NewDesc("freesbc_registration_failure_total", "Registrations that failed at or through the proxy.", nil, nil),
+		proxyRegAuth:     prometheus.NewDesc("freesbc_edge_register_auth_failures_total", "Failed REGISTER credential attempts struck against their source (shield.register_ban).", nil, nil),
+		proxyRegUnans:    prometheus.NewDesc("freesbc_edge_register_unanswered_total", "REGISTER attempts a switch node answered with nothing.", nil, nil),
+		proxyRegBrk:      prometheus.NewDesc("freesbc_edge_register_breaker_rejects_total", "REGISTERs answered 503 locally because every switch node's REGISTER breaker was open.", nil, nil),
 		proxyReqIn:       prometheus.NewDesc("freesbc_sip_requests_total", "SIP requests received by the edge proxy.", []string{"method", "transport"}, nil),
 		proxyResOut:      prometheus.NewDesc("freesbc_sip_responses_total", "SIP responses sent by the edge proxy, by status class.", []string{"class"}, nil),
 		proxyRTPPktRx:    prometheus.NewDesc("freesbc_rtp_packets_rx_total", "RTP packets received across all media sessions, finished and live.", nil, nil),
@@ -152,10 +150,8 @@ func newCollector(deps Deps, audit *auditLog, health *healthTracker, tlsRec func
 		proxyInviteFail:  prometheus.NewDesc("freesbc_edge_invite_failures_total", "Out-of-dialog INVITEs that ended without a confirmed dialog, by far-end leg, direction and failure class (a caller's own CANCEL is not counted).", []string{"leg", "direction", "class"}, nil),
 		proxyCredMism:    prometheus.NewDesc("freesbc_edge_credential_mismatch_total", "Public INVITE, MESSAGE and SUBSCRIBE refused 403 because a credential named a username no binding at the source had proved, by method.", []string{"method"}, nil),
 		proxyBindRej:     prometheus.NewDesc("freesbc_edge_register_binding_rejected_total", "2xx REGISTER answers that recorded no binding because the request did not prove its Contact, credential or AoR, by reason.", []string{"reason"}, nil),
-		// carrier is a configured name or "unknown"; direction and method
-		// are bounded sets.
-		proxyCarrierReq: prometheus.NewDesc("freesbc_edge_carrier_requests_total", "SIP requests of the carrier path, by carrier, direction (inbound: carrier to switch, outbound: switch to carrier) and method.", []string{"carrier", "direction", "method"}, nil),
-		proxyCarrierReg: prometheus.NewDesc("freesbc_edge_carrier_registrations", "Live carrier registrations (switch to carrier) the edge holds, by carrier.", []string{"carrier"}, nil),
+		proxyCarrierReq:  prometheus.NewDesc("freesbc_edge_carrier_requests_total", "SIP requests of the carrier path, by carrier, direction (inbound: carrier to switch, outbound: switch to carrier) and method.", []string{"carrier", "direction", "method"}, nil),
+		proxyCarrierReg:  prometheus.NewDesc("freesbc_edge_carrier_registrations", "Live carrier registrations (switch to carrier) the edge holds, by carrier.", []string{"carrier"}, nil),
 	}
 }
 
@@ -355,9 +351,7 @@ func (c *collector) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
-// udpSocketLabels lists the udp sockets to read and the socket label of each:
-// "private" for a separate switch-facing socket, "shared" for the one socket
-// that serves both sides (private.ip equal to public.bind), else "public".
+// udpSocketLabels lists the udp sockets to read and the socket label of each.
 func udpSocketLabels(infos []Listener) ([]netip.AddrPort, map[netip.AddrPort]string) {
 	var want []netip.AddrPort
 	label := map[netip.AddrPort]string{}
@@ -415,7 +409,6 @@ func (s *Server) registry() http.Handler {
 	s.metricsOnce.Do(func() {
 		reg := prometheus.NewRegistry()
 		reg.MustRegister(collectors.NewGoCollector())
-		// Linux-only series (cpu, memory, fds) are absent elsewhere.
 		reg.MustRegister(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 		reg.MustRegister(newCollector(s.deps, &s.audit, &s.health, s.tlsRecord))
 		s.metricsHandler = promhttp.HandlerFor(reg, promhttp.HandlerOpts{})

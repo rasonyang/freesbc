@@ -23,11 +23,6 @@ import (
 // offer FreeSBC relayed and is rebuilt toward the callee with
 // rebuildInDialogAnswer; only then is the media pointed (applyReInvite), so
 // nothing is latched or sent before the answer is applied.
-//
-// An ACK cannot be refused. When the answer it carries is missing or
-// unusable it is forwarded without a body and both ends are ended, as for
-// a 2xx FreeSBC cannot anchor (ackThenBye); when it never arrives, the
-// same happens after ackTimeout.
 
 // errOfferTwice reports a second offer in a call whose session is already
 // allocated: another fork's 2xx or reliable 18x of an offerless INVITE.
@@ -47,7 +42,7 @@ type owedAnswer struct {
 	cseq uint32
 
 	// release frees the dialog's offer slot (a re-INVITE holds one until
-	// the ACK); timer is the Timer H style backstop for a lost ACK.
+	// the ACK); timer is the backstop for a lost ACK.
 	release func()
 	timer   *time.Timer
 }
@@ -82,7 +77,6 @@ func (d *dialog) setOwed(o *owedAnswer) {
 	d.tab.mu.Unlock()
 }
 
-// setAckAnswer remembers the body an owed answer was rebuilt into.
 func (d *dialog) setAckAnswer(answerer plane, cseq uint32, body []byte) {
 	d.tab.mu.Lock()
 	d.lastAck = &ackAnswer{answerer: answerer, cseq: cseq, body: body}
@@ -152,9 +146,8 @@ func (d *dialog) adoptOrigin(f *earlyFork, p plane) {
 	d.tab.mu.Unlock()
 }
 
-// armOwedTimer starts the backstop for an answer still owed once the
-// dialog is confirmed: the callee gives up on its 2xx after Timer H, and so
-// does FreeSBC, ending the call.
+// armOwedTimer starts the backstop (ackTimeout) for an answer still owed once
+// the dialog is confirmed.
 func (s *Server) armOwedTimer(d *dialog) {
 	d.tab.mu.Lock()
 	defer d.tab.mu.Unlock()
@@ -313,7 +306,6 @@ func stripBody(m interface {
 	m.RemoveHeader("Content-Type")
 }
 
-// isSDPBody reports whether m's Content-Type is SDP.
 func isSDPBody(m fsip.Editable) bool {
 	for _, h := range m.GetHeaders("Content-Type") {
 		if strings.Contains(strings.ToLower(h.Value()), "application/sdp") {

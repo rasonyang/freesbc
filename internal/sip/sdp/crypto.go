@@ -20,10 +20,9 @@ import (
 type CryptoSuite string
 
 // The suites this package understands. Anything else in an offer is
-// skipped, never an error (RFC 4568 §7.5: the answerer picks one it
+// skipped, never an error (RFC 4568 §7.1.2: the answerer picks one it
 // supports).
 const (
-	// SuiteAESCM128HMACSHA180 is mandatory to implement (RFC 4568 §6.2.1).
 	SuiteAESCM128HMACSHA180 CryptoSuite = "AES_CM_128_HMAC_SHA1_80"
 	SuiteAESCM128HMACSHA132 CryptoSuite = "AES_CM_128_HMAC_SHA1_32"
 	// SuiteAEADAES128GCM is RFC 7714 §14.1.
@@ -155,7 +154,7 @@ func OfferCrypto() ([]Crypto, error) {
 }
 
 // SelectCrypto picks the line to accept from an offer: the first usable one,
-// in offer order. RFC 4568 §7.5 has the answerer choose exactly one offered
+// in offer order. RFC 4568 §7.1.2 has the answerer choose exactly one offered
 // line.
 func SelectCrypto(offered []Crypto) (Crypto, bool) {
 	for _, o := range offered {

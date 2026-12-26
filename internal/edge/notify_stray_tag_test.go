@@ -12,14 +12,6 @@ import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
-// Tests for issue #84: FreeSWITCH's uuid_phone_event NOTIFY (Event: talk to
-// resume a held call) carries a To header copied from the sip_full_to
-// channel variable, so its tag can match no dialog. From the private plane,
-// a NOTIFY whose Call-ID names a dialog FreeSBC holds is forwarded to that
-// dialog's client whatever its tags; it is refused 481 only when no dialog
-// with a public route carries the Call-ID. Everything else keeps exact tag
-// matching.
-
 // fsStrayRequest builds an in-dialog request the fake switch sends in the
 // shape captured in issue #84 for a call it placed (res is the 2xx it got):
 // Request-URI sip:<sbc-private>:<port> with no user and no token, Route =
@@ -53,8 +45,7 @@ func fsStrayRequest(t *testing.T, h *harness, method sip.RequestMethod, res *sip
 	return req
 }
 
-// TestNotifyStrayToTagReachesBrowser is acceptance test 1 of issue #84: a
-// confirmed call from FreeSWITCH to a ws browser, then the resume NOTIFY
+// A confirmed call from FreeSWITCH to a ws browser, then the resume NOTIFY
 // exactly as captured — Event: talk, To identical to From — reaches the
 // browser with its To untouched, the browser's 200 reaches FreeSWITCH, and
 // the dialog, its media session and its ports are as they were. The switch
@@ -177,7 +168,6 @@ func (d *dialog) relaxedNotified() bool {
 	return d.relaxedNotify
 }
 
-// assertNotDelivered checks a refused request never reached the phone.
 func assertNotDelivered(t *testing.T, phone *client, method sip.RequestMethod) {
 	t.Helper()
 	if got := waitInbound(phone, method, 300*time.Millisecond); got != nil {
@@ -185,18 +175,6 @@ func assertNotDelivered(t *testing.T, phone *client, method sip.RequestMethod) {
 	}
 }
 
-// TestNotifyStrayToTagPaths covers the other cases of issue #84 on one
-// confirmed call from FreeSWITCH to a UDP phone:
-//   - test 3: a Call-ID that names no dialog → 481;
-//   - test 5: a BYE and an INFO with the same stray To tag → 481, and the
-//     BYE ends nothing;
-//   - a NOTIFY whose From tag is neither of the dialog's tags is forwarded
-//     all the same: tags are not checked on this path;
-//   - test 4: the same stray-tag NOTIFY from the PUBLIC plane is not
-//     relaxed: it is never routed back to the client side, and takes the
-//     existing public no-dialog path to the hashed upstream.
-//
-// Afterwards the dialog is still up and ends normally.
 func TestNotifyStrayToTagPaths(t *testing.T) {
 	h := startHarness(t, false)
 	phone, _, res := strayPhoneCall(t, h)
@@ -287,8 +265,7 @@ func TestNotifyStrayToTagPaths(t *testing.T) {
 	waitForRelease(t, h)
 }
 
-// TestNotifyStrayToTagSharedCallID is acceptance test 2 of issue #84, under
-// the rule adopted for it: FreeSWITCH places two calls to the same phone
+// FreeSWITCH places two calls to the same phone
 // with ONE Call-ID (different From tags), so two confirmed dialogs share
 // it. The stray-tag NOTIFY — built from the FIRST call — is forwarded to
 // the most recently created dialog with a public route, the second call,
@@ -335,10 +312,6 @@ func TestNotifyStrayToTagSharedCallID(t *testing.T) {
 	waitForRelease(t, h)
 }
 
-// TestNewestRoutedByCallID pins the helper the relaxed lookup rests on: it
-// returns the most recently created record carrying the Call-ID that has a
-// public route, and nothing when no record qualifies. An early record has
-// no route and never qualifies.
 func TestNewestRoutedByCallID(t *testing.T) {
 	tab := newDialogTable(NewMetrics(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	rec := func(callID string, st dialogState) *dialog {

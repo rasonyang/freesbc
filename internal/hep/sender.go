@@ -188,7 +188,6 @@ func (s *Sender) Send(p *Packet) bool {
 	}
 }
 
-// Stats returns a snapshot of the counters.
 func (s *Sender) Stats() Stats {
 	return Stats{
 		Sent:         s.sent.Load(),
@@ -391,7 +390,7 @@ func (s *Sender) dial() (net.Conn, error) {
 	s.mu.Unlock()
 	if s.stream {
 		// The collector never replies; reading only notices a peer that
-		// closed, so the next write reconnects instead of failing silently.
+		// closed, so the next write fails instead of being lost silently.
 		go func() {
 			io.Copy(io.Discard, c)
 			c.Close()

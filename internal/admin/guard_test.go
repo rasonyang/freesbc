@@ -121,7 +121,6 @@ func TestHostCheckDefaultPort(t *testing.T) {
 	if got := hostStatus(ts, "192.0.2.10", "/api/status", true); got != 200 {
 		t.Errorf("bare host on 443/TLS: got %d", got)
 	}
-	// Port 80 is not the TLS default.
 	if got := hostStatus(s, "localhost", "/api/status", true); got != 200 {
 		t.Errorf("sanity: %d", got)
 	}

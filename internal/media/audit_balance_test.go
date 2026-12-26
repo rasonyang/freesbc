@@ -9,11 +9,8 @@ import (
 )
 
 // Port-pool and goroutine balance across the media layer's exit paths:
-// normal Close, Close before Start, Start after Close, partial
-// AllocateAcross failure, silence timeout, WebRTC handshake timeout,
-// NewWebRTCSession failure, WebRTCSession Start with a cancelled context,
-// and WebRTCSession Close while Start waits on the leg. After every path
-// both pools must be empty and the goroutine count back to baseline.
+// after every path the pools must be empty, and after all of them the
+// goroutine count back to baseline.
 func TestAuditMediaPortPoolAndGoroutineBalance(t *testing.T) {
 	pub := newAuditPool("public", 24300, 24339, "127.0.0.1")
 	priv := newAuditPool("private", 24340, 24379, "127.0.0.1")

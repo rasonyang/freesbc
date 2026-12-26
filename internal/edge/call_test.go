@@ -75,8 +75,7 @@ func rtpPacket(pt uint8, seq uint16, payload int) []byte {
 	return p
 }
 
-// TestCaseB_UDPCallWithRTP is acceptance criteria 4, 6, 7, 8, 9 and 10 for
-// a plain SIP phone: signaling proxied, media anchored, PCMU and DTMF
+// TestCaseB_UDPCallWithRTP: signaling proxied, media anchored, PCMU and DTMF
 // passed through untranscoded, and neither side ever told the other's
 // address.
 func TestCaseB_UDPCallWithRTP(t *testing.T) {
@@ -104,7 +103,6 @@ func TestCaseB_UDPCallWithRTP(t *testing.T) {
 		t.Fatalf("INVITE: got %d, want 200", res.StatusCode)
 	}
 
-	// --- what FreeSWITCH was offered ---
 	invites := h.fs.waitFor(sip.INVITE, 1, 3*time.Second)
 	if len(invites) != 1 {
 		t.Fatalf("FreeSWITCH saw %d INVITEs", len(invites))
@@ -113,7 +111,7 @@ func TestCaseB_UDPCallWithRTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upstream offer unparseable: %v\n%s", err, invites[0].Body())
 	}
-	// Acceptance 9: FreeSWITCH must never be pointed at the phone.
+	// FreeSWITCH must never be pointed at the phone.
 	if upstream.Audio.Port == phonePort {
 		t.Error("upstream offer advertises the phone's own RTP port — media would bypass the SBC")
 	}
@@ -131,18 +129,15 @@ func TestCaseB_UDPCallWithRTP(t *testing.T) {
 	if c, ok := fsip.ContactURI(invites[0]); !ok || c.Port == 0 || c.Host != h.srv.topo.private.advIP.String() {
 		t.Errorf("upstream Contact = %v, want the SBC's private address", c)
 	}
-	// Record-Route must be present, and doubled: the two sides of this
-	// proxy speak different transports.
 	if rr := invites[0].GetHeaders("Record-Route"); len(rr) < 2 {
 		t.Errorf("Record-Route count = %d, want 2 (RFC 5658 double record-route)", len(rr))
 	}
 
-	// --- what the phone was answered ---
 	answer, err := parseLabSDP(res.Body())
 	if err != nil {
 		t.Fatalf("answer unparseable: %v\n%s", err, res.Body())
 	}
-	// Acceptance 10: the phone must never learn FreeSWITCH's media port.
+	// The phone must never learn FreeSWITCH's media port.
 	if answer.Audio.Port == h.fs.rtpPort {
 		t.Error("the phone was given FreeSWITCH's own RTP port")
 	}
@@ -158,7 +153,6 @@ func TestCaseB_UDPCallWithRTP(t *testing.T) {
 		t.Errorf("answer codec list = %s", got)
 	}
 
-	// --- bidirectional media through the SBC ---
 	publicPort := answer.Audio.Port
 	privatePort := upstream.Audio.Port
 	sbcPublic := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: publicPort}
@@ -180,13 +174,11 @@ func TestCaseB_UDPCallWithRTP(t *testing.T) {
 		t.Fatal("FreeSWITCH → phone audio never arrived")
 	}
 
-	// --- ACK must reach FreeSWITCH ---
 	sendAck(t, phone, invite, res, h.publicUDP)
 	if acks := h.fs.waitFor(sip.ACK, 1, 3*time.Second); len(acks) != 1 {
 		t.Errorf("FreeSWITCH saw %d ACKs, want 1", len(acks))
 	}
 
-	// --- teardown releases everything (acceptance 11 / case E) ---
 	if h.srv.ActiveCalls() != 1 {
 		t.Fatalf("active calls = %d, want 1", h.srv.ActiveCalls())
 	}
@@ -327,9 +319,9 @@ func waitForRelease(t *testing.T, h *harness) {
 		pubInUse, privInUse, h.srv.ActiveCalls(), h.srv.dialogs.sessionCount())
 }
 
-// TestCaseD_WebRTCCallSDP is acceptance criterion 5 at the signaling
-// layer: a browser's DTLS-SRTP offer over WebSocket becomes a plain RTP
-// offer upstream, and the browser gets a proper ICE-Lite / DTLS answer.
+// TestCaseD_WebRTCCallSDP: a browser's DTLS-SRTP offer over WebSocket becomes
+// a plain RTP offer upstream, and the browser gets a proper ICE-Lite / DTLS
+// answer.
 // The cryptographic half — real ICE, DTLS and SRTP — is exercised
 // end-to-end in media.TestWebRTCSessionEndToEnd.
 func TestCaseD_WebRTCCallSDP(t *testing.T) {
@@ -342,7 +334,6 @@ func TestCaseD_WebRTCCallSDP(t *testing.T) {
 		t.Fatalf("INVITE: got %d, want 200\n%s", res.StatusCode, res.String())
 	}
 
-	// --- FreeSWITCH must see ordinary RTP, with nothing WebRTC in it ---
 	invites := h.fs.waitFor(sip.INVITE, 1, 3*time.Second)
 	if len(invites) != 1 {
 		t.Fatalf("FreeSWITCH saw %d INVITEs", len(invites))
@@ -372,7 +363,6 @@ func TestCaseD_WebRTCCallSDP(t *testing.T) {
 		t.Errorf("opus fmtp lost upstream:\n%s", body)
 	}
 
-	// --- the browser must see a complete ICE-Lite / DTLS answer ---
 	ans := string(res.Body())
 	for _, want := range []string{
 		"UDP/TLS/RTP/SAVPF", "a=ice-lite", "a=ice-ufrag:", "a=ice-pwd:",
@@ -404,7 +394,6 @@ func TestCaseD_WebRTCCallSDP(t *testing.T) {
 		t.Error("the browser was given FreeSWITCH's RTP port")
 	}
 
-	// --- the anchored session is a WebRTC one ---
 	d, ok := h.srv.dialogs.confirmed(fsip.CallID(invite))
 	if !ok {
 		t.Fatal("no call recorded")
@@ -423,9 +412,8 @@ func TestCaseD_WebRTCCallSDP(t *testing.T) {
 	waitForRelease(t, h)
 }
 
-// TestInboundCallReachesRegisteredClient is acceptance criterion 3: an
-// INVITE from FreeSWITCH, addressed to the contact FreeSBC registered on a
-// phone's behalf, reaches that phone.
+// TestInboundCallReachesRegisteredClient: an INVITE from FreeSWITCH, addressed
+// to the contact FreeSBC registered on a phone's behalf, reaches that phone.
 func TestInboundCallReachesRegisteredClient(t *testing.T) {
 	h := startHarness(t, false)
 	phone := newUDPClient(t)
@@ -582,7 +570,6 @@ func TestRejectedCallReleasesMedia(t *testing.T) {
 	waitForRelease(t, h)
 }
 
-// OPTIONS is answered locally rather than multiplied onto FreeSWITCH.
 func TestOptionsAnsweredLocally(t *testing.T) {
 	h := startHarness(t, false)
 	phone := newUDPClient(t)
@@ -609,9 +596,8 @@ func TestOptionsAnsweredLocally(t *testing.T) {
 	}
 }
 
-// TestByeFromUpstreamReachesClient covers the hangup direction no other
-// test drives: FreeSWITCH ends the call (callee hung up, voicemail
-// finished, dialplan hangup) and the BYE must reach the client.
+// TestByeFromUpstreamReachesClient: FreeSWITCH ends the call (callee hung up,
+// voicemail finished, dialplan hangup) and the BYE must reach the client.
 //
 // The request FreeSWITCH sends carries no binding token — the token only
 // ever rides on the REGISTERed contact, not on the dialog's remote target
@@ -683,10 +669,7 @@ func TestByeFromUpstreamReachesClient(t *testing.T) {
 // The failure is forced deterministically: once the call is up, the
 // dialog's recorded public remote — the address every request toward the
 // phone is sent to — is replaced with one the socket cannot send to, so
-// the BYE fails before a byte leaves. Any transport-level failure on the
-// public plane produces the same situation the wildcard-bind bug produced
-// in production; this is the one that needs no second socket and no
-// mutable topology.
+// the BYE fails before a byte leaves.
 func TestByeForwardFailureAnswers200(t *testing.T) {
 	h := startHarness(t, false)
 	phone := newUDPClient(t)
@@ -755,9 +738,8 @@ func drain(ch chan *sip.Request) {
 	}
 }
 
-// TestReInviteKeepsMediaAnchored is acceptance criteria 9 and 10 for the
-// in-dialog case: a re-INVITE (sip.js hold/unhold, a FreeSWITCH session
-// timer refresh) must not hand either side the other's media address.
+// TestReInviteKeepsMediaAnchored: a re-INVITE (sip.js hold/unhold, a FreeSWITCH
+// session timer refresh) must not hand either side the other's media address.
 //
 // Passing the body through untouched would point FreeSWITCH straight at
 // the client and vice versa — media would leave the SBC entirely, mid-call.
@@ -803,7 +785,6 @@ func TestReInviteKeepsMediaAnchored(t *testing.T) {
 		t.Fatalf("re-INVITE: got %d, want 200", reRes.StatusCode)
 	}
 
-	// --- what FreeSWITCH was re-offered ---
 	invites := h.fs.waitFor(sip.INVITE, 2, 3*time.Second)
 	if len(invites) < 2 {
 		t.Fatalf("FreeSWITCH saw %d INVITEs, want 2", len(invites))
@@ -823,7 +804,6 @@ func TestReInviteKeepsMediaAnchored(t *testing.T) {
 		t.Errorf("hold direction lost: %v", upstream.Audio.Direction)
 	}
 
-	// --- what the client was answered ---
 	reAnswer, err := parseLabSDP(reRes.Body())
 	if err != nil {
 		t.Fatalf("re-answer unparseable: %v\n%s", err, reRes.Body())
@@ -848,9 +828,9 @@ func TestReInviteKeepsMediaAnchored(t *testing.T) {
 // unconditionally leaves that response with no Via at all, and the
 // requester's transaction layer cannot match it.
 //
-// RFC 3261 §16.7 settles both halves: step 2 says a 100 Trying is
-// hop-by-hop and MUST NOT be forwarded, and step 3 says the top Via must
-// be checked against the proxy's own before it is removed.
+// RFC 3261 settles both halves: §16.7 step 5 says a 100 Trying is
+// hop-by-hop and MUST NOT be forwarded, and §18.1.2 says the top Via must
+// be checked against the proxy's own.
 func TestSingleViaProvisionalIsAbsorbed(t *testing.T) {
 	h := startHarness(t, false)
 	phone := newUDPClient(t)
@@ -894,9 +874,6 @@ func TestSingleViaProvisionalIsAbsorbed(t *testing.T) {
 	waitForRelease(t, h)
 }
 
-// waitForDialog waits for the record a 2xx commits. Both INVITE paths
-// relay the final response BEFORE they commit the dialog, so a test that
-// reaches for the record immediately would race the commit.
 func waitForDialog(t *testing.T, h *harness, callID string) *dialog {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

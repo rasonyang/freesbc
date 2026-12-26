@@ -21,11 +21,6 @@ import (
 	"github.com/freesbc/freesbc/internal/sip/sdp"
 )
 
-// SDES-SRTP on public legs, over real loopback sockets: the public far end
-// is a pion/srtp peer (a client or a carrier), the switch a plain RTP
-// socket. Timing-based over real UDP loopback: re-run once before treating
-// a flake as failure.
-
 func srtpProfileOf(s sdp.CryptoSuite) srtp.ProtectionProfile {
 	switch s {
 	case sdp.SuiteAESCM128HMACSHA132:
@@ -224,7 +219,6 @@ func (r *sdesRig) invite(t *testing.T, body string) (*sip.Request, *sip.Response
 	return inv, r.phone.do(t, inv, r.dest)
 }
 
-// fsOffer is the body of the n-th INVITE the switch received.
 func (r *sdesRig) fsOffer(t *testing.T, n int) *sip.Request {
 	t.Helper()
 	invs := r.h.fs.waitFor(sip.INVITE, n, 3*time.Second)
@@ -443,9 +437,6 @@ func registeredRuri(t *testing.T, h *harness) sip.Uri {
 	return ruri
 }
 
-// answerWith makes the phone answer a switch call: mode "savp" selects the
-// first offered line (and records the offer and the phone's key on got),
-// "plain" answers RTP/AVP.
 type phoneAnswer struct {
 	offer *sdp.Session
 	own   sdp.Crypto
@@ -641,7 +632,6 @@ func TestSDESCarrierTLSRequired(t *testing.T) {
 	})
 }
 
-// phoneReInvite sends a re-INVITE inside an established call.
 func phoneReInvite(t *testing.T, r *sdesRig, inv *sip.Request, res *sip.Response, cseq uint32, body string) *sip.Response {
 	t.Helper()
 	re := sip.NewRequest(sip.INVITE, inv.Recipient)
@@ -738,8 +728,6 @@ func TestSDESReInvite(t *testing.T) {
 	waitForRelease(t, r.h)
 }
 
-// bumpCSeq returns a copy of inv whose CSeq is n, for building the ACK or
-// BYE of a later transaction.
 func bumpCSeq(inv *sip.Request, n uint32) *sip.Request {
 	c := inv.Clone()
 	c.RemoveHeader("CSeq")
@@ -762,7 +750,6 @@ func TestSDESKeysNeverLogged(t *testing.T) {
 	}
 	fsbc := requireSAVPAnswer(t, res.Body(), own)
 	r.hangUp(t, inv, res)
-	// A body with an unusable first line is logged on its way through.
 	inv2, bad := r.invite(t, strings.Replace(sdesBody(t, peer.port(), own), "a=crypto:", "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:KEYKEYKEYKEYKEYKEY\r\na=crypto:", 1))
 	if bad.StatusCode == 200 {
 		r.hangUp(t, inv2, bad)
