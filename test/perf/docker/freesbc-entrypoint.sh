@@ -1,6 +1,6 @@
 #!/bin/sh
 # Generate a self-signed certificate for edge.listen.wss on first start, then
-# exec freesbc so it is PID 1 (run.sh samples /proc/1 as a fallback).
+# exec freesbc so it is PID 1.
 set -e
 mkdir -p /etc/freesbc
 if [ ! -s /etc/freesbc/cert.pem ]; then

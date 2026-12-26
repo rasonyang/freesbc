@@ -17,7 +17,7 @@ R06 | todo | - | ecs-user ssh keys distributed, all self-checks PASS, ssh aliase
 R07 | done | - | Pi agent already installed on all three hosts (nothing to do)
 R08 | todo | - | smoke SWITCH=sipp: call, 5 users
 R09 | todo | - | smoke FreeSWITCH: call, 5 users
-M03 | todo | - | competitor scenario (50 CPS to 1000 concurrent, 600 s): all cores, 4, 2; SIPp, then FreeSWITCH
+M03 | todo | - | competitor scenario (50 CPS to 1000 concurrent, 600 s): all cores, 2, 1; SIPp, then FreeSWITCH
 M01 | todo | - | CPS steps without media: call, carrier-in, carrier-out
 M02 | todo | - | concurrent G.711 calls up to 80% CPU / loss limit
 M04 | todo | - | registrations held, REGISTER/s at refresh

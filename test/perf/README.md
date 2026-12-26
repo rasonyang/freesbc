@@ -14,7 +14,7 @@ WebRTC (ICE-Lite + DTLS-SRTP). Everything lives in this directory:
 | `sipp/*.xml` | SIPp scenarios (below). |
 | `pcap/` | `g711u_10s.pcap` (10 s of PCMU, 20 ms packets, 115 KB) and `gen_pcap.py` to make longer ones. |
 | `webrtcload/` | Go WebRTC load client (`package main` in this module). |
-| `sample.sh`, `scrape.awk`, `summarize_*.awk` | The sampler and the summary code `run.sh` uses. |
+| `sample.sh`, `*.awk` | The sampler and the summary code `run.sh` uses. |
 | `out/` | One directory per run (git-ignored). |
 
 ## Method
@@ -183,7 +183,7 @@ here so you can recognise the symptom:
 | `rtp` range | 20000-29999 = 5000 calls | 503 when ports run out (`freesbc_media_port_allocation_failure_total`) | `perf-wide.yaml`: 10000-59999 = 25000 calls |
 | `shield.max_sessions` | the pair count of `rtp` | 503 + `Retry-After` (`invite_rejects_total{reason="session_cap"}`) | explicit 25000 in `perf-wide.yaml`; may not exceed the range |
 | `shield.invite_rate_limit` | off | 503 (`reason="invite_rate"`) | off |
-| Registration caps | 20000 bindings, 10 per AoR | REGISTER refused | `register`/`call` use distinct users up to `-u`; a binding is keyed on AoR + Call-ID, so refreshes reuse the Call-ID |
+| Registration caps | 20000 bindings, 10 per AoR | REGISTER still gets its 200, but FreeSBC keeps no binding (log `registration binding rejected`) | `register`/`call` use distinct users up to `-u`; a binding is keyed on AoR + Call-ID, so refreshes reuse the Call-ID |
 | Stream connections | 256 per source IP, 10000 total | WS/WSS connects refused | `webrtcload -conns` (default 20) multiplexes many users over few connections; beyond 256 concurrent connections add source IPs |
 | File descriptors | OS limit | `too many open files` | compose sets `nofile` 1048576; on a real host raise `LimitNOFILE` (4 UDP sockets per call plus connections) |
 | Silence watchdog | 5 min of no RTP ends a confirmed call | long holds without RTP die | pcap covers the hold |
@@ -296,7 +296,7 @@ lab-only profile (no digest) on its own port; read its notes first.
 5. **Restart FreeSBC between runs** (`systemctl restart freesbc`) so RSS, bans and
    bindings start clean, and clear FreeSWITCH's registrations
    (`fs_cli -x 'sofia profile perf flush_inbound_reg'`).
-6. Copy this directory to every host that runs SIPp (the generator runs `run.sh`
+6. Copy this directory to the FreeSBC host and every host that runs SIPp (the generator runs `run.sh`
    locally): `rsync -a test/perf/ sbc:/opt/freesbc/test/perf/`.
 
 **Commands** (on the generator host, repo root):
@@ -358,7 +358,7 @@ export SBC_PUBLIC=203.0.113.7 SBC_PRIVATE=10.77.0.2     # FreeSBC
 export LOADGEN_IP=203.0.113.50 CARRIERGEN_IP=203.0.113.51  # two public IPs on the generator; the second is in carrier_sources
 export SWITCH_IP=10.77.0.10 CARRIER_IP=203.0.113.60
 export SBC_EXEC="ssh sbc"  SWITCH_EXEC="ssh switch"  CARRIER_EXEC="ssh carrier"
-export REMOTE_PERF=/opt/freesbc/test/perf   # this directory on every host that runs SIPp
+export REMOTE_PERF=/opt/freesbc/test/perf   # this directory on the FreeSBC host and every host that runs SIPp
 test/perf/run.sh -r 50 -t 60 -H 30 call
 ```
 

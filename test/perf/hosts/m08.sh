@@ -7,7 +7,7 @@
 #
 # Starts FreeSBC clean on the sbc host (all cores), hostmon on B (60 s), then
 #   run.sh -i 30 -c CALLS -H 240 -t HOURS*3600 -u CALLS call
-# (hold 240 s, under the 300 s the pcap/silence-watchdog pair is good for; metrics every 30 s),
+# (metrics every 30 s),
 # and an hourly goroutine and heap snapshot from the admin API into results/<date>/soak/. When the run
 # ends it writes soak-report.md in the run directory (soakcheck.sh, runcheck.sh, call-end
 # reasons). Pass: no growth over 5% between the first and last quarter of goroutines, RSS,

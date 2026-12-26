@@ -10,7 +10,7 @@
 #   - calls_ok + calls_failed < calls_created: SIPp was killed or aborted with calls
 #     in flight. run.sh counts such a run as 0% failed; it is not a pass. In step
 #     mode this also invalidates the "max sustained rate" line.
-#   - a webrtc run with calls_ok + calls_failed < calls_attempted, or reg_failed > 0
+#   - a webrtc run with calls_ok + calls_failed < calls_attempted
 #   - a run with no SIPp stats at all (no sipp block, or sipp_stats=empty)
 #   - non-step runs: invite_rejects, admission_drops, shield_drops, port_alloc_failures
 #     or udp_rcvbuf_errors above 0 (step runs: WARN, the failing step causes them)

@@ -16,7 +16,7 @@
 #
 #   daily-report.sh --retar [YYYY-MM-DD]   only rebuild the tarball (progress.md refreshed first).
 #                                          Run it after the last progress.sh set (R18) and after
-#                                          any edit of summary.md, so the tarball is not older. Everything text is scrubbed of IPv4
+#                                          any edit of summary.md, so the tarball is not older. Everything text is scrubbed of
 # public IPv4 addresses (private RFC1918 ones stay) and of key/password material. Nothing is
 # uploaded: pull-results.sh (laptop) copies it off; the issue comment is posted
 # on the loadgen host with `gh issue comment 109 --body-file summary.md`.
@@ -43,7 +43,6 @@ if [ "$RETAR" = 1 ]; then
 fi
 mkdir -p "$D"/runs "$D"/notes "$D"/logs "$D"/pprof "$D"/changes
 
-# ------------------------------------------------------------- runs
 for r in "$PERF"/out/"$STAMP"-*; do
 	[ -d "$r" ] || continue
 	n=$(basename "$r")
@@ -55,7 +54,6 @@ for r in "$PERF"/out/"$STAMP"-*; do
 	if [ -d "$r/pprof" ]; then cp -r "$r/pprof" "$D/runs/$n/"; fi # run.sh PROFILE_AT
 done
 
-# ------------------------------------------------------------- notes, progress
 cp "$RES/progress.md" "$D/progress.md" 2>/dev/null || true
 for role in loadgen sbc switch; do
 	if [ "$role" = loadgen ]; then
@@ -65,7 +63,6 @@ for role in loadgen sbc switch; do
 	fi
 done
 
-# ------------------------------------------------------------- kit files the agents modified
 # An agent backs a file up as <file>.orig-<date> before its first edit; the backups
 # list the changes. Diffs go to changes/<role>-<file>.diff, summary.md only lists files.
 : >"$D/changes/list.txt"
@@ -82,7 +79,6 @@ for role in loadgen sbc switch; do
 	done
 done
 
-# ------------------------------------------------------------- hosts
 facts='
 echo "role=$(cat /etc/perf-role 2>/dev/null)"
 echo "instance_type=$(curl -s --max-time 2 http://100.100.100.200/latest/meta-data/instance/instance-type || echo unknown)"
@@ -106,7 +102,6 @@ for role in loadgen sbc switch; do
 	else $SSH "$role" sh -c "'$facts'" >>"$D/hosts.txt" 2>&1; fi
 done
 
-# ------------------------------------------------------------- logs (trimmed)
 $SSH sbc "sudo journalctl -u freesbc --since '$DATE 00:00:00' --no-pager 2>/dev/null | grep -E 'WARN|ERROR|level=(warn|error)' | tail -300" >"$D/logs/freesbc-warn-error.log" 2>/dev/null
 $SSH sbc "sudo journalctl -u freesbc --since '$DATE 00:00:00' --no-pager 2>/dev/null | tail -200" >"$D/logs/freesbc-tail.log" 2>/dev/null
 $SSH switch "sudo tail -n 400 /var/log/freeswitch-perf/freeswitch.log 2>/dev/null | grep -E 'WARN|ERR|CRIT|ALERT' | tail -200" >"$D/logs/freeswitch-warn-error.log" 2>/dev/null
@@ -118,7 +113,6 @@ if ls "$D"/pprof/*.pb.gz >/dev/null 2>&1; then
 	scp -q -o BatchMode=yes sbc:/usr/local/bin/freesbc "$D/pprof/freesbc-linux" 2>/dev/null || note "could not copy the freesbc binary"
 fi
 
-# ------------------------------------------------------------- scrub
 # public IPv4, API keys, password material, hashes.
 find "$D" -type f \( -name '*.txt' -o -name '*.diff' -o -name '*.md' -o -name '*.log' -o -name '*.csv' \) | while read -r f; do
 	perl -pi -e '
@@ -129,7 +123,6 @@ find "$D" -type f \( -name '*.txt' -o -name '*.diff' -o -name '*.md' -o -name '*
 		s/\$2[aby]\$\d\d\$\S+/REDACTED-HASH/g;' "$f"
 done
 
-# ------------------------------------------------------------- summary.md
 S=$D/summary.md
 hostval() { # ROLE KEY
 	awk -v r="$1" -v k="$2" '$0 == "== " r " ==" { on = 1; next } /^== / { on = 0 } on && index($0, k "=") == 1 { sub(/^[^=]*=/, ""); print; exit }' "$D/hosts.txt"
@@ -216,7 +209,6 @@ hostval() { # ROLE KEY
 } >"$S"
 perl -pi -e 's/\b(?!10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.|127\.|0\.0\.0\.0|255\.|100\.100\.|169\.254\.)(\d{1,3}\.){3}\d{1,3}\b/x.x.x.x/g' "$S"
 
-# ------------------------------------------------------------- tarball
 (cd "$RES" && tar czf "$DATE.tar.gz" "$DATE" progress.md 2>/dev/null)
 lines=$(wc -l <"$S" | tr -d ' ')
 note "report: $S ($lines lines), tarball: $RES/$DATE.tar.gz"

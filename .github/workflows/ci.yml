@@ -1,6 +1,4 @@
-# Fast checks on every push to main and every pull request: formatting,
-# module tidiness, vet, build, the example config, the full test suite
-# under the race detector, and known-vulnerability scanning. The long
+# Fast checks on every push to main and every pull request. The long
 # checks (repeated runs, fuzzing) live in soak.yml.
 name: CI
 
@@ -88,8 +86,8 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # Linux routes all of 127/8, so the test that binds 127.0.0.2 runs
-      # here (it skips on a stock macOS runner).
+      # Linux routes all of 127/8, so the tests that bind 127.0.0.2 or
+      # 127.0.0.3 run here (they skip on a stock macOS runner).
       - name: go test -race
         run: go test -race -count=1 -timeout 20m ./... 2>&1 | grep -v 'UDP ref went negative on try close'; exit "${PIPESTATUS[0]}"
 

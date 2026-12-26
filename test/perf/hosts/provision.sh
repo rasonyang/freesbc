@@ -85,7 +85,6 @@ esac
 [ "${VERSION_ID:-}" = "24.04" ] || log "WARNING: written for Ubuntu 24.04, this is ${PRETTY_NAME:-unknown}"
 [ "$(uname -m)" = x86_64 ] || die "x86_64 only (SIPp pcap build, Go tarball, FreeSWITCH image)"
 
-# ---- the address plan -----------------------------------------------------
 [ -f "$PLAN_ENV" ] || die "no plan file $PLAN_ENV"
 # shellcheck disable=SC1090
 . "$PLAN_ENV"
@@ -141,7 +140,6 @@ export DEBIAN_FRONTEND=noninteractive
 # proxy-client writes /etc/environment; honor it in this script too
 if [ -r /etc/environment ]; then set -a; . /etc/environment; set +a; fi
 
-# ---------------------------------------------------------------- helpers
 need_reach() { # LABEL URL: fail fast with a pointer to the STEPS.md
 	curl -sS -m 8 -o /dev/null "$2" 2>/dev/null || die "cannot reach $1 ($2). This host has no (or a blocked) route to it: see STEPS.md R00 and the appendix on egress without a public IP. Nothing was changed for this step."
 }
@@ -491,7 +489,7 @@ go_build() { # OUTPUT PACKAGE [ldflags]
 pi_hint() { log "next: the matching step in STEPS.md (Pi is already installed)"; }
 
 # Any host may carry an extra NIC in the same subnet that the kit does not use
-# (STEPS.md R00; currently A's eth1, left DOWN). Loose reverse-path filtering keeps
+# (STEPS.md R00). Loose reverse-path filtering keeps
 # replies and requests from being dropped; it is harmless on a one-NIC host.
 loose_rp_filter() {
 	printf 'net.ipv4.conf.all.rp_filter = 2\nnet.ipv4.conf.default.rp_filter = 2\n' >/etc/sysctl.d/92-perf-rpfilter.conf
@@ -508,7 +506,6 @@ extra_nic_ok() {
 	[ -z "$(ip -4 route show default dev eth1)" ]
 }
 
-# ---------------------------------------------------------------- roles
 role_loadgen() {
 	base_packages
 	render_kit
@@ -868,7 +865,6 @@ role_authkey() {
 	exit 0
 }
 
-# ---------------------------------------------------------------- C's internet egress
 # Path 1 (OS route): C routes its default via A, A masquerades C. The Alibaba
 # VPC router may not deliver a packet to an in-subnet next hop that the guest
 # OS chose; egress-client tests it and rolls back when it does not work.
@@ -1054,7 +1050,6 @@ role_proxy_client() {
 	log "proxy-client done; new ssh sessions pick up /etc/environment"
 }
 
-# ---------------------------------------------------------------- self-check
 FAILS=0
 check() { # NAME command...
 	name=$1; shift

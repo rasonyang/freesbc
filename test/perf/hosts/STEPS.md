@@ -8,13 +8,10 @@
 > 笔记本侧的命令（R00 探测、R02 同步、`pull-results.sh`）由操作员或笔记本上的 Claude 执行；agent 不做。
 
 目的：在三台实例上做 issue #109 要求的正式三机压测。2026-10-18 的结果在 [`docs/performance.md`](../../../docs/performance.md)，还没测的项目见其中的 [Pending](../../../docs/performance.md#pending)。
-上一次是小规格的流程演练（已通过冒烟）；这次用大规格实例、两个 vSwitch，并且看性能。
 
 进度保存在 loadgen 主机的 `/opt/freesbc/results/progress.md`（`test/perf/hosts/progress.sh show|next|set`）。装机和收工的步骤编号是
 R00 到 R09、R18，测量是 M01 到 M08。每天收工时出报告并拉回笔记本（[收工](#收工)），第二天从第一个不是 `done` 的步骤继续（[第二天](#第二天)）。
 
-脚本只做过 `bash -n`、shellcheck 和本地渲染后的 `freesbc check`；上次演练的冒烟在真实实例上跑通过，但这次新增的部分（eth1 在另一个 vSwitch、
-`sbc-cores`、`hostmon`、`m03.sh`、`ladder.sh`、`m08.sh`）**没有在真实实例上跑过**，出问题时最先怀疑它们。
 所有命令、文件名、日志字符串保持英文原样。
 
 ## 实例规格与拓扑
@@ -33,7 +30,7 @@ B 和竞品的机器（Xeon X5670 6C/12T 2.93 GHz、8 GB、128 GB SSD、Debian 1
 FreeSBC 的 `public.ip` 是 B 的 eth0 地址，`private.ip`（私网 SIP 固定在 `B_PRIV_IP:5060`）是 B 的 eth1 地址，eth1 和 C 同一个子网、直连，所以 B 上
 不需要策略路由（`provision.sh` 只在两块网卡同子网时才加，那是 `PRIV_SUBNET_CIDR == SUBNET_CIDR` 的老布局）。eth1 不带默认路由。
 
-安全组：**一个**安全组，组内全放行；公网只放 tcp 22，来源是管理员出口 CIDR。组内全放行等于演练时那张按角色收紧的表不再需要；
+安全组：**一个**安全组，组内全放行；公网只放 tcp 22，来源是管理员出口 CIDR。
 隔离靠 FreeSBC 的 socket 绑定和 C 上服务只接受 `B_PRIV_IP` 的配置（FreeSWITCH/Asterisk 无摘要认证，不能对别的地址放开）。
 
 所有地址来自 [`plan.env`](plan.env)（唯一来源）。尚未创建的东西用 `__ASSIGN_IN_CONSOLE__` 占位，`provision.sh` 和 `render.sh` 遇到占位符会拒绝运行。
@@ -41,20 +38,20 @@ FreeSBC 的 `public.ip` 是 B 的 eth0 地址，`private.ip`（私网 SIP 固定
 | 变量 | 含义 |
 |---|---|
 | `SUBNET_CIDR` / `PREFIX_LEN` | 公网 vSwitch 网段与前缀（172.30.96.0/20，20） |
-| `PRIV_SUBNET_CIDR` / `PRIV_PREFIX_LEN` | 私网 vSwitch 网段与前缀（控制台新建后填，占位） |
+| `PRIV_SUBNET_CIDR` / `PRIV_PREFIX_LEN` | 私网 vSwitch 网段与前缀（控制台新建后填） |
 | `A_IP`, `A_CARRIERGEN_IP`, `A_CARRIER_UAS_IP` | A 的主 IP；运营商发生器（`carrier_sources`）；运营商 UAS（carrier-out） |
 | `A_LOADGEN2_IP` | 可选：A 的第三个辅助 IP，M06 的第二个客户端源地址（空 = 没有） |
 | `B_PUB_IP` | B eth0 的 IP，`public.ip` = `public.bind` |
-| `B_PRIV_IP` / `B_PRIV_IF` / `B_PRIV_ADDR_MODE` | B 第二块 ENI 的 IP（占位）/ 网卡名（eth1）/ `static` 或 `dhcp` |
+| `B_PRIV_IP` / `B_PRIV_IF` / `B_PRIV_ADDR_MODE` | B 第二块 ENI 的 IP / 网卡名（eth1）/ `static` 或 `dhcp` |
 | `B_GOMEMLIMIT` / `B_MEMORY_MAX` | B 上 FreeSBC 的 `GOMEMLIMIT`（默认 6GiB）/ systemd `MemoryMax`（空 = 不限，B 本身 8 GiB） |
-| `C_IP` | C 的主 IP（私网 vSwitch，占位） |
+| `C_IP` | C 的主 IP（私网 vSwitch） |
 | `NET_IF` / `A_EXTRA_IF` | 主网卡名；放 A 额外 IP 的网卡（都是 eth0） |
 | `DOCKER_REGISTRY_MIRROR` | C 的 Docker 镜像加速器 URL（空 = 不用，见 R05） |
 
 C 上的端口：SIPp UAS `5060`（carrier-out 的 UAC 从 `5070` 发出）、Asterisk `5080`（RTP `10000-10999`）、
 FreeSWITCH `5090`（RTP `20000-59999`）、SIPp RTP echo `6000+`。同一时间只有一个后端被用，由 B 上的配置决定（`freesbc-use sipp|fs|ast`）。
 
-调优（`provision.sh` 做）：所有主机 `rmem_max`/`wmem_max` 8 MiB、`netdev_max_backlog`、`udp_mem`、`nofile`/`nproc` 不限；B 和 C 的临时端口范围移到
+调优（`provision.sh` 做）：所有主机 `rmem_max`/`wmem_max` 8 MiB、`netdev_max_backlog`、`udp_mem`、`nofile`/`nproc` 不限；临时端口范围移到
 60000-65535（避开 RTP 范围）；B（4 vCPU）：`rtp: 10000-59999`、`max_sessions: 25000`（按预期并发留足余量，上限不是瓶颈；核数相关的只有 `sbc-cores`）、`LimitNOFILE=1048576`、`GOMEMLIMIT=$B_GOMEMLIMIT`（B_MEMORY_MAX 为空则无 `MemoryMax`）、
 `sbc-cores`（限核）和 `hostmon`（整机采样）装到 `/usr/local/bin`；C：FreeSWITCH `sessions-per-second` 5000、`max-sessions` 30000、RTP 20000-59999、日志 warning。
 
@@ -104,7 +101,6 @@ less /tmp/probe-ecs-A.txt
    填 `PRIV_SUBNET_CIDR`、`PRIV_PREFIX_LEN`、`B_PRIV_IP`；C 的 `primary=` 填 `C_IP`（必须落在 `PRIV_SUBNET_CIDR` 里，`provision.sh` 会检查）。
 2. **网卡名**：A、C 带主 IP 的网卡填 `NET_IF`（预期 eth0）；B 的第二块 ENI 在 OS 里的名字填 `B_PRIV_IF`（预期 eth1；热挂载的 ENI 在 OS 里没有配置，`ip -br addr` 里是 DOWN、没有地址，这是正常的，`provision.sh sbc` 会配）。
 3. **B 应当有两块 ENI**（元数据两行）：eth0 在公网 vSwitch，eth1 在私网 vSwitch。只有一行说明第二块 ENI 没挂上，回 R01。
-   若私网和公网碰巧是同一个 vSwitch（`PRIV_SUBNET_CIDR == SUBNET_CIDR`，老布局），`provision.sh sbc` 改走源地址策略路由 + `rp_filter=2` 的路径；正常情况下是两个 vSwitch，不走它。
 4. **C 的出网**：C 在私网 vSwitch，没有公网 IP 就没有出网。预期 C 有公网 IP；探测输出的出网表会证实（apt 镜像、goproxy.cn、github.com 应可达，Docker Hub 不可达）。
 5. 看探测输出里的几件事：`sudo=ok`（否则 provision 跑不了）、`ufw` 应为 inactive、`instance/instance-type`、`nproc`、内存（B 8 GiB）、`lscpu` 型号。
 
@@ -129,7 +125,7 @@ less /tmp/probe-ecs-A.txt
 6. **安全组**：三台和 B 的 ENI 用**同一个**安全组；入方向：组内全放行（来源是本安全组），再加一条 tcp 22 来自管理员出口 CIDR。不要对公网开放别的端口。
 7. 操作系统里的配置不是控制台做的：`provision.sh` 用 netplan 配 A 的辅助 IP 和 B 的 eth1（前缀来自 `plan.env`）。
 
-完成检查：`grep ASSIGN test/perf/hosts/plan.env` 无输出（`DOCKER_REGISTRY_MIRROR` 和可选键除外，它们不是占位符）；三台能从笔记本 ssh；`ssh ecs-B 'ip -br link'` 能看到 eth1。
+完成检查：`grep =__ASSIGN test/perf/hosts/plan.env` 无输出；三台能从笔记本 ssh；`ssh ecs-B 'ip -br link'` 能看到 eth1。
 
 ### C 的出网
 
@@ -151,7 +147,7 @@ done
 ```
 
 `plan.env` 改动后重新同步即可。完成检查：`ssh ecs-A ls /opt/freesbc/test/perf/hosts/provision.sh`，且三台上
-`grep ASSIGN /opt/freesbc/test/perf/hosts/plan.env` 无输出。
+`grep =__ASSIGN /opt/freesbc/test/perf/hosts/plan.env` 无输出。
 
 ## R03 到 R05 Provision
 
@@ -187,7 +183,7 @@ SIPp 源码包：**C 能访问 github.com**（上次演练实测），`provision
 自检全 PASS 才算完成（`ssh to <host>` 各项用 `~/.ssh/aicc-dev-ecs.pem`；某台主机还没装好或没有 pem 时这些项 FAIL 是正常的）。三个脚本都是幂等的：失败后直接重跑。
 自检还会检查：`~/.ssh/aicc-dev-ecs.pem.pub`（若存在）是否和 pem 是一对——不是就 FAIL，并给出办法：`mv ~/.ssh/aicc-dev-ecs.pem.pub ~/.ssh/aicc-dev-ecs.pem.pub.stale`。
 
-它们做的事（读失败信息时用）：sysctl（`rmem_max`/`wmem_max` 8388608、`netdev_max_backlog`、`udp_mem`、B/C 的临时端口范围 60000-65535）；`nofile` 1048576、`nproc` 不限；`ecs-user` 的 ssh 配置（检查 `~/.ssh/aicc-dev-ecs.pem` 存在、权限 600、.pub 不陈旧）；
+它们做的事（读失败信息时用）：sysctl（`rmem_max`/`wmem_max` 8388608、`netdev_max_backlog`、`udp_mem`、临时端口范围 60000-65535）；`nofile` 1048576、`nproc` 不限；`ecs-user` 的 ssh 配置（检查 `~/.ssh/aicc-dev-ecs.pem` 存在、权限 600、.pub 不陈旧）；
 `/etc/perf-kit/` 里按 `plan.env` 渲染的 FreeSBC 配置与 ssh 配置；A：netplan 辅助 IP（`/etc/netplan/61-perf-*.yaml`，前缀取 `PREFIX_LEN`）、SIPp 3.6.1（带 pcap；失败退回 `sip-tester`）、Go（版本取自 `go.mod`）、`/usr/local/bin/webrtcload`、`results/progress.md`；
 B：eth1（`/etc/netplan/62-perf-b-priv.yaml`，`B_PRIV_IP/PRIV_PREFIX_LEN` 静态或 DHCP，不带默认路由，没有策略路由）、Go、`/usr/local/bin/freesbc`、自签证书、`freesbc.service`（`LimitNOFILE=1048576`、`GOMEMLIMIT=$B_GOMEMLIMIT`、可选 `MemoryMax=$B_MEMORY_MAX`）、
 `/usr/local/bin/freesbc-use`、`sbc-cores`、`hostmon`、对三份渲染配置的 `freesbc check`，自检里还会从 B_PRIV_IP ping C_IP；
@@ -205,7 +201,7 @@ ssh ecs-A "cd /opt/freesbc && for s in R00 R01 R02 R03 R04 R05; do test/perf/hos
 
 ## R06 主机间 ssh
 
-三台主机都有 `~/.ssh/aicc-dev-ecs.pem`（权限 600，不用交换公钥），`provision.sh` 在每个角色上把渲染出的 ssh 配置装到 `ecs-user` 的 `~/.ssh/config`，别名 `loadgen`、`sbc`、`switch` 在任意一台上都能用（地址取自 `plan.env`，用户 `ecs-user`，`IdentityFile ~/.ssh/aicc-dev-ecs.pem`，`StrictHostKeyChecking accept-new`，开连接复用因为采样器每 2 秒开一次 ssh）。pem 缺失时 `provision.sh` 会明确报告，由操作员补。`provision.sh authkey` 仅作备用。完成检查（在任意一台上）：
+三台主机都有 `~/.ssh/aicc-dev-ecs.pem`（权限 600，不用交换公钥），`provision.sh` 在每个角色上把渲染出的 ssh 配置装到 `ecs-user` 的 `~/.ssh/config.d/perf-kit`，别名 `loadgen`、`sbc`、`switch` 在任意一台上都能用（地址取自 `plan.env`，用户 `ecs-user`，`IdentityFile ~/.ssh/aicc-dev-ecs.pem`，`StrictHostKeyChecking accept-new`，开连接复用因为采样器每 2 秒开一次 ssh）。pem 缺失时 `provision.sh` 会明确报告，由操作员补。`provision.sh authkey` 仅作备用。完成检查（在任意一台上）：
 
 ```bash
 ssh sbc hostname && ssh switch hostname && ssh loadgen hostname
@@ -213,7 +209,7 @@ ssh sbc hostname && ssh switch hostname && ssh loadgen hostname
 
 ## R07 Pi agent
 
-已在三台主机上装好并配好（DeepSeek），无事可做；直接 `progress.sh set R07 done`。`provision.sh pi` 子命令仍在，但不需要。
+已在三台主机上装好并配好（DeepSeek），无事可做。`provision.sh pi` 子命令仍在，但不需要。
 
 ## R08 到 R17 的通用准备
 
@@ -257,7 +253,7 @@ ssh switch 'sudo fs_cli -x "show registrations"' | grep -c '@'
 
 `SWITCH=freeswitch run.sh`（`env.sh ast` 所设）对 Asterisk 不需要改动，所以 R11 才是真正的测试；这里先手动证明。
 Asterisk 对 `u000001`..`u000200` 和 `w000001`..`w000200` 的 REGISTER 不要摘要认证：唯一的 endpoint `perf` 按 FreeSBC 的私网 IP（`B_PRIV_IP`）识别，
-并把所有这些 aor 列在自己名下；context `perfload` 的 `2000` 分机执行 `Answer()` 和 `Echo()`。其他 IP 来的请求不会被识别（安全组也挡了）。
+并把所有这些 aor 列在自己名下；context `perfload` 的 `2000` 分机执行 `Answer()` 和 `Echo()`。其他 IP 来的请求不会被识别。
 
 ```sh
 ssh sbc freesbc-use ast
@@ -319,7 +315,7 @@ test/perf/run.sh -r 5 -t 20 -H 10 carrier-in
 
 switch 侧的 UAC 跑在 C 上，运营商 UAS 在 A 上（`A_CARRIER_UAS_IP`，由 `run.sh` 本地启动，因为 `CARRIER_EXEC` 为空）。
 `run.sh` 给每个角色同一个 `$REMOTE_PERF/out/<run>` 路径，所以 C 必须能看到 A 的 `out` 目录，否则 C 上的 SIPp 写不了统计文件，汇总里就没有 SIPp 部分
-（见 [hosts 模式说明](#hosts-模式说明)）。用 sshfs 挂载（未验证）：
+（见 [hosts 模式说明](#hosts-模式说明)）。用 sshfs 挂载：
 
 ```sh
 ssh switch 'mountpoint -q /opt/freesbc/test/perf/out || sshfs -o cache=no,reconnect loadgen:/opt/freesbc/test/perf/out /opt/freesbc/test/perf/out'
@@ -339,7 +335,7 @@ test/perf/run.sh -r 1 -t 3 -H 8 -u 10 -w wss://$SBC_PUBLIC:443 webrtc     # TLS 
 ```
 
 先 20 个呼叫，再 3 个。完成检查：`RESULT` 行里 `calls_failed=0`、`rtp_echoed` 接近 `rtp_sent`、`reg_failed=0`。
-ICE 候选来自 A 的几个地址（`A_IP` 和两个辅助 IP；A 的额外地址都在主网卡 eth0 上，eth1 不用）；offer 的 `c=` 取第一个，FreeSBC 靠 ICE 检查锁定（多地址下未验证）。
+ICE 候选来自 A 的几个地址（`A_IP` 和两个辅助 IP；A 的额外地址都在主网卡 eth0 上，eth1 不用）；offer 的 `c=` 取第一个，FreeSBC 靠 ICE 检查锁定。
 
 ## R17 指标与 pprof
 
@@ -366,7 +362,7 @@ R18。在 A 上以 `ecs-user` 身份，笔记和进度都已更新：
 1. 出报告：`cd /opt/freesbc && test/perf/hosts/daily-report.sh`。它把运行输出、`metrics.csv`、pprof、各角色的 `notes.md`、裁剪过的 FreeSBC / FreeSWITCH / Asterisk 日志和主机/版本表
    收进 `/opt/freesbc/results/<date>/` 和 `<date>.tar.gz`，其中所有**公网 IPv4**（私网地址保留）以及密钥/口令内容都被抹掉，并写出 `summary.md`——可直接贴成 issue 评论。贴出去之前自己读一遍。
    summary.md 在 M03 run 存在时带一张与竞品的对照表（`m03-table.sh`），并附 `measure-results.md` 的前 60 行。
-2. 发评论（在 A 上，`gh` 由操作员按 RUNBOOK「笔记本上做」第 5 步装好并登录；`gh auth status` 未登录时不要自己登录，告诉操作员）：先读一遍 `summary.md`，并 `grep -nE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|password|BEGIN|key' summary.md` 确认没有公网 IP（`172.30.*` 私网地址可以）、密钥或口令，然后
+2. 发评论（在 A 上，`gh` 由操作员按 RUNBOOK「笔记本上做」第 5 步装好并登录；`gh auth status` 未登录时不要自己登录，告诉操作员）：先读一遍 `summary.md`，并 `grep -nE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|password|BEGIN|key' summary.md` 确认没有公网 IP（`172.16.*`、`172.30.*` 私网地址可以）、密钥或口令，然后
    `gh issue comment 109 --repo rasonyang/freesbc --body-file /opt/freesbc/results/<date>/summary.md`。这是 `gh` 在 A 上唯一允许的写操作（soak 结束后再发一条 soak 报告）。
    可选备份：在笔记本上 `test/perf/hosts/pull-results.sh`（默认 `-H ecs-A`，目录 `~/freesbc-perf-results/`，可用 `-d` 改；拒绝仓库内的目录）。
 3. 可选，省第二天的 provision 时间：给每台实例做自定义镜像（ECS 控制台 → 实例 → 更多 → 创建自定义镜像，无需停机）。镜像里的主机上 `provision.sh` 仍然可以安全重跑
@@ -379,7 +375,7 @@ R18。在 A 上以 `ecs-user` 身份，笔记和进度都已更新：
 
 1. 按同样的私网 IP 重建三台实例（从镜像或全新的 Ubuntu 24.04）。重新给 A 分配辅助私网 IP，给 B 重新挂第二块 ENI（私网 vSwitch），把新值写进 `plan.env`（R01），更新笔记本 `~/.ssh/config` 里的公网 IP，
    重新跑 R00 的探测（网卡名、前缀、B 的 eth1）。
-2. 从镜像来的：先 R02 同步仓库（`plan.env` 变了就必须同步），再各主机 `ssh rh-X 'sudo /opt/freesbc/test/perf/hosts/provision.sh <role>'`（几分钟）。全新的：R02，再 R03 到 R06；若 C 没有公网 IP，附录里的出网也要重做。
+2. 从镜像来的：先 R02 同步仓库（`plan.env` 变了就必须同步），再各主机 `ssh ecs-X 'sudo /opt/freesbc/test/perf/hosts/provision.sh <role>'`（几分钟）。全新的：R02，再 R03 到 R06；若 C 没有公网 IP，附录里的出网也要重做。
 3. 把进度和结果推回 A（`-u`，不覆盖更新的文件）：`test/perf/hosts/pull-results.sh --push`，或手动
    `rsync -auz ~/freesbc-perf-results/ ecs-A:/opt/freesbc/results/`。
 4. 验证：三台各 `sudo provision.sh check`，在 A 上 `ssh sbc hostname && ssh switch hostname`。
@@ -389,19 +385,16 @@ R18。在 A 上以 `ecs-user` 身份，笔记和进度都已更新：
 
 1. 记下被打断的步骤和时间。A 还在的话：`test/perf/hosts/progress.sh set R<nn> failed "spot reclaimed"`。如果被回收的是 A，先重建 A、推回进度（第二天第 3 步），再标记。
 2. 只重建那一台，用同样的主私网 IP，重新分配辅助私网 IP（可能换了，改 `plan.env` 并 R02 同步到所有主机），跑它的 `provision.sh <role>`；
-   A 或 C 全新重建的话，R06 密钥要重做（它们的 ecs-user 密钥变了）。
+   全新重建的主机要重新放 `~/.ssh/aicc-dev-ecs.pem`。
 3. 新主机上 `provision.sh check`，然后重试被打断的步骤。被中止的运行留下的 `out/` 目录保留即可，报告里忽略它们（`summary.md` 按目录列出运行）。
 
 ## hosts 模式说明
-
-读 `run.sh` 得到的结论（没有在真实主机上跑过）：
 
 * 从 `/opt/freesbc` 运行 `run.sh`（或者和 `REMOTE_PERF` 同一路径）：它把 `users.csv`、生成的 pcap 和 `-n` 场景副本写在自己的 `out/` 下，
   却把 `$REMOTE_PERF/out/...` 交给 SIPp 进程，两者只有在 checkout 就在 `REMOTE_PERF` 时才一致。本地的 SIPp 角色（客户端/运营商发生器、运营商 UAS）因此可用。
 * 通过 `*_EXEC` 跑在别的主机上的 SIPp 角色（这里是 C 上的 carrier-out UAC）看不到 `$REMOTE_PERF/out/<run>`：它的 `-stf` 统计文件、`-n` 去掉媒体的场景、生成的 pcap（`-H` 大于 8）都在那里，
   而汇总只从本地 `out/` 读 SIPp 统计。R15 用 sshfs 解决。SIPp 后端的 `call`、`register`、`carrier-in` 和 UAS 本身不受影响（UAS 只需要 `$REMOTE_PERF/sipp/`）。
 * `sample.sh` 经 `ssh sbc sudo` 运行：要 sudo 才能数别的用户进程的 fd（`/proc/<pid>/fd`）；`ADMIN_URL/USER/PASS` 的默认值和配置一致。采样器每 2 秒一次 ssh，必须有连接复用（`ssh_config` 已配）。
-* README 里“hosts 模式没有在本仓库的测试中跑过”的说法依然成立，这次演练是第一次实际运行。
 
 ## Pi 使用说明
 
@@ -431,12 +424,12 @@ R18。在 A 上以 `ecs-user` 身份，笔记和进度都已更新：
 需要出网的只有 SIPp 源码包（github）、FreeSWITCH 镜像（Docker Hub）、Node/npm 与 Pi（api.deepseek.com）。**先于 provision C（R05）完成**；按顺序试，一个通了就停。
 
 已知事实（2026-10-17，旧的 C 实例）：把 C 的默认路由指向 A、A 做 MASQUERADE，**在这个 VPC 里不通**——A 的 NAT 计数器为 0，
-VPC 路由器不会把下一跳是同子网另一台 ECS 的包转给它。所以方案 1 大概率不通，保留只是因为它自动回滚、试一次很便宜。
+VPC 路由器不会把下一跳是同子网另一台 ECS 的包转给它。所以方案 1 大概率不通。
 
 **方案 0（最低限度，不需要出网）**：不给 C 任何出网，R05 按文档从笔记本拷两个文件过去（SIPp 源码包、FreeSWITCH 镜像 tar），Pi 不装在该主机上。
 apt 走内网镜像，provision 其余部分都能做。需要 Pi 在 C 上时再用下面的方案。（此时 R05 的两个文件都要准备。）
 
-**方案 1：OS 路由经 A 做 NAT**（`provision.sh egress-gw` / `egress-client`）。已知在这个环境里很可能不通（见上面的已知事实），但流程是自动回滚的，值得一试：
+**方案 1：OS 路由经 A 做 NAT**（`provision.sh egress-gw` / `egress-client`）。只适用于 C 和 A 同子网的布局（`A_IP` 必须是 C 的直连下一跳）：
 
 ```sh
 ssh ecs-A 'sudo /opt/freesbc/test/perf/hosts/provision.sh egress-gw'
@@ -460,17 +453,17 @@ ssh ecs-A 'sudo iptables -t nat -L POSTROUTING -v -n | grep <C_IP>'     # 包计
 ```sh
 ssh ecs-C 'sudo /opt/freesbc/test/perf/hosts/provision.sh egress-client undo'
 ssh ecs-A 'sudo /opt/freesbc/test/perf/hosts/provision.sh egress-gw undo'
-ssh ecs-C 'ip -4 route show default'    # 应只有 DHCP 给的那一条 via 172.30.111.253 dev eth0 ... metric 100
+ssh ecs-C 'ip -4 route show default'    # 应只有 DHCP 给的那一条
 ```
 
 **方案 a：VPC 路由表加一条 0.0.0.0/0 → 下一跳实例 A**（控制台操作，脚本不做）。VPC 路由器按目的 IP 转发，必须在这里指定下一跳：
 
-1. 专有网络控制台 → 路由表 → 找到 vSwitch `172.30.96.0/20` 绑定的路由表（vSwitch 详情里有）。
+1. 专有网络控制台 → 路由表 → 找到 C 所在 vSwitch 绑定的路由表（vSwitch 详情里有）。
 2. “自定义路由” → 添加路由条目：目标网段 `0.0.0.0/0`，下一跳类型“ECS 实例”，选 A。
-3. **副作用**：该路由对整个 vSwitch 生效（A、B、C）。A、B 有公网 IP，阿里云通常优先用自己的公网 IP 出网，但**必须马上验证**：
+3. **副作用**：该路由对绑定这张路由表的所有 vSwitch 生效，可能包括 A、B。A、B 有公网 IP，阿里云通常优先用自己的公网 IP 出网，但**必须马上验证**：
    从 A 和 B 各跑 `curl -sS -m 8 -o /dev/null -w '%{http_code}\n' https://mirrors.aliyun.com`，应仍是 301；A 上 `egress-gw` 的 MASQUERADE 只对 `C_IP` 生效，不会碰 A 自己的流量。
    如果 A 或 B 出网变坏，立刻删掉这条路由。
-4. A 需要关闭 ECS 的“源/目的检查”（若控制台提供该选项），并运行方案 1 的 `egress-gw`；C 不需要改路由（默认路由本来指向网关 172.30.111.253，路由表把它转给 A）：
+4. A 需要关闭 ECS 的“源/目的检查”（若控制台提供该选项），并运行方案 1 的 `egress-gw`；C 不需要改路由（默认路由本来指向网关，路由表把它转给 A）：
    `ssh ecs-C 'sudo /opt/freesbc/test/perf/hosts/provision.sh egress-client undo'` 先确保 C 没有残留的自定义默认路由。
 
 完成检查同方案 1。
@@ -482,7 +475,7 @@ ssh ecs-A 'sudo /opt/freesbc/test/perf/hosts/provision.sh proxy-gw'       # tiny
 ssh ecs-C 'sudo /opt/freesbc/test/perf/hosts/provision.sh proxy-client'
 ```
 
-前提：A 的安全组放行 tcp 3128 来自 `C_IP`（上表）。`proxy-client` 配置 C 上的 apt（`/etc/apt/apt.conf.d/95perf-proxy`，内网镜像直连）、
+`proxy-client` 配置 C 上的 apt（`/etc/apt/apt.conf.d/95perf-proxy`，内网镜像直连）、
 Docker daemon（systemd drop-in）、`/etc/environment`（curl/git/go 的 `http(s)_proxy`，以及 Pi 用的 `HTTPS_PROXY` 和 `NODE_USE_ENV_PROXY=1`）、npm（`/etc/npmrc`）、git（`/etc/gitconfig`），
 并当场用代理 curl 三个地址、用 Node 访问 api.deepseek.com。
 
