@@ -115,7 +115,7 @@ Asterisk (`pjsip set logger on`, or `sip set debug on` for chan_sip):
 
 ## A call never connects
 
-Every out-of-dialog INVITE that ends without a confirmed dialog writes one `invite failed` line (Info, Warn for a timeout) and, unless the caller hung up first, counts in `freesbc_edge_invite_failures_total{leg,direction,class}`:
+Every admitted out-of-dialog INVITE that ends without a confirmed dialog or a 3xx writes one `invite failed` line (Info, Warn for a timeout) and, unless the caller hung up first, counts in `freesbc_edge_invite_failures_total{leg,direction,class}`:
 
 ```
 invite failed sip_call_id=... direction=private->public leg=carrier carrier=alpha code=480 reason_phrase="Temporarily Unavailable" sip_reason="Q.850;cause=19" duration=2.4s source=far_end class=4xx

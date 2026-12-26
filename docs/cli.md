@@ -72,7 +72,7 @@ Rules:
 | Exit | Class | Meaning | Next step |
 |---|---|---|---|
 | 0 | `ok` | Done, or nothing to do (`changed:false`) | Continue |
-| 1 | `failed` | Config invalid, check failed, or I/O failed; nothing was written | Read `errors` and fix the input |
+| 1 | `failed` | Config invalid, check failed, or I/O failed; nothing was written, unless `result.written` is `true` | Read `errors` and fix the input |
 | 2 | `usage` | Bad flag, verb, argument or key | Fix the command line |
 | 3 | `conflict` | A key, node, carrier or carrier source is missing or already there, or the file changed or is locked | Use `set` or `--if-exists`, or retry |
 | 4 | `blocked` | A guardrail refused; nothing was written | `risk`: ask a person, then `--confirm-risk`. `apply_needs_restart`: run without `--apply`, then restart with a person's agreement |
@@ -122,7 +122,7 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 | `-c FILE` | `run`, `check`, `init`, `config`, `carrier`, `switch`, `status`, `reload`, `drain`, `diag`, `calls`, `registrations`, `bans` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
 | `--socket PATH` | `status`, `reload`, `drain`, `diag`, `calls`, `registrations`, `bans`; an edit with `--apply` | The control socket of the process ([below](#commands-that-ask-the-running-process)) |
 | `--timeout DURATION` | `status`, `reload`, `drain`, `diag`, `calls`, `registrations`, `bans`; an edit with `--apply` | Time one request may take (default `5s`) |
-| `--wait DURATION` | `status`, `reload`, `drain on` | Poll, and bound the whole command (default: ask once) |
+| `--wait DURATION` | `status`, `reload`, `drain on` | Poll, and bound the whole command (default: ask once; `reload`: `5s`) |
 | `--limit N` | `calls`, `registrations`, `bans` | Print at most `N` entries (default `20`) |
 | `--control-socket PATH\|off` | `run` | Local control socket path, or `off` to disable (also `FREESBC_CONTROL_SOCKET`) |
 | `--env-file FILE` | `check`, `config`, `carrier`, `switch`, `diag` | Load `KEY=VALUE` variables for `${VAR}` expansion without exporting them into the process environment |
@@ -306,7 +306,7 @@ freesbc run [-c freesbc.yaml] [--control-socket PATH|off]
 ```
 
 Start the SBC with the config file at `-c`. Logs go to `stderr` as `slog` text
-lines. A positional argument or `--json` is a usage error (text, exit `2`).
+lines.
 
 In every run (with or without an `admin:` section), FreeSBC listens on a local
 Unix control socket authorized by OS peer credentials (uid 0 or the process's
@@ -629,8 +629,8 @@ freesbc carrier update secure --srtp optional --dry-run
 `status`, `reload`, `drain`, `calls`, `registrations` and `bans`, and an edit
 with [`--apply`](#--apply-is-the-change-live), ask the process over its
 [control socket](#freesbc-run), so they need no `admin:` section and no
-password, and run as root or as the user `freesbc` runs as. The
-six do not parse the config: `-c` names the instance, and `status` and `reload`
+password, and run as root or as the user `freesbc` runs as. For the
+six, `-c` names the instance, and `status` and `reload`
 hash its bytes to compare them with what the process loaded.
 
 - **Socket:** `--socket PATH`; else `FREESBC_CONTROL_SOCKET`; else
@@ -755,7 +755,7 @@ exit `2`.
 A **finding** is something wrong now, `{severity, code, message, key?, hint?}`:
 `severity` is `critical` or `degraded`, critical first, and `code` is an [error
 code](#error-codes) or the id of a health condition ([design.md
-§13.6](design.md#136-health-view)). One fact is one finding: the other members
+§13.6](design.md#136-health-conditions)). One fact is one finding: the other members
 hold its detail. A counter is evidence, never a finding, and so is a capped
 UDP socket buffer.
 
@@ -781,7 +781,7 @@ JSON `result` (`DiagResult`, `internal/app/diag.go`), `findings` first:
 | `config` | `path` and `problems`, the list of what [`check`](#freesbc-check) says |
 | `sockets` | The [socket paths](#commands-that-ask-the-running-process) tried, `{path, code?, message?}`; the one that answers has no `code` |
 | `udp_buffers` | On Linux, the `rmem_max` and `wmem_max` caps of `check --deploy` |
-| `runtime` | Left out without a process. `version`, `pid`, `started`, `uptime_seconds`, `config_path`, `ready`, `active_calls`, `ports`, `draining`, `registrations`, `health` and `reload` as in [`status`](#freesbc-status), where `reload` has `in_sync`, `watching`, `last_ok`, and the lists `restart_required` and `problems` |
+| `runtime` | Left out without a process. `version`, `pid`, `started`, `uptime_seconds`, `config_path`, `ready`, `active_calls`, `ports`, `draining`, `registrations`, `health` (the status alone) and `reload` as in [`status`](#freesbc-status), where `reload` has `in_sync`, `watching`, `last_ok`, and the lists `restart_required` and `problems` |
 
 `runtime` also has, each left out when it was not read:
 
@@ -880,8 +880,7 @@ are chosen by the remote party).
 freesbc version [--json]
 ```
 
-Print the build version, Go toolchain and target platform. Takes no `-c` and no positional arguments (exit
-`2`).
+Print the build version, Go toolchain and target platform.
 
 - Text: `freesbc <version> <go> <os>/<arch>` (single line; release and install
   tooling read the second field).
@@ -896,7 +895,7 @@ freesbc hash-password
 Print a bcrypt hash (cost `config.MinBcryptCost`) for
 `admin.password_hash`. On a
 terminal it prompts twice on `stderr` without echo; otherwise it reads one line
-from `stdin`. Takes no `-c`, no `--json` and no password argument (exit `2`).
+from `stdin`. Takes no password argument (exit `2`).
 
 ### `freesbc skill`
 
@@ -904,5 +903,4 @@ from `stdin`. Takes no `-c`, no `--json` and no password argument (exit `2`).
 freesbc skill
 ```
 
-Write the embedded `SKILL.md` to `stdout` byte for byte. Takes no `-c`, no `--json` and no positional arguments
-(exit `2`).
+Write the embedded `SKILL.md` to `stdout` byte for byte.

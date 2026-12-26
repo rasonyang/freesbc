@@ -56,7 +56,7 @@ curl -fsSL https://github.com/rasonyang/freesbc/releases/latest/download/install
 
 ### Integrity
 
-`SHA256SUMS` lists the hash of every tarball and of `install.sh`, so one signature over it covers them all. The hash check alone catches a corrupted or truncated download, not a compromised release: whoever can replace a tarball can replace `SHA256SUMS` too. The signature closes that gap.
+`SHA256SUMS` lists the hash of every tarball, of `install.sh` and of `agent-install.md`, so one signature over it covers them all. The hash check alone catches a corrupted or truncated download, not a compromised release: whoever can replace a tarball can replace `SHA256SUMS` too. The signature closes that gap.
 
 Every release after v0.6.1 signs `SHA256SUMS` with [Sigstore](https://www.sigstore.dev/) keyless signing: `release.yml` runs `cosign sign-blob` with the workflow's GitHub OIDC token, so no signing key exists to leak. Fulcio issues a short-lived certificate that names the workflow and the ref it ran from, the signature is logged in the public Rekor transparency log, and everything needed to verify it is in the release asset `SHA256SUMS.sigstore.json`. Releases up to v0.6.1 are unsigned.
 
@@ -202,7 +202,7 @@ edge:
     udp: 5060                # ports on public.bind
 ```
 
-`freesbc.yaml` is gitignored in this repository, since it may hold real addresses and a password hash. `-c` defaults to `freesbc.yaml`, and a positional argument is a usage error (exit 2).
+`freesbc.yaml` is gitignored in this repository, since it may hold real addresses and a password hash.
 
 ## Run as a systemd service
 
@@ -227,7 +227,7 @@ journalctl -u freesbc -f
 
 On a node of an active/standby pair, do not `enable` the service: the failover manager starts it ([two-node.md](two-node.md)).
 
-`check --deploy --local-addresses` ([cli.md](cli.md#freesbc-check)) opens the TLS, CA and HEP files the way `run` will, checks that the addresses are on this host and warns about a switch that is not reached from `private.ip`; a bad path would otherwise turn into a restart loop under `Restart=on-failure`. It binds no configured port and contacts no peer, so it is safe next to a running instance. Run it on the target host as the `freesbc` user (`sudo -u freesbc`) to prove the service can read the files. The config and any TLS cert and key it names must be readable by the `freesbc` group (`root:freesbc`, mode 0640), so the service can read but not change its own config; `init` writes mode 0600 owned by root, hence the `chown` and `chmod`. To start from the annotated `freesbc.example.yaml` instead of `init`, install it with `install -m 0640 -o root -g freesbc freesbc.example.yaml /etc/freesbc/freesbc.yaml` and edit the addresses.
+`check --deploy --local-addresses` ([cli.md](cli.md#freesbc-check)) opens the TLS, CA and HEP files the way `run` will, checks that the addresses are on this host and warns about a switch with no route, or one reached through another interface than the one that holds `private.ip`; a bad path would otherwise turn into a restart loop under `Restart=on-failure`. It binds no configured port and contacts no peer, so it is safe next to a running instance. Run it on the target host as the `freesbc` user (`sudo -u freesbc`) to prove the service can read the files. The config and any TLS cert and key it names must be readable by the `freesbc` group (`root:freesbc`, mode 0640), so the service can read but not change its own config; `init` writes mode 0600 owned by root, hence the `chown` and `chmod`. To start from the annotated `freesbc.example.yaml` instead of `init`, install it with `install -m 0640 -o root -g freesbc freesbc.example.yaml /etc/freesbc/freesbc.yaml` and edit the addresses.
 
 ### Environment file
 
@@ -245,7 +245,7 @@ Many stock Linux hosts cap socket buffers at 212992 bytes, far below what every 
 
 ### Tuning and reload
 
-There is no `ExecReload`: FreeSBC watches the config file, and `freesbc reload` asks for a load (see [Reload and signals](#reload-and-signals)). A bad config or a bind error exits 1 and systemd retries every 5 s, so run `freesbc check` before a restart. The unit's comments cover `LimitNOFILE`, an optional `MemoryMax` with `GOMEMLIMIT`, and dropping the capability when no port is below 1024.
+A bad config or a bind error exits 1 and systemd retries every 5 s, so run `freesbc check` before a restart. The unit's comments cover `LimitNOFILE`, an optional `MemoryMax` with `GOMEMLIMIT`, and dropping the capability when no port is below 1024.
 
 ## Reload and signals
 
