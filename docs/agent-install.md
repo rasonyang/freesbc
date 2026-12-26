@@ -204,6 +204,8 @@ On this host the switch-side steps are the ones in that project's guide and noth
 
 The one-node drain, restart and verify sequence is in [Restart and upgrade on one node](https://github.com/rasonyang/freesbc/blob/main/docs/install.md#restart-and-upgrade-on-one-node). It uses `freesbc drain`, which asks the running process over its local control socket: run it as root or as the `freesbc` user; it needs no `admin` section and no password. Installing a new binary with the script does not restart anything. A drain refuses new carrier calls and a restart ends every call still up, so run either only after the person confirms.
 
+The registered skill is a copy and still describes the old version: once the new one runs, write it again as in [Register the skill](#register-the-skill).
+
 ## Uninstall
 
 The steps, each optional after the first, are in [Uninstall](https://github.com/rasonyang/freesbc/blob/main/docs/install.md#uninstall). Run none of them unless the person asks, and stop the service only after they confirm.

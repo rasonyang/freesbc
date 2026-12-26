@@ -789,8 +789,8 @@ JSON `result` (`DiagResult`, `internal/app/diag.go`), `findings` first:
 |---|---|
 | `conditions` | The active health conditions, `{id, severity, since, detail?}`; the message is the finding's |
 | `events` | The last 5 of the health history, `{time, id, event, severity, message?}`. A `config_reload_failed` event has no message; the other messages are text of the process ([Secrets](#freesbc-diag)) |
-| `switch_nodes` | The nodes cooling down |
-| `carriers` | The carriers whose DNS lookup is failing |
+| `switch_nodes` | The nodes cooling down, `{address, cooldown_remaining_seconds, last_failure?, draining, retiring}`. A [drained](#freesbc-switch) node is listed too, and is no finding |
+| `carriers` | The carriers whose DNS lookup is failing, `{name, host?, transport, address_count, expires_at?, last_error?}`; `expires_at` is the next retry |
 | `tls` | `{loaded}`, and with a certificate `not_after`, `expired`, `expiring_soon`, `disk_differs`, `disk_error` |
 | `counters` | Of a fixed list of `/metrics` counters (`diagCounters`), those that are not zero: `name` and the list of its 5 largest label sets, `{labels?, value}`. They count since the process started, so read them beside `uptime_seconds` |
 

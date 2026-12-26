@@ -31,7 +31,7 @@ freesbc calls -c /etc/freesbc/freesbc.yaml --json --limit 100000 | jq -ac 'if .o
 2. Run the command with `--dry-run`. Show the person `result.diff`, `result.reload.class` and `warnings`. Wait for a yes.
 3. Go by `class`, never guess it. `hot`: live once written; run it with `--apply` instead of `--dry-run`. `restart`: write it only during a restart the person agreed to (see Restart): any later restart applies it. `unknown`: the file was already invalid; tell the person.
 
-Change commands: `config set KEY=VALUE` and `config unset KEY`; `carrier add`, `update` or `delete NAME`, and `carrier source add` or `delete PREFIX`; `switch add` or `delete IP:PORT`, `switch drain` or `undrain IP:PORT` (maintenance; the node's running calls go on), and `switch update` (swap nodes, `--carrier-port`). A renewed or missing carrier `ca_file` or client pair needs no config change: once in place, `reload` loads it (`--apply` does not).
+Change commands: `config set KEY=VALUE` and `config unset KEY`; `carrier add`, `update` or `delete NAME`, and `carrier source add` or `delete PREFIX`; `switch add` or `delete IP:PORT`, `switch drain` or `undrain IP:PORT` (maintenance; the node's running calls go on: it is free for work after at least one registration interval, and once the person confirms that the switch has no calls left; "Multiple switches" in `edge.md`), and `switch update` (swap nodes, `--carrier-port`). A renewed or missing carrier `ca_file` or client pair needs no config change: once in place, `reload` loads it (`--apply` does not).
 
 ## Exit codes
 
@@ -63,7 +63,7 @@ Exit 0 and `result.reload.applied` true: it is live. To undo `config set`, set t
 
 ## Restart
 
-A restart ends every call and drops registrations and bans. Draining refuses new carrier calls (503). Do neither until the person agrees. Upgrades: "Restart and upgrade on one node" in `install.md`; with a standby, `two-node.md`.
+A restart ends every call and drops registrations and bans. Draining refuses new carrier calls (503). Do neither until the person agrees. Upgrades: "Restart and upgrade on one node" in `install.md`; with a standby, `two-node.md`. After one, save this skill again from the new `freesbc skill`: this copy describes the old version.
 
 ```sh
 sudo -u freesbc /usr/local/bin/freesbc check --deploy --local-addresses -c /etc/freesbc/freesbc.yaml --json

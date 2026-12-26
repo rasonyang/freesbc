@@ -1,5 +1,7 @@
 # Troubleshooting
 
+Run [`freesbc diag`](cli.md#freesbc-diag) first: it names every active health condition and shows the main counters. It needs no `admin` section and no password; `/metrics` needs both.
+
 ## A call connects, then drops
 
 Start from the `call ended` line (Info, one per confirmed call) and read two fields, `reason` and `terminated_by`:
@@ -32,7 +34,7 @@ A call that never connected has no `call ended` line; it has an `invite failed` 
 2xx ACK never arrived; the far end is not reaching the advertised Contact/Record-Route address (NAT or firewall?) plane=public advertised=sip:203.0.113.7:5060 sip_call_id=... suppressed=0 interval=1m0s
 ```
 
-`freesbc_edge_ack_missed_total{plane}` counts every miss, and `GET /api/health` raises `ack_missed:public` or `ack_missed:private` at 3 misses within 10 minutes. `terminated_by=callee` means the callee's BYE came first (it gave up on the ACK); `terminated_by=proxy` means FreeSBC's own 32 s timer fired and BYEd both ends. Only the ACK of an initial INVITE's 2xx is watched.
+`freesbc_edge_ack_missed_total{plane}` counts every miss, and `freesbc diag` reports `ack_missed:public` or `ack_missed:private` at 3 misses within 10 minutes. `terminated_by=callee` means the callee's BYE came first (it gave up on the ACK); `terminated_by=proxy` means FreeSBC's own 32 s timer fired and BYEd both ends. Only the ACK of an initial INVITE's 2xx is watched.
 
 **Why it looks asymmetric.** Responses follow Via and `rport`, so the 18x and 2xx reach the endpoint even when nothing is forwarded to FreeSBC. The ACK and every other in-dialog request (BYE, re-INVITE, UPDATE) follow the Contact and Record-Route FreeSBC advertised. If the sender cannot reach that address, setup works and the dialog dies at 32 s.
 
@@ -41,7 +43,7 @@ A call that never connected has no `call ended` line; it has an `invite failed` 
 - `plane=public`: the endpoint (or carrier) did not reach the public listener at `advertised`. Check in this order:
   1. Behind 1:1 NAT (`public.bind` differs from `public.ip`), the router forwards every `edge.listen` port and the whole `rtp` range to `public.bind`, as the [1:1 NAT checklist](config.md#11-nat-checklist) that `freesbc check` prints says. A port that is not forwarded is the usual cause, and it hides well: registration and the INVITE can still work through a pinhole the client opened.
   2. The sender can reach `advertised` on the transport it signalled with. A firewall that drops that port, a UDP/TCP/TLS mismatch, or a SIP ALG that rewrites or drops the ACK all look the same; switch the ALG off on the router in front of either end.
-  3. The advertised address is the one you meant. The `edge proxy listening` line shows `advertised=[...]` and `bind=[...]` side by side, and `GET /api/status` gives each listener's `advertised` address in `listener_info`.
+  3. The advertised address is the one you meant. The `edge proxy listening` line shows `advertised=[...]` and `bind=[...]` side by side.
 - `plane=private`: the switch's ACK did not reach `private.ip:5060`. Check that the switch sends in-dialog requests to the address FreeSBC advertised (in the single-IP layout, that its source IP is an `edge.switch` address: any other source is a public read and never takes the private path), and the private socket's ingress rule (a datagram that arrives on the wrong interface is dropped silently by the kernel; see [The private socket's ingress rule](edge.md#the-private-sockets-ingress-rule)).
 
 To confirm on the wire, capture on the FreeSBC host (`tcpdump -ni any udp port 5060`). A 200 OK repeated at 0.5, 1, 2, 4 s with no ACK from that source is this failure.
@@ -107,7 +109,7 @@ Asterisk (`pjsip set logger on`, or `sip set debug on` for chan_sip):
 ### Order of checks
 
 1. `reason` and `terminated_by` on the `call ended` line, then the matching section.
-2. `GET /api/health` for `ack_missed:*`, and `freesbc_edge_ack_missed_total{plane}`.
+2. `freesbc diag` for `ack_missed:*`.
 3. For `ack_timeout` and `rtp_silence`, verify the forwards (`freesbc check` output) and the advertised address before touching any timer.
 4. For a `bye_*` at a round number of seconds, look for a session timer or media timeout on the switch.
 
