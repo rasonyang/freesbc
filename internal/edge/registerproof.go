@@ -17,8 +17,8 @@ import "strings"
 // need not be one FreeSBC relayed. Strikes (StrikeRegister, StrikeAdmission,
 // the AoR's) are cleared only in case (a): a credential-less refresh refreshes
 // the binding and clears nothing. Un-REGISTER and wildcard un-REGISTER are not
-// new bindings and are untouched. The response is relayed unchanged in every
-// case; only FreeSBC's own state is withheld.
+// new bindings and are untouched. The client gets the same response either way
+// (hideResponse, pumpRegister); only FreeSBC's own state is withheld.
 
 // bindingReject is why a 2xx REGISTER recorded no binding.
 type bindingReject int

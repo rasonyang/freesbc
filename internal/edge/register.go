@@ -259,17 +259,15 @@ func (s *Server) pumpRegister(ctx context.Context, req, out *sip.Request, tx sip
 			err := s.relayResponseHide(req, out, tx, res, respToClient, func(relayed *sip.Response) error {
 				if final && res.StatusCode/100 == 2 {
 					granted := s.recordBinding(res, in)
+					// hideResponse left relayed without a Contact; res still
+					// has the registrar's list, which recordBinding reads.
 					// The client compares the Contact in the 200 OK
 					// against the one it sent; sip.js treats a mismatch as
 					// a failed registration. Put its own contact back,
 					// carrying the expiry the registrar actually granted.
-					// After a wildcard un-REGISTER the AoR has no binding
-					// left to list, and the Contacts upstream are
-					// FreeSBC's private ones, so none is relayed.
-					switch {
-					case in.wildcard:
-						fsip.RemoveHeaders(relayed, "Contact")
-					case in.hasContact:
+					// A query named no Contact and a wildcard un-REGISTER
+					// left no binding, so those get none.
+					if in.hasContact && !in.wildcard {
 						restoreContact(relayed, in.clientContact, granted)
 					}
 				}

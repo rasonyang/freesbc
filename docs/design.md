@@ -547,9 +547,9 @@ No public party, carrier or client, sees `private.ip`, an `edge.switch` address 
 
 **Response to the switch** (`respToSwitch`, `hideResponse`): FreeSBC's public Via is popped, then the switch's original Vias are restored from the request the relay loop still holds, so its transaction matches; From and To addresses are restored to the originals. For an INVITE's or SUBSCRIBE's response that opens a dialog, FreeSBC's private Record-Route is inserted right after the public one the far end echoed, or at the end if it dropped it (`addPrivateRecordRoute`). The switch, as UAC, reverses the list, so its route set starts at the private socket and its in-dialog requests reach it.
 
-**Response to a public party** (`respToCarrier`, `respToClient`; `hideResponse`): every Record-Route that names the private socket, or a switch IP other than a FreeSBC public listener, is removed (`hideRecordRoutes`); the entries of other hops, such as the far end's own proxies, stay. From, To and the identity headers get the host rewrite, on 1xx, 2xx and failure responses, to an INVITE and to in-dialog requests. A Contact is FreeSBC's public address.
+**Response to a public party** (`respToCarrier`, `respToClient`; `hideResponse`): every Record-Route that names the private socket, or a switch IP other than a FreeSBC public listener, is removed (`hideRecordRoutes`); the entries of other hops, such as the far end's own proxies, stay. From, To and the identity headers get the host rewrite, on 1xx, 2xx and failure responses, to an INVITE and to in-dialog requests. A Contact is FreeSBC's public address, except in a response to a client's REGISTER.
 
-**Response to a client** (`respToClient`) differs in two ways. A REGISTER 2xx's Contact is the client's own (`restoreContact`, `edge/register.go`), except to a query (§7.4). And the allowlist applies, which is what drops Path, Service-Route and P-Associated-URI from a REGISTER 200. A digest challenge passes verbatim: the realm may name the switch's domain, but the client's digest covers it, so rewriting it would break the credential.
+**Response to a client** (`respToClient`) differs in two ways. No Contact from the switch is relayed in a response to REGISTER, whatever the status code: it names a binding at the private socket or a switch, and FreeSBC's public address in its place would send the client back to the address it has just asked. The only Contact there is the client's own, in the 2xx to a REGISTER that had one (`restoreContact`, `edge/register.go`; §7.4). And the allowlist applies, which is what drops Path, Service-Route and P-Associated-URI from a REGISTER 200. A digest challenge passes verbatim: the realm may name the switch's domain, but the client's digest covers it, so rewriting it would break the credential.
 
 **Identity restored toward the switch.** A far end echoes the masked From and To in its own in-dialog requests. `restoreIdentity` maps each of the two tags back to the real address the dialog or subscription record kept. `restoreURI` rewrites an address only when the record's host is a switch address, the user is the same and the host is `public.ip`, so a host the far end legitimately chose is never touched. A request with no record is forwarded as received.
 
@@ -992,7 +992,7 @@ Per public REGISTER (`onRegister`, `internal/edge/register.go`):
 | Request-URI | **unchanged**: the phone computed the digest over it |
 | Contact (request) | replaced with `sip:<user>@private.ip:5060;transport=udp;fsbc=<token>` (`registeredContact`), without the client's header parameters. `transport=udp` is forced because the switch copies the stored contact into the Request-URI of an inbound INVITE, and a leftover `transport=ws` would make it try to open a WebSocket back. A wildcard is forwarded as `*`, because it names every binding of the AoR, other devices' included |
 | Expires (request) | when the Contact is replaced and the request had a lifetime, one `Expires` header carries it, so a Contact-parameter un-REGISTER still removes the binding at the registrar. With no lifetime none is added, so the registrar's default applies; a wildcard and a Contact-less query keep theirs as sent |
-| Contact (2xx) | when the request had a Contact: every Contact is removed and the client's own URI restored with `expires=<granted>`, since sip.js treats a Contact mismatch as a failed registration. After a wildcard none is restored. A query (no Contact) gets the registrar's list verbatim |
+| Contact (response) | every Contact is removed, whatever the status code (`hideResponse`). In the 2xx to a request that had a Contact the client's own URI is restored with `expires=<granted>`, since sip.js treats a Contact mismatch as a failed registration. After a wildcard none is restored, and a query (no Contact) gets its 2xx without the registrar's list: FreeSBC does not keep the clients' Contacts, and the list would show one device the others |
 | Via | top Via annotated with `received`/`rport`; FreeSBC's own Via prepended |
 | Route, Record-Route | Routes naming FreeSBC stripped; Record-Route **not added** |
 | From, To, Call-ID, CSeq, Authorization | not rewritten in the request; credentials, challenges and nonces are never logged |
@@ -1021,7 +1021,7 @@ records or refreshes one only when the REGISTER had a Contact and either:
 - refreshes a live binding of the same AoR and Call-ID held by the same source
   (`refreshesBinding`, `regguard.go`).
 
-Otherwise the 2xx is relayed unchanged but no binding is recorded, and it is
+Otherwise the client gets the same 2xx but no binding is recorded, and it is
 counted and logged with the reason (`rejectBinding`). Removals are not judged. A
 Contact-less REGISTER is a query (RFC 3261 §10.2.1) and neither adds nor removes
 a binding, whatever Expires it carries.

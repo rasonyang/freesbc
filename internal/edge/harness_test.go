@@ -571,6 +571,9 @@ type fakeSwitch struct {
 	// registerExtra are headers added to every REGISTER response the
 	// switch sends (Server, Path...). Guarded by mu.
 	registerExtra []sip.Header
+	// registerHook, when set, may answer a REGISTER itself; returning false
+	// falls through to the registrar above.
+	registerHook func(req *sip.Request, tx sip.ServerTransaction) bool
 
 	// routeDest, when set, replaces the destination inDialog takes from the
 	// top Route. The shared-socket carrier test needs it: public.ip is not a
@@ -805,6 +808,12 @@ func (f *fakeSwitch) setRegisterExtra(hs ...sip.Header) {
 	f.mu.Unlock()
 }
 
+func (f *fakeSwitch) setRegisterHook(hook func(req *sip.Request, tx sip.ServerTransaction) bool) {
+	f.mu.Lock()
+	f.registerHook = hook
+	f.mu.Unlock()
+}
+
 func (f *fakeSwitch) respondRegister(tx sip.ServerTransaction, res *sip.Response) {
 	f.mu.Lock()
 	extra := f.registerExtra
@@ -925,6 +934,7 @@ func (f *fakeSwitch) onRegister(req *sip.Request, tx sip.ServerTransaction) {
 	challenge := f.challenge && implicitCredential(req)
 	status := f.registerStatus
 	grant := f.registerGrant
+	hook := f.registerHook
 	authStatus := f.authStatus
 	if f.authUsers != nil {
 		if to := req.To(); to == nil || !f.authUsers[to.Address.User] {
@@ -932,6 +942,9 @@ func (f *fakeSwitch) onRegister(req *sip.Request, tx sip.ServerTransaction) {
 		}
 	}
 	f.mu.Unlock()
+	if hook != nil && hook(req, tx) {
+		return
+	}
 	if authStatus != 0 && !implicitCredential(req) {
 		res := sip.NewResponseFromRequest(req, authStatus, "", nil)
 		if authStatus == 401 {

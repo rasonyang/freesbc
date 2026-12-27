@@ -416,6 +416,212 @@ func TestClientLegHidesRegisterResponses(t *testing.T) {
 	}
 }
 
+// registerSecondDevice registers another phone to the rig's AoR and returns the
+// contact the switch stored for it.
+func (r *hideRig) registerSecondDevice() sip.Uri {
+	t := r.t
+	t.Helper()
+	other := newUDPClient(t)
+	if res := other.do(t, otherDevice(other.buildRegister("1001", "example.com", 600, "")), r.h.publicUDP); res.StatusCode != 200 {
+		t.Fatalf("REGISTER of the second device: %d", res.StatusCode)
+	}
+	stored := r.h.fs.contacts()
+	var ruri sip.Uri
+	if err := sip.ParseUri(stored[len(stored)-1], &ruri); err != nil {
+		t.Fatalf("stored contact %q: %v", stored[len(stored)-1], err)
+	}
+	if a, b := bindingToken(t, r.ruri), bindingToken(t, ruri); a == b {
+		t.Fatalf("both devices hold token %s", a)
+	}
+	if n := bindingCount(r.h); n != 2 {
+		t.Fatalf("bindings = %d, want one for each device", n)
+	}
+	return ruri
+}
+
+// otherDevice gives a REGISTER a Call-ID of its own: buildRegister derives it
+// from the user, and the token follows the AoR and Call-ID.
+func otherDevice(req *sip.Request) *sip.Request {
+	req.RemoveHeader("Call-ID")
+	cid := sip.CallIDHeader("reg-second-device")
+	req.AppendHeader(&cid)
+	return req
+}
+
+func bindingToken(t *testing.T, u sip.Uri) string {
+	t.Helper()
+	tok, ok := u.UriParams.Get(contactTokenParam)
+	if !ok || tok == "" {
+		t.Fatalf("contact %s carries no binding token", u.String())
+	}
+	return tok
+}
+
+// listed is one entry of a registrar's list of bindings.
+func listed(u sip.Uri, expires string) sip.Header {
+	h := &sip.ContactHeader{Address: u, Params: sip.NewParams()}
+	h.Params.Add("expires", expires)
+	return h
+}
+
+// assertNoBinding fails when a response to REGISTER names the switch, the
+// private socket or, whatever the address beside it, a binding.
+func (r *hideRig) assertNoBinding(what string, res *sip.Response, bindings ...sip.Uri) {
+	t := r.t
+	t.Helper()
+	r.assertClean(what, res.Headers(), "")
+	msg := res.String()
+	if strings.Contains(msg, contactTokenParam+"=") {
+		t.Errorf("%s carries an %s parameter", what, contactTokenParam)
+	}
+	for _, b := range bindings {
+		if tok := bindingToken(t, b); strings.Contains(msg, tok) {
+			t.Errorf("%s carries the token of %s", what, b.String())
+		}
+	}
+}
+
+func assertNoContact(t *testing.T, what string, res *sip.Response) {
+	t.Helper()
+	if hs := res.GetHeaders("Contact"); len(hs) != 0 {
+		t.Errorf("%s: Contact %v reached the client, want none", what, hs)
+	}
+}
+
+// A REGISTER with no Contact is a query. The registrar lists every binding of
+// the AoR (RFC 3261 §10.3 step 8), each at FreeSBC's private socket with its
+// token; the client gets the 200 without the list.
+func TestClientLegHidesRegisterQueryList(t *testing.T) {
+	r := startHideRig(t)
+	h := r.h
+	second := r.registerSecondDevice()
+	h.fs.setRegisterExtra(listed(r.ruri, "120"), listed(second, "300"))
+
+	res := r.phone.do(t, proofRegister(r.phone, "1001", "1001", false), h.publicUDP)
+	if res.StatusCode != 200 {
+		t.Fatalf("query: %d, want the switch's 200", res.StatusCode)
+	}
+	r.assertNoBinding("200 to a query", res, r.ruri, second)
+	assertNoContact(t, "200 to a query", res)
+	if e := res.GetHeader("Expires"); e == nil || e.Value() != "120" {
+		t.Errorf("Expires = %v, want the switch's 120", e)
+	}
+	regs := h.fs.received(sip.REGISTER)
+	if hs := regs[len(regs)-1].GetHeaders("Contact"); len(hs) != 0 {
+		t.Errorf("the query reached the switch with Contact %v", hs)
+	}
+	if n := bindingCount(h); n != 2 {
+		t.Errorf("bindings = %d after a query, want both kept", n)
+	}
+}
+
+// A non-2xx to REGISTER loses its Contact too. FreeSBC's public address, which
+// replaces it for other methods, is the address the client has just asked.
+func TestClientLegHidesRegisterFailureContact(t *testing.T) {
+	for _, c := range []struct {
+		status  int
+		contact bool // the REGISTER has a Contact
+	}{{302, true}, {302, false}, {423, true}, {423, false}} {
+		t.Run(fmt.Sprintf("%d contact=%v", c.status, c.contact), func(t *testing.T) {
+			r := startHideRig(t)
+			h := r.h
+			second := r.registerSecondDevice()
+			h.fs.mu.Lock()
+			h.fs.registerStatus = c.status
+			h.fs.mu.Unlock()
+			sw := sip.Uri{User: "1001", Host: "127.0.0.1", Port: r.swPort}
+			h.fs.setRegisterExtra(listed(sw, "60"),
+				// The compact form, with two bindings in one header.
+				sip.NewHeader("m", listed(r.ruri, "120").Value()+", "+listed(second, "300").Value()),
+				sip.NewHeader("Min-Expires", "900"))
+
+			res := r.phone.do(t, proofRegister(r.phone, "1001", "1001", c.contact), h.publicUDP)
+			if res.StatusCode != c.status {
+				t.Fatalf("REGISTER: %d, want the switch's %d", res.StatusCode, c.status)
+			}
+			what := fmt.Sprintf("%d to REGISTER", c.status)
+			r.assertNoBinding(what, res, r.ruri, second)
+			assertNoContact(t, what, res)
+			if m := res.GetHeader("Min-Expires"); m == nil || m.Value() != "900" {
+				t.Errorf("Min-Expires = %v, want the switch's 900", m)
+			}
+			if n := bindingCount(h); n != 2 {
+				t.Errorf("bindings = %d after a %d, want both kept", n, c.status)
+			}
+		})
+	}
+}
+
+// A 200 that lists two devices gives the client its own Contact alone, and the
+// expiry is the one the list grants this device: not the other device's, not
+// the Expires header's and not the one asked for (600).
+func TestClientLegRegisterListKeepsOwnExpiry(t *testing.T) {
+	r := startHideRig(t)
+	h := r.h
+	second := r.registerSecondDevice()
+	h.fs.setRegisterHook(func(req *sip.Request, tx sip.ServerTransaction) bool {
+		res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+		res.AppendHeader(listed(second, "3000"))
+		res.AppendHeader(listed(r.ruri, "90"))
+		res.AppendHeader(sip.NewHeader("Expires", "1800"))
+		_ = tx.Respond(res)
+		return true
+	})
+
+	before := time.Now()
+	res := r.phone.do(t, r.phone.buildRegister("1001", "example.com", 600, ""), h.publicUDP)
+	after := time.Now()
+	if res.StatusCode != 200 {
+		t.Fatalf("REGISTER: %d", res.StatusCode)
+	}
+	r.assertNoBinding("200 to REGISTER", res, r.ruri, second)
+	hs := res.GetHeaders("Contact")
+	if len(hs) != 1 {
+		t.Fatalf("the client got Contacts %v, want its own alone", hs)
+	}
+	own := r.phone.contactURI("1001")
+	c, _ := hs[0].(*sip.ContactHeader)
+	if c == nil || c.Address.String() != own.String() {
+		t.Fatalf("Contact %v, want the phone's own %s", hs[0], own.String())
+	}
+	if e, _ := c.Params.Get("expires"); e != "90" {
+		t.Errorf("Contact expires = %q, want the 90 granted to this device", e)
+	}
+	if e := res.GetHeader("Expires"); e == nil || e.Value() != "1800" {
+		t.Errorf("Expires = %v, want the switch's 1800", e)
+	}
+	b, ok := h.srv.loc.ByToken(bindingToken(t, r.ruri))
+	if !ok {
+		t.Fatal("the device's binding is gone")
+	}
+	if b.ExpiresAt.Before(before.Add(90*time.Second)) || b.ExpiresAt.After(after.Add(90*time.Second)) {
+		t.Errorf("binding expires %v after the REGISTER, want 90s", b.ExpiresAt.Sub(before))
+	}
+}
+
+// A wildcard un-REGISTER gets no Contact, even from a registrar whose 200
+// still lists one.
+func TestClientLegHidesWildcardUnregisterList(t *testing.T) {
+	r := startHideRig(t)
+	h := r.h
+	second := r.registerSecondDevice()
+	h.fs.setRegisterExtra(listed(second, "300"))
+
+	req := proofRegister(r.phone, "1001", "1001", false)
+	fsip.RemoveHeaders(req, "Expires")
+	req.AppendHeader(sip.NewHeader("Expires", "0"))
+	req.AppendHeader(&sip.ContactHeader{Address: sip.Uri{Wildcard: true}})
+	res := r.phone.do(t, req, h.publicUDP)
+	if res.StatusCode != 200 {
+		t.Fatalf("un-REGISTER: %d", res.StatusCode)
+	}
+	r.assertNoBinding("200 to a wildcard un-REGISTER", res, r.ruri, second)
+	assertNoContact(t, "200 to a wildcard un-REGISTER", res)
+	if n := bindingCount(h); n != 0 {
+		t.Errorf("bindings = %d after a wildcard un-REGISTER, want 0", n)
+	}
+}
+
 // Hosts in Refer-To, Referred-By and History-Info are masked; the Replaces
 // escaped inside a Refer-To URI is left alone.
 func TestMaskIdentityTransferHeaders(t *testing.T) {
