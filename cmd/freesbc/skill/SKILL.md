@@ -3,9 +3,13 @@ name: freesbc
 description: Operate an installed FreeSBC SIP/WebRTC session border controller. Load it when asked to change, restart, upgrade, monitor or troubleshoot a FreeSBC install, add or change a carrier, or work out why a call failed or dropped. It does not cover installing FreeSBC.
 ---
 
-# Operating FreeSBC
+FreeSBC is a SIP proxy between the internet and one switch (FreeSWITCH or Asterisk) on a private LAN.
 
-FreeSBC is a SIP proxy between the internet and one switch (FreeSWITCH or Asterisk) on a private LAN. `freesbc skill` prints this for the installed build. Docs: https://github.com/rasonyang/freesbc/blob/main/docs/ (`cli.md`: commands and flags; `config.md`: every key).
+Docs (`cli.md`: commands, flags; `config.md`: every key) are long: print one section, never a whole file. VERSION: `result.version` of `diag` (`main` only if it is `dev`). `| grep '^##'` lists the headings.
+
+```sh
+curl -fsS --retry 3 https://raw.githubusercontent.com/rasonyang/freesbc/VERSION/docs/troubleshooting.md | awk '/^##/{p=/A phone cannot register/}p'
+```
 
 Scope: what the switch does well (carrier accounts, per-carrier limits, duration caps, toll-fraud rules, CDR, line failover) stays on the switch ("Scope rule" in `edge.md`): say so.
 
@@ -19,15 +23,15 @@ Scope: what the switch does well (carrier accounts, per-carrier limits, duration
 
 ```sh
 freesbc status -c /etc/freesbc/freesbc.yaml --json
-freesbc reload -c /etc/freesbc/freesbc.yaml --json   # loads the file and carrier certificates again. Loaded is not live: read restart_required
+freesbc reload -c /etc/freesbc/freesbc.yaml --json   # loaded is not live: read restart_required
 freesbc calls -c /etc/freesbc/freesbc.yaml --json --limit 100000 | jq -ac 'if .ok then [.result.items[] | select(.from == "carrier:NAME" or .to == "carrier:NAME")] | {total: length, longest: .[:20]} else . end'   # one carrier. registrations, bans: 20 entries without --limit, read truncated
 ```
 
-**When something is wrong, run `freesbc diag -c /etc/freesbc/freesbc.yaml --json` first**: read `result.findings`, then `config` and `runtime`. For a failed or dropped call read `journalctl -u freesbc`: a confirmed call ends with `call ended` (`reason`, `terminated_by`), one that never connected has `invite failed`. Then the symptom table in `troubleshooting.md`.
+**When something is wrong, run `freesbc diag -c /etc/freesbc/freesbc.yaml --json` first**: read `result.findings`, then `config` and `runtime`. For a failed or dropped call read `journalctl -u freesbc`: a confirmed call ends with `call ended` (`reason`, `terminated_by`), one that never connected has `invite failed`. Then the symptom table in its section of `troubleshooting.md` (a phone cannot register: above).
 
 ## Change
 
-1. Read the current value (`config get`, `carrier get NAME`, `switch list`), so you can undo.
+1. Read the current value, so you can undo.
 2. Run the command with `--dry-run`. Show the person `result.diff`, `result.reload.class` and `warnings`. Wait for a yes.
 3. Go by `class`, never guess it. `hot`: live once written; run it with `--apply` instead of `--dry-run`. `restart`: write it only during a restart the person agreed to (see Restart): any later restart applies it. `unknown`: the file was already invalid; tell the person.
 
@@ -37,7 +41,7 @@ Change commands: `config set KEY=VALUE` and `config unset KEY`; `carrier add`, `
 
 | Exit | `errors[].code` | Next step |
 |---|---|---|
-| 0 | none | Done, or nothing to change. |
+| 0 | none | Done, or no change. |
 | 1 | `read_failed`, `yaml_syntax`, `unknown_key`, `env_undefined`, `env_malformed`, `invalid_config`, `unsupported_yaml`, `write_failed`, `file_exists`, `check_failed`, `failed` | Read `errors` and fix the input. `unsupported_yaml`: give the person the error and stop. |
 | 2 | `usage` | Fix the command line. |
 | 3 | `already_exists`, `not_found`, `file_changed`, `lock_timeout` | `already_exists`: read the entry; change it (`carrier update`) only if the person wants it. `not_found`: check the name. Otherwise start again at `--dry-run`. |
@@ -47,15 +51,14 @@ Change commands: `config set KEY=VALUE` and `config unset KEY`; `carrier add`, `
 
 Exit 6 after a change with `result.written` true: the file HAS changed and nothing rolls it back. Go by `errors[0].code`. `not_in_sync`: run `freesbc reload` first. Exit 0: do not undo; read `restart_required`. `not_in_sync` again, or exit 5: tell the person; to take it back, undo without `--apply`. `reload_failed`, from the change or that `reload`: tell the person the key the other `errors[]` name. Another carrier's certificate file: do not undo (the change may be live); they fix it, you `reload`. Else `reload` if they fix a cause outside the YAML, or undo with a command and `--apply` (`carrier delete` after `carrier add`; `config set` the old value). An undo that exits 4 or 5 wrote nothing: run it without `--apply`, then `reload`.
 
-## Worked examples
+## Examples
 
 ```sh
-# add a carrier. --host: the host:port the switch puts in the Request-URI, byte for byte
+# --host: the host:port the switch puts in the Request-URI, byte for byte
 freesbc carrier add acme --host 198.51.100.20:5060 -c /etc/freesbc/freesbc.yaml --dry-run --json
 # show the diff, class and warnings; go on after a yes, if class is hot
 freesbc carrier add acme --host 198.51.100.20:5060 -c /etc/freesbc/freesbc.yaml --apply --json
-# tighten shield.rate_limit; without per_ip all sources share one limit
-freesbc config get shield.rate_limit -c /etc/freesbc/freesbc.yaml --json
+# without per_ip all sources share one limit
 freesbc config set 'shield.rate_limit=10/s per_ip' -c /etc/freesbc/freesbc.yaml --dry-run --json   # as above: show, wait for a yes, --apply
 ```
 
