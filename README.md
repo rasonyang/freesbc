@@ -104,7 +104,7 @@ See [`docs/config.md`](docs/config.md#admin) for endpoints, drain mode, health c
 - [`docs/two-node.md`](docs/two-node.md): active/standby behind a floating IP (what the failover manager must do, what a switchover costs)
 - [`docs/homer.md`](docs/homer.md): mirror SIP signaling to a HOMER collector over HEP (setup, what is mirrored, security notes)
 - [`docs/performance.md`](docs/performance.md): method, all results, sizing (memory, CPS and `GOMEMLIMIT`), lower bounds
-- [`docs/troubleshooting.md`](docs/troubleshooting.md): calls that connect and then drop (`call ended` reasons, lost ACK, RTP silence, session timers)
+- [`docs/troubleshooting.md`](docs/troubleshooting.md): a phone that cannot register, calls that connect and then drop (`call ended` reasons, lost ACK, RTP silence, session timers)
 - [`docs/design.md`](docs/design.md): the design document, what the code does as implemented
 - [`examples/switch/`](examples/switch/README.md): verified FreeSWITCH and Asterisk configurations for the reference topology
 - [`examples/prometheus/alerts.yml`](examples/prometheus/alerts.yml): Prometheus alert rules for the `/metrics` scrape (see [`docs/config.md`](docs/config.md#alerting))

@@ -2,6 +2,24 @@
 
 Run [`freesbc diag`](cli.md#freesbc-diag) first: it names every active health condition and shows the main counters. It needs no `admin` section and no password; `/metrics` needs both.
 
+## A phone cannot register
+
+The switch is the registrar: it checks the password, and FreeSBC relays its answer. Read the findings of `freesbc diag`, then the log (`journalctl -u freesbc`), then the counters in `diag` (`runtime.counters`; one that is zero is left out) and `freesbc bans`. A counter names no phone and strangers raise it too: read it again after the phone's next attempt.
+
+| What FreeSBC shows | What it means | Look at |
+|---|---|---|
+| Finding `switch_cooldown:<node>`, Warn `upstream REGISTER unanswered` | The REGISTER reached FreeSBC, but the switch answered nothing. The phone gets 503 or 504 | Whether the switch is up, listens on that address and port, and its firewall admits `private.ip` ([Switch-side requirements](edge.md#switch-side-requirements), [ingress rule](edge.md#the-private-sockets-ingress-rule)) |
+| Info `registration rejected` with `status=` | The switch refused it, usually with 403 or 404 | The account, and the reason in the switch's log |
+| No finding and no line, but `freesbc_edge_register_auth_failures_total` goes up | The phone sent credentials and the switch answered with 401 or 407 again, which is logged only at Debug: a wrong password or auth user | The credentials in the phone against the account on the switch |
+| Warn `shield banned source for repeated failures`, once, then silence. `freesbc bans` has the address | This address, perhaps another phone behind the same NAT, failed too often. Everything from it is dropped until the ban ends | `reason=register`: the credentials. `admission`: requests from an unregistered phone, such as OPTIONS keep-alives. `connection`: the TLS handshake, often a certificate the phone does not trust. Limits: [`shield`](config.md#shield) |
+| Warn `public request dropped by admission`, once per address, with `reason=register_aor_locked` or `register_enumeration` | Too many failures for this account from all addresses, or 10 accounts refused from this address | [Admission and abuse controls](edge.md#admission-and-abuse-controls) |
+| No line, but `freesbc_shield_drops_total{reason="rate"}` goes up | An address sends more than `shield.rate_limit` | How many phones share the address |
+| Warn `registration binding not recorded` | The switch accepted, so the phone looks registered, but its calls are dropped. `reason=no_auth`: the switch asked for no password. `reason=auth_aor_mismatch`: the auth user is not the account's name | "A 2xx is not proof of a registration" in [Admission and abuse controls](edge.md#admission-and-abuse-controls) |
+
+**None of these** has two causes. Usually nothing from the phone arrives here, and that is all FreeSBC can say. The other is a phone that gets the challenge and never answers it, because it has no password: it usually shows 401, not a timeout. With `admin` on, `freesbc_sip_requests_total{method="REGISTER"}` on `/metrics` counts every REGISTER that arrives, the switch's own to a carrier included.
+
+If nothing arrives, compare the server, port and transport set in the phone with `advertised` on the `edge proxy listening` line. Then check the way there: the DNS name, the NAT forwards that `freesbc check` prints, the security group and host firewall, and a [SIP ALG](#a-sip-alg-rewrites-sip-on-udp-5060). A capture while the phone tries settles it. That, like any test traffic, needs the yes of the person who runs the system.
+
 ## A call connects, then drops
 
 Start from the `call ended` line (Info, one per confirmed call) and read two fields, `reason` and `terminated_by`:
