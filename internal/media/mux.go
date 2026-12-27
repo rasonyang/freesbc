@@ -1,6 +1,8 @@
 package media
 
 import (
+	"errors"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -77,6 +79,9 @@ func (d *demux) readLoop() {
 	buf := make([]byte, maxPacketSize)
 	for {
 		n, err := d.conn.Read(buf)
+		if errors.Is(err, io.ErrShortBuffer) {
+			continue // longer than maxPacketSize: drop it, the connection is fine
+		}
 		if err != nil {
 			return // ICE connection closed or failed
 		}
