@@ -10,7 +10,7 @@ body:
 
         Not sure whether it is a bug or your setup? Use this form anyway. [Troubleshooting](https://github.com/rasonyang/freesbc/blob/main/docs/troubleshooting.md) may have the answer already.
 
-        **Before you paste anything, replace** passwords, keys, phone numbers, and the addresses and domain names of real systems. Give each party its own replacement and use it everywhere, such as `198.51.100.1` for one phone and `198.51.100.2` for another: otherwise the log no longer shows who did what.
+        **Before you paste anything, replace** passwords, keys, phone numbers, and the addresses and domain names of real systems. Give each party its own replacement and use it everywhere, or the log no longer shows who did what. Replace a public address by a documentation one, such as `198.51.100.1` for one phone and `198.51.100.2` for another, and a private address by another private one, such as `10.0.0.1`: whether an address is private can be the fault itself.
 
         **Remove the values of `Authorization` and `Proxy-Authorization` headers** from SIP messages. They show no password, but they are enough to guess it offline.
   - type: input
@@ -47,7 +47,7 @@ body:
     attributes:
       label: Output of freesbc diag --json
       description: |
-        Run it on the FreeSBC host: `sudo /usr/local/bin/freesbc diag --json -c /etc/freesbc/freesbc.yaml`. If the config uses `${VAR}`, add `--env-file /etc/freesbc/freesbc.env`, or the real fault may not show. It also works when FreeSBC is not running. If you have no output, say why.
+        Run it on the FreeSBC host: `sudo /usr/local/bin/freesbc diag --json -c /etc/freesbc/freesbc.yaml`. If the config uses `${VAR}`, add `--env-file /etc/freesbc/freesbc.env`, or the real fault may not show. These are the paths of the packaged install: if yours differ, use your own binary and config. It also works when FreeSBC is not running. If you have no output, say why.
 
         It masks password hashes, not the rest. Any field can hold private data, error texts included: switch addresses and carrier hosts, for example.
       render: json
@@ -56,7 +56,7 @@ body:
     attributes:
       label: Log lines around the time of the problem
       description: |
-        With systemd: `journalctl -u freesbc --since "10 min ago" --no-pager`. If you have no log, say why.
+        With systemd: `sudo journalctl -u freesbc --since "2026-01-31 14:05" --until "2026-01-31 14:15" --no-pager`, with the times set around the problem. If you have no log, say why.
 
         Any field can hold private data, error texts included. `aor`, `to`, `dest`, `public_remote` and `sip_call_id` are only examples: read every line.
       render: text
@@ -64,5 +64,5 @@ body:
     attributes:
       label: Private data
       options:
-        - label: I replaced all passwords, keys, phone numbers, and addresses and domain names of real systems, and I know that this issue is public.
+        - label: I replaced all passwords, keys, phone numbers, and addresses and domain names of real systems, I removed the values of `Authorization` and `Proxy-Authorization` headers, and I know that this issue is public.
           required: true
