@@ -70,6 +70,7 @@ var diagCounters = []string{
 	"freesbc_shield_drops_total",
 	"freesbc_edge_register_breaker_rejects_total",
 	"freesbc_edge_register_auth_failures_total",
+	"freesbc_edge_media_never_latched_total",
 	"freesbc_rtp_packets_rejected_total",
 	"freesbc_sip_parse_failures_total",
 	"freesbc_sip_peer_errors_total",

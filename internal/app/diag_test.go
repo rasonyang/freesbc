@@ -82,7 +82,7 @@ func TestDiagCountersAreExported(t *testing.T) {
 		Proxy: func() admin.ProxyStats {
 			return admin.ProxyStats{AdmissionDrops: one, InviteRejects: one, InviteFailures: map[string]uint64{"a/b/c": 1},
 				CallsEnded: one, ParseFailures: one, PeerErrors: one,
-				RegisterBreakerRejects: 1, RegisterAuthFailures: 1, RTPRejectedPublic: 1}
+				RegisterBreakerRejects: 1, RegisterAuthFailures: 1, MediaNeverLatched: 1, RTPRejectedPublic: 1}
 		},
 	})
 	body, err := admin.DialControl(cfg, sock).GetText(context.Background(), "/metrics")
