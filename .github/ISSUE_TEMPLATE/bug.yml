@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        **This issue is public.** Report these [privately](https://github.com/rasonyang/freesbc/security/advisories/new) instead, also when you are not sure: a crash of FreeSBC, or a way for someone outside, a carrier included, to stop other people's calls, get in without being admitted, take over or listen to someone else's call or registration, be treated as the switch, or get a credential ([the full list](https://github.com/rasonyang/freesbc/blob/main/SECURITY.md)). A call that drops or has one-way audio, without such an effect, is an ordinary bug and belongs here.
+        **This issue is public.** Report these [privately](https://github.com/rasonyang/freesbc/security/advisories/new) instead, also when you are not sure: a crash of FreeSBC, a panic or `media_fault` in its log, or a way for someone outside, a carrier included, to stop other people's calls, get in without being admitted, take over or listen to someone else's call or registration, be treated as the switch, or get a credential ([the full list](https://github.com/rasonyang/freesbc/blob/main/SECURITY.md)). A call that drops or has one-way audio, without such an effect, is an ordinary bug and belongs here.
 
         Not sure whether it is a bug or your setup? Use this form anyway. [Troubleshooting](https://github.com/rasonyang/freesbc/blob/main/docs/troubleshooting.md) may have the answer already.
 
