@@ -9,6 +9,8 @@ complies.
 - **Work from an issue.** Every pull request implements one existing issue.
   For something with no issue, open the issue first and wait for a maintainer
   to say it is wanted.
+- **Report a vulnerability privately**, never in a public issue or pull request:
+  see [SECURITY.md](SECURITY.md).
 - **Check the scope rule.** FreeSBC does only what is needed to make one switch
   on a private LAN safely reachable from the public internet; anything the
   switch already does well stays on the switch. The full rule is in
