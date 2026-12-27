@@ -18,7 +18,7 @@ import (
 // skillText is the Agent Skills file `freesbc skill` prints, embedded so it
 // always matches the installed binary.
 //
-//go:embed SKILL.md
+//go:embed skill/SKILL.md
 var skillText []byte
 
 // version is the build version, overridable via `-ldflags "-X main.version=…"`.

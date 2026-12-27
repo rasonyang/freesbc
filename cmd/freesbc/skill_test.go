@@ -17,7 +17,7 @@ import (
 // `freesbc skill` prints exactly the embedded SKILL.md, whose frontmatter
 // carries the name and description an agent loads it by.
 func TestSkillPrintsEmbeddedFile(t *testing.T) {
-	disk, err := os.ReadFile("SKILL.md")
+	disk, err := os.ReadFile("skill/SKILL.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestSkillPrintsEmbeddedFile(t *testing.T) {
 
 func TestDocumentedCommandLines(t *testing.T) {
 	flags := map[string]map[string]bool{}
-	for _, doc := range []string{"SKILL.md", "../../docs/cli.md", "../../docs/agent-install.md"} {
+	for _, doc := range []string{"skill/SKILL.md", "../../docs/cli.md", "../../docs/agent-install.md"} {
 		b, err := os.ReadFile(doc)
 		if err != nil {
 			t.Fatal(err)
@@ -194,7 +194,7 @@ func commandFlags(cmd *command, at []string) map[string]bool {
 var usageFlag = regexp.MustCompile(`(?m)^  -([a-z0-9-]+)`)
 
 func TestSkillExitCodesMatchTable(t *testing.T) {
-	b, err := os.ReadFile("SKILL.md")
+	b, err := os.ReadFile("skill/SKILL.md")
 	if err != nil {
 		t.Fatal(err)
 	}

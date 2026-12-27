@@ -44,7 +44,7 @@
 // Lines inside fenced code blocks are not checked. Reports are doc:line,
 // the line of the path span (of the line-number text for rule 1).
 //
-// Scope: README.md, AGENTS.md, cmd/freesbc/SKILL.md and every *.md under
+// Scope: README.md, AGENTS.md, cmd/freesbc/skill/SKILL.md and every *.md under
 // docs/.
 // The environment variable DOCCHECK_FILES (comma-separated paths, absolute or
 // relative to the repo root) replaces that list when set, for checking a
@@ -429,7 +429,7 @@ func docFiles(t testing.TB, root string) []string {
 		}
 		return out
 	}
-	out := []string{"README.md", "AGENTS.md", "cmd/freesbc/SKILL.md"}
+	out := []string{"README.md", "AGENTS.md", "cmd/freesbc/skill/SKILL.md"}
 	err := filepath.WalkDir(filepath.Join(root, "docs"), func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
