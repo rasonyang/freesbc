@@ -367,14 +367,19 @@ func (s *Server) hideResponse(res *sip.Response, orig *sip.Request, mode respHid
 			fsip.RemoveHeaders(res, "Contact")
 		}
 	case respToClient:
-		// A 3xx Contact is FreeSBC's too, so a switch redirect is not usable as
-		// a redirect target.
 		s.hideRecordRoutes(res)
+		if orig.Method == sip.REGISTER {
+			// The registrar's Contacts are bindings at the private socket, other
+			// devices' included, or a switch, and FreeSBC's public address is
+			// where the client has just asked: none is relayed, whatever the
+			// status. pumpRegister then restores the client's own in a 2xx.
+			fsip.RemoveHeaders(res, "Contact")
+		}
 		if pub, ok := s.publicSideFor(orig); ok {
 			s.maskIdentity(res, pub.advIP)
-			// pumpRegister restores the client's own Contact in a REGISTER
-			// 2xx; every other Contact is the switch's.
-			if orig.Method != sip.REGISTER && hasHeader(res, "Contact") {
+			// A 3xx Contact is FreeSBC's too, so a switch redirect is not usable
+			// as a redirect target.
+			if hasHeader(res, "Contact") {
 				fsip.SetContact(res, pub.uri())
 			}
 		}
