@@ -94,6 +94,8 @@ The usual causes:
   ```
 
   `rtp_rejected` above 0 means packets came and the latch refused them (below); `srtp_rx_drops` above 0 means an SDES leg's packets failed authentication (keys, below). Both at 0 usually means that nothing reached the port, but a browser's packets that fail SRTP authentication, oversize datagrams and one or two stray packets from an unknown address are not counted: capture on `rtp_public_port` to be sure.
+
+  `freesbc diag` shows the same counter in `runtime.counters` once it is above zero. It counts all such calls since the process started, so only the WARN tells you which calls they were, and it does not mean that FreeSBC is at fault: often the client sent nothing, or its packets were lost on the way.
 - **Hold with no RTP.** An endpoint that holds with `a=inactive` and sends nothing, or a switch that holds without music, leaves a silent direction. After 5 minutes the call is torn down. Keep packets flowing during hold (music on hold on the switch, or an endpoint that sends comfort noise).
 - **Silence suppression with no comfort noise.** Disable it, or send CN.
 - **A NAT mapping for the media pinhole that expired.** Raise the NAT's UDP timeout.

@@ -242,7 +242,7 @@ func diagStaysBounded(t *testing.T, long string, restart bool) {
 		proxy: admin.ProxyStats{
 			AdmissionDrops: map[string]uint64{}, InviteRejects: map[string]uint64{}, InviteFailures: map[string]uint64{},
 			CallsEnded: map[string]uint64{}, ParseFailures: map[string]uint64{}, PeerErrors: map[string]uint64{},
-			RegisterBreakerRejects: 1, RegisterAuthFailures: 1, RTPRejectedPublic: 1, RTPRejectedPrivate: 1,
+			RegisterBreakerRejects: 1, RegisterAuthFailures: 1, MediaNeverLatched: 1, RTPRejectedPublic: 1, RTPRejectedPrivate: 1,
 		},
 	}
 	for i := range 30 {
@@ -272,7 +272,7 @@ func diagStaysBounded(t *testing.T, long string, restart bool) {
 		"reload problems": {rt.Reload.Problems.Total, 30},
 		"conditions":      {rt.Conditions.Total, 30}, "events": {rt.Events.Total, 30},
 		"switch nodes": {rt.SwitchNodes.Total, 30}, "carriers": {rt.Carriers.Total, 30},
-		"counters": {rt.Counters.Total, 10},
+		"counters": {rt.Counters.Total, 11},
 	} {
 		if total[0] < total[1] {
 			t.Errorf("%s: total %d, want at least %d", name, total[0], total[1])
@@ -282,7 +282,7 @@ func diagStaysBounded(t *testing.T, long string, restart bool) {
 		t.Errorf("restart_required: %+v", rt.Reload.RestartRequired)
 	}
 	// Each list keeps evidence while it is cut.
-	if res.Findings.Returned == 0 || res.Config.Problems.Returned == 0 || rt.Carriers.Returned == 0 || rt.Counters.Returned != 10 {
+	if res.Findings.Returned == 0 || res.Config.Problems.Returned == 0 || rt.Carriers.Returned == 0 || rt.Counters.Returned != 11 {
 		t.Errorf("a list was emptied: %.2000s", env.Result)
 	}
 	for _, c := range rt.Counters.Items {
