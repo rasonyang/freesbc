@@ -20,7 +20,7 @@ The switch is the registrar: it checks the password, and FreeSBC relays its answ
 **None of these** usually means that nothing from the phone arrives here, but two cases look the same in `diag` and the log. With `admin` on, `/metrics` tells them apart:
 
 - `freesbc_sip_requests_total{method="REGISTER"}` goes up (the switch's own REGISTERs to a carrier count too): the phone gets the challenge and never answers it, because it has no password. It usually shows 401, not a timeout.
-- `freesbc_edge_stream_closed_total{reason="handshake"}` goes up: the TLS or WebSocket connection fails, as above. There is no log line when another device at the same address is registered.
+- `freesbc_edge_stream_closed_total{reason="handshake"}` goes up (a port probe that sends nothing and a failed TLS connection to a carrier count too): the TLS or WebSocket connection fails, as above. There is no log line when another device at the same address is registered.
 
 If nothing arrives, compare the server, port and transport set in the phone with `advertised` on the `edge proxy listening` line. Then check the way there: the DNS name, the NAT forwards that `freesbc check` prints, the security group and host firewall, and a [SIP ALG](#a-sip-alg-rewrites-sip-on-udp-5060). A capture while the phone tries settles it. That, like any test traffic, needs the yes of the person who runs the system.
 
