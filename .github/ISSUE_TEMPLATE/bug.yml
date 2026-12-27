@@ -6,11 +6,11 @@ body:
   - type: markdown
     attributes:
       value: |
-        **This issue is public.** Report a vulnerability [privately](https://github.com/rasonyang/freesbc/security/advisories/new) instead: a crash, or anything else that someone outside may be able to cause, also when you are not sure.
+        **This issue is public.** Report these [privately](https://github.com/rasonyang/freesbc/security/advisories/new) instead, also when you are not sure: a crash of FreeSBC, or a way for someone outside, a carrier included, to stop other people's calls, get in without being admitted, take over or listen to someone else's call or registration, be treated as the switch, or get a credential ([the full list](https://github.com/rasonyang/freesbc/blob/main/SECURITY.md)). A call that drops or has one-way audio, without such an effect, is an ordinary bug and belongs here.
 
         Not sure whether it is a bug or your setup? Use this form anyway. [Troubleshooting](https://github.com/rasonyang/freesbc/blob/main/docs/troubleshooting.md) may have the answer already.
 
-        **Before you paste anything, replace** passwords, keys, phone numbers, and the addresses and domain names of real systems. Give each party its own replacement and use it everywhere, or the log no longer shows who did what. Replace a public address by a documentation one, such as `198.51.100.1` for one phone and `198.51.100.2` for another, and a private address by another private one, such as `10.0.0.1`: whether an address is private can be the fault itself.
+        **Before you paste anything, replace** passwords, keys, user names, display names, phone numbers, and the addresses and domain names of real systems. Give each value its own replacement and use it everywhere, or the log no longer shows who did what. Two different names get two, even if they belong to one person: the difference can be the fault itself. So can the kind of address: replace a private one by another private one, such as `10.0.0.1`, and a public one by a documentation one, such as `198.51.100.1`.
 
         **Remove the values of `Authorization` and `Proxy-Authorization` headers** from SIP messages. They show no password, but they are enough to guess it offline.
   - type: input
@@ -64,5 +64,5 @@ body:
     attributes:
       label: Private data
       options:
-        - label: I replaced all passwords, keys, phone numbers, and addresses and domain names of real systems, I removed the values of `Authorization` and `Proxy-Authorization` headers, and I know that this issue is public.
+        - label: I replaced all passwords, keys, user names, display names, phone numbers, and addresses and domain names of real systems, I removed the values of `Authorization` and `Proxy-Authorization` headers, and I know that this issue is public.
           required: true
