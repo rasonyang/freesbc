@@ -4,7 +4,7 @@ An open-source SIP/WebRTC edge proxy with the Caddy experience: **one binary, on
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) [![Go](https://img.shields.io/badge/go-1.27.5-00ADD8.svg)](go.mod)
 
-- **One static Go binary, nothing else to run**: no database, no Redis, no kernel modules, and **no external media process**.
+- **One static binary, nothing else to run**: no database, no Redis, no kernel modules, and **no external media process**.
 - **Your coding agent can install and run it**: paste one prompt to install, then `freesbc skill` teaches the agent your exact version: add a carrier, change the config, find out why a call dropped. Commands answer in JSON, edits preview with `--dry-run`, and risky ones are refused until confirmed.
 - **Keeps your switch off the public internet**: FreeSBC is the only element with a public address; FreeSWITCH or Asterisk stays on a private LAN and only ever talks to FreeSBC.
 - **Phones, browsers and carriers through one public address**: SIP over UDP, TCP and TLS, WebRTC over WS/WSS, and carriers.
