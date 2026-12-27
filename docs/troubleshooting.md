@@ -21,7 +21,7 @@ call ended sip_call_id=... reason=ack_timeout terminated_by=proxy duration=32.1s
 | `dtls_failure` | `proxy` | A WebRTC leg failed during establishment (ICE, DTLS or fingerprint) | `webrtc=true` on the line; see the `webrtc leg failed` WARN and `freesbc_webrtc_dtls_failure_total` |
 | `ice_failed` | `proxy` | An established WebRTC call stopped answering ICE checks: the ICE agent went Disconnected after 10 s and Failed 25 s later (about 35 s) | `webrtc=true` on the line; the browser is gone or the media path is broken; FreeSBC BYEs both ends |
 | `reinvite_refused`, `answer_unusable`, `answer_timeout` | `proxy` | The answer to a re-INVITE, UPDATE or delayed offer could not be anchored, or never came | [Reliable provisionals, UPDATE and delayed offers](edge.md#reliable-provisionals-update-and-delayed-offers) |
-| `media_fault` | `proxy` | The media session closed for another reason (a relay goroutine panicked) | A bug: keep the log around the line and report it |
+| `media_fault` | `proxy` | The media session closed for another reason (a relay goroutine panicked) | A bug: keep the log around the line and [report it](https://github.com/rasonyang/freesbc/issues/new?template=bug.yml) |
 | `shutdown` | `proxy` | The process was stopping | Expected |
 
 A call that never connected has no `call ended` line; it has an `invite failed` line instead ([A call never connects](#a-call-never-connects)), and `freesbc_edge_invite_rejects_total{reason}` counts the INVITEs FreeSBC refused itself.

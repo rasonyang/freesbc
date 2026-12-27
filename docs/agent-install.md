@@ -226,6 +226,8 @@ The steps, each optional after the first, are in [Uninstall](https://github.com/
 | `init: public.ip: lookup failed (...); nothing written. Pass --public-ip ...`, exit 1 | `init` looked the address up itself, got no answer, and wrote no file. | Run `init` again with an explicit, confirmed `--public-ip` (and `--no-public-lookup`). |
 | `edge.switch "<value>" is not a literal IP or IP:port (hostnames are not resolved)` from `init`, `edge.switch[0]: "<host>" is not a literal IP` from `check`, or `init: the switch address is required` | The switch must be a literal address. | Ask the person for the switch's IP. |
 
+A failure that neither this table nor the command's own message explains can be reported with the [bug form](https://github.com/rasonyang/freesbc/issues/new?template=bug.yml). Draft the text for the person: the version, what happened and what was expected, `freesbc diag --json` and the log lines, with passwords, keys, phone numbers, and addresses and domain names of real systems replaced, each party by its own stand-in. Show it, say that the report is public, and send nothing without a yes.
+
 ## When to stop and ask
 
 Stop and ask the person before:
