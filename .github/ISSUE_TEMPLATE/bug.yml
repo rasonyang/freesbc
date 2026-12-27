@@ -6,11 +6,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        **This issue is public.** Report a vulnerability [privately](https://github.com/rasonyang/freesbc/security/advisories/new) instead, also when you are not sure that it is one.
+        **This issue is public.** Report a vulnerability [privately](https://github.com/rasonyang/freesbc/security/advisories/new) instead: a crash, or anything else that someone outside may be able to cause, also when you are not sure.
 
         Not sure whether it is a bug or your setup? Use this form anyway. [Troubleshooting](https://github.com/rasonyang/freesbc/blob/main/docs/troubleshooting.md) may have the answer already.
 
         **Before you paste anything, replace** passwords, keys, phone numbers, and the addresses and domain names of real systems. Give each party its own replacement and use it everywhere, such as `198.51.100.1` for one phone and `198.51.100.2` for another: otherwise the log no longer shows who did what.
+
+        **Remove the values of `Authorization` and `Proxy-Authorization` headers** from SIP messages. They show no password, but they are enough to guess it offline.
   - type: input
     id: version
     attributes:
@@ -23,7 +25,7 @@ body:
     id: what-happened
     attributes:
       label: What happened, and what did you expect?
-      description: Include the steps that lead to it, if you know them. Put SIP messages in a code block, or text in `<...>` disappears.
+      description: Include the steps that lead to it, if you know them. Put SIP messages in a code block, or text in `<...>` disappears, and remove the values of their `Authorization` and `Proxy-Authorization` headers.
     validations:
       required: true
   - type: dropdown
@@ -45,9 +47,9 @@ body:
     attributes:
       label: Output of freesbc diag --json
       description: |
-        Run it on the FreeSBC host, as root or as the `freesbc` user: `freesbc diag --json -c /etc/freesbc/freesbc.yaml`. It also works when FreeSBC is not running. If you have no output, say why.
+        Run it on the FreeSBC host: `sudo /usr/local/bin/freesbc diag --json -c /etc/freesbc/freesbc.yaml`. If the config uses `${VAR}`, add `--env-file /etc/freesbc/freesbc.env`, or the real fault may not show. It also works when FreeSBC is not running. If you have no output, say why.
 
-        It masks password hashes, not the rest: look for switch addresses, carrier names and hosts, the config path, and any of them inside error texts.
+        It masks password hashes, not the rest. Any field can hold private data, error texts included: switch addresses and carrier hosts, for example.
       render: json
   - type: textarea
     id: logs
@@ -56,7 +58,7 @@ body:
       description: |
         With systemd: `journalctl -u freesbc --since "10 min ago" --no-pager`. If you have no log, say why.
 
-        Look for private data in `aor`, `public_remote`, `carrier`, the `rtp_*` addresses and `sip_call_id`, which can hold the phone's own address.
+        Any field can hold private data, error texts included. `aor`, `to`, `dest`, `public_remote` and `sip_call_id` are only examples: read every line.
       render: text
   - type: checkboxes
     attributes:

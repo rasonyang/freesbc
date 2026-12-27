@@ -2,4 +2,4 @@ blank_issues_enabled: true
 contact_links:
   - name: Report a vulnerability privately
     url: https://github.com/rasonyang/freesbc/security/advisories/new
-    about: Anything that lets someone crash FreeSBC, get in without being admitted, or take over a call. Never in a public issue.
+    about: Anything that someone outside could use against FreeSBC, its calls or the switch, also when you are not sure. Never in a public issue.
