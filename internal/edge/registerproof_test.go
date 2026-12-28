@@ -3,6 +3,7 @@ package edge
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,61 @@ func TestRegisterProofNoContactCreatesNoBinding(t *testing.T) {
 			}
 			assertProofWarn(t, rec, "no_contact", "1001@example.com", "")
 			expectInviteDropped(t, h, c)
+		})
+	}
+}
+
+func TestRegisterQueryLogging(t *testing.T) {
+	for _, tc := range []struct {
+		contact string
+		expires int
+		status  int
+		want    []string
+	}{
+		{"none", 3600, 200, nil},
+		{"none", 0, 200, nil},
+		{"phone", 3600, 200, []string{"registration accepted"}},
+		{"phone", 0, 200, []string{"registration removed"}},
+		{"*", 0, 200, []string{"registration removed"}},
+		{"none", 3600, 401, []string{"registration challenged"}},
+		{"none", 3600, 403, []string{"registration rejected"}},
+	} {
+		t.Run(fmt.Sprintf("contact=%s/expires=%d/status=%d", tc.contact, tc.expires, tc.status), func(t *testing.T) {
+			h, rec := startProofHarness(t, false)
+			if tc.status != 200 {
+				h.fs.mu.Lock()
+				h.fs.registerStatus = tc.status
+				h.fs.mu.Unlock()
+			}
+			c := newUDPClient(t)
+			req := c.buildRegister("1001", "example.com", tc.expires, "")
+			switch tc.contact {
+			case "none":
+				fsip.RemoveHeaders(req, "Contact")
+			case "*":
+				req.Contact().Address = sip.Uri{Wildcard: true}
+			}
+			req.SetTransport("UDP")
+			req.SetSource(c.local)
+			// Run the handler synchronously: it logs the outcome after replying.
+			tx := &auditRecordTx{}
+			h.srv.onRegister(req, tx, inbound{src: netip.MustParseAddrPort(c.local), arr: arrPublic})
+			if len(tx.codes) != 1 || tx.codes[0] != tc.status {
+				t.Fatalf("REGISTER responses = %v, want [%d]", tx.codes, tc.status)
+			}
+			if tc.contact == "none" && tc.status == 200 {
+				assertProofWarn(t, rec, "no_contact", "1001@example.com", "")
+			}
+			var got []string
+			for _, r := range rec.snapshot() {
+				switch r.msg {
+				case "registration accepted", "registration removed", "registration challenged", "registration rejected":
+					got = append(got, r.msg)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("registration log = %v, want %v", got, tc.want)
+			}
 		})
 	}
 }
