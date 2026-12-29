@@ -607,6 +607,20 @@ func TestControlSocketBindCases(t *testing.T) {
 		}
 	})
 
+	t.Run("missing directory warns", func(t *testing.T) {
+		var logs syncBuf
+		s := New(nil, nil, config.NewStore(mustCfg(t)), emptyDeps(),
+			slog.New(slog.NewTextHandler(&logs, nil)), "")
+		if ln, _ := s.bindControlSocket(filepath.Join(shortSockDir(t), "absent", "control.sock")); ln != nil {
+			t.Fatal("bound in a missing directory")
+		}
+		for _, want := range []string{"cannot bind control socket", "--control-socket", "FREESBC_CONTROL_SOCKET"} {
+			if !strings.Contains(logs.String(), want) {
+				t.Errorf("WARN lacks %q:\n%s", want, logs.String())
+			}
+		}
+	})
+
 	t.Run("overlong path warns and keeps running", func(t *testing.T) {
 		longPath := "/tmp/" + strings.Repeat("a", maxControlSocketPath+10) + ".sock"
 		var logs syncBuf

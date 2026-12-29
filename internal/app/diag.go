@@ -381,7 +381,7 @@ func (d *diagnosis) probe(ctx context.Context) (st admin.StatusResponse, sock st
 	switch {
 	case len(tried) == 0:
 		f.Message = "no control socket path to try: FREESBC_CONTROL_SOCKET is off"
-		f.Hint = "pass --socket PATH"
+		f.Hint = noSocketPathHint
 	case best == nil || best.Code == admin.ControlErrNotRunning:
 	case best.Code == admin.ControlErrNoResponse:
 		f.Code, f.Message = CodeNoResponse, "a process accepts the control socket and does not answer: "+best.Message

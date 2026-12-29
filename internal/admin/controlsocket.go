@@ -247,11 +247,6 @@ func (s *Server) bindControlSocket(path string) (*net.UnixListener, func()) {
 }
 
 func (s *Server) warnBindFailure(path string, err error) {
-	if isBindReadOnlyOrPerm(err) {
-		s.log.Warn("cannot bind control socket; running without it (use --control-socket or FREESBC_CONTROL_SOCKET to choose a path it can write; in a systemd unit, one inside its RuntimeDirectory)",
-			"path", path, "err", err)
-		return
-	}
-	s.log.Warn("cannot bind control socket; running without it (use --control-socket to choose another path or --control-socket off)",
+	s.log.Warn("cannot bind control socket; running without it (use --control-socket or FREESBC_CONTROL_SOCKET to choose a path it can write, or off; in a systemd unit, one inside its RuntimeDirectory)",
 		"path", path, "err", err)
 }

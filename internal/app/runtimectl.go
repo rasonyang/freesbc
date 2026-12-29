@@ -233,8 +233,13 @@ type applier struct {
 func (a *applier) precheck(res EditResult, src []byte) (EditResult, error) {
 	var st admin.StatusResponse
 	if err := a.cli.Get(context.Background(), "/api/status", &st); err != nil {
-		return EditResult{}, withHint(&Errors{List: AsErrors(runtimeError(err))},
-			"nothing was written; without --apply the command needs no running process")
+		list := AsErrors(runtimeError(err))
+		hint := "nothing was written; without --apply the command needs no running process"
+		if list[0].Hint != "" {
+			hint += "; " + list[0].Hint
+		}
+		list[0].Hint = hint
+		return EditResult{}, &Errors{List: list}
 	}
 	rl, sum := st.Reload, config.Sum(src)
 	a.before = rl
@@ -452,10 +457,14 @@ func (o RuntimeOptions) client() *admin.ControlClient {
 	return cli
 }
 
-// noSocketHint goes with CodeNotRunning, which says only that no control
-// socket answered: a healthy process can have none.
-const noSocketHint = "freesbc may still run: a version up to v0.9.7 has no control socket, nor has a process " +
-	"whose log says \"cannot bind control socket\"; systemctl is-active freesbc tells whether the service runs"
+const (
+	// noSocketHint goes with CodeNotRunning, which says only that no control
+	// socket answered: a healthy process can have none. It fits diagTextLimit.
+	noSocketHint = "freesbc may still run (systemctl is-active freesbc): a version up to v0.9.7 has no control socket, " +
+		"nor has one whose log says \"cannot bind control socket\"; if it stopped, the log says why"
+	// noSocketPathHint is for FREESBC_CONTROL_SOCKET=off: no path was tried.
+	noSocketPathHint = "pass --socket PATH"
+)
 
 func runtimeError(err error) error {
 	var ce *admin.ControlError
@@ -468,6 +477,9 @@ func runtimeError(err error) error {
 		e.Hint = "run as root or as the user freesbc runs as"
 	case admin.ControlErrNotRunning:
 		e.Hint = noSocketHint
+		if ce.Socket == "" {
+			e.Hint = noSocketPathHint
+		}
 	}
 	return e
 }
