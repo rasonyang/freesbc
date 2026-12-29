@@ -286,15 +286,39 @@ func findKey(name string) (config.SchemaKey, error) {
 		return key, nil
 	}
 	name, _, _ = strings.Cut(name, "=")
-	hint := "docs/config.md lists every key"
+	var hint string
 	if _, ok := config.FindSchemaKey(name); ok {
 		hint = "pass the key alone, without =VALUE"
 	} else if strings.HasPrefix(name, "edge.carriers.") {
 		hint = "freesbc carrier get NAME shows one carrier"
 	} else if keys := closeKeys(name); len(keys) > 0 {
 		hint = "did you mean " + strings.Join(keys, " or ") + "?"
+	} else {
+		hint = sectionHint(name)
 	}
 	return key, &Error{Code: CodeUsage, Message: fmt.Sprintf("%q is not a key of the config", name), Hint: hint}
+}
+
+// sectionHint lists the keys of the section named by the longest leading part
+// of name that is one, or the top level. Where one of them is a section too, it
+// says how to list that one: any name under a section that is no key does it.
+func sectionHint(name string) string {
+	hint, keys := "the top-level keys are ", config.Schema()
+	for i := strings.LastIndex(name, "."); i >= 0; i = strings.LastIndex(name[:i], ".") {
+		if key, ok := config.FindSchemaKey(name[:i]); ok && key.Kind == config.KeySection {
+			hint, keys = "the keys of "+key.String()+" are ", key.Children
+			break
+		}
+	}
+	var names []string
+	for _, k := range keys {
+		names = append(names, k.String())
+	}
+	hint += strings.Join(names, ", ")
+	if i := slices.IndexFunc(keys, func(k config.SchemaKey) bool { return k.Kind == config.KeySection }); i >= 0 {
+		hint += fmt.Sprintf("; freesbc config get %s.x lists the keys of %[1]s, and so for every section", names[i])
+	}
+	return hint
 }
 
 // closeKeys returns the schema keys name most likely stands for. The first of
