@@ -452,14 +452,22 @@ func (o RuntimeOptions) client() *admin.ControlClient {
 	return cli
 }
 
+// noSocketHint goes with CodeNotRunning, which says only that no control
+// socket answered: a healthy process can have none.
+const noSocketHint = "freesbc may still run: a version up to v0.9.7 has no control socket, nor has a process " +
+	"whose log says \"cannot bind control socket\"; systemctl is-active freesbc tells whether the service runs"
+
 func runtimeError(err error) error {
 	var ce *admin.ControlError
 	if !errors.As(err, &ce) {
 		return &Error{Code: CodeFailed, Message: err.Error(), cause: err}
 	}
 	e := &Error{Code: string(ce.Code), Message: ce.Message, cause: err}
-	if ce.Code == admin.ControlErrPermissionDenied {
+	switch ce.Code {
+	case admin.ControlErrPermissionDenied:
 		e.Hint = "run as root or as the user freesbc runs as"
+	case admin.ControlErrNotRunning:
+		e.Hint = noSocketHint
 	}
 	return e
 }

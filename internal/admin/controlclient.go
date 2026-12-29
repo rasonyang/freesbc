@@ -196,7 +196,7 @@ func (c *ControlClient) send(ctx context.Context, method, path string, out any, 
 
 func (c *ControlClient) tryCandidate(ctx, reqCtx context.Context, sock, method, path string, out any) error {
 	if sock == "" {
-		return &ControlError{Code: ControlErrNotRunning, Message: "control socket not running"}
+		return &ControlError{Code: ControlErrNotRunning, Message: "empty control socket path"}
 	}
 
 	var (
@@ -368,7 +368,7 @@ func classifyDialError(sock string, err error) *ControlError {
 		return &ControlError{
 			Code:    ControlErrNotRunning,
 			Socket:  sock,
-			Message: fmt.Sprintf("freesbc is not running on %s: %v", sock, err),
+			Message: fmt.Sprintf("no control socket answers at %s: %v", sock, err),
 			Err:     err,
 		}
 	case errors.Is(err, context.DeadlineExceeded):

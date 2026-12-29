@@ -3,7 +3,7 @@ name: freesbc
 description: Operate FreeSBC, a SIP/WebRTC session border controller. Load it to change, restart, upgrade, monitor or troubleshoot it, add a carrier, work out why a call failed or dropped, or report a FreeSBC bug. Not for installs.
 ---
 
-Docs (`cli.md`: commands; `config.md`: every key): print a section, never a whole file. VERSION: `result.version` of `diag` (`main` only if it is `dev`). `| grep '^##'`: headings.
+Docs (`cli.md`: commands; `config.md`: every key): print a section, never the file. VERSION: `result.version` of `diag` (`main` only if it is `dev`). `| grep '^##'`: headings.
 
 ```sh
 curl -fsS --retry 3 https://raw.githubusercontent.com/rasonyang/freesbc/VERSION/docs/troubleshooting.md | awk '/^##/{p=/A phone cannot register/}p'
@@ -13,7 +13,7 @@ Scope: what the switch behind it does well (carrier accounts, per-carrier limits
 
 ## Rules
 
-- Change the config only with `freesbc config`, `carrier` and `switch`. Never write, copy, move or restore the YAML file. `freesbc run` is the service: never by hand. If it is stopped, ask the person, then `systemctl start freesbc`.
+- Change the config only with `freesbc config`, `carrier` and `switch`. Never write, copy, move or restore the YAML file. `freesbc run` is the service: never by hand. If it is stopped (`systemctl is-active freesbc`), ask the person, then `systemctl start freesbc`.
 - Always pass `-c` (packaged: `/etc/freesbc/freesbc.yaml`) and `--json`. Run as root, or as `freesbc` to ask the running process (`diag` and `drain` too). After `sudo`, use `/usr/local/bin/freesbc`.
 - If the config uses `${VAR}` (error `env_undefined`), add `--env-file /etc/freesbc/freesbc.env` to `diag`, `check`, `config`, `carrier` and `switch`. Never open that file.
 - The switch's firewall must admit FreeSBC's IP (`private.ip`) and no other source on every SIP port, phones' included ("Switch-side requirements" in `edge.md`). Admitted is not trusted: no ACL may trust that IP on a port phones or browsers use, or their calls, also from it, bypass digest authentication. A carrier-only port (`edge.switch_carrier_port`, or `edge.switch` if only carriers can connect) may skip authentication. Asterisk's `identify` ignores ports: if phones or browsers connect, never match that IP, not even for a carrier port; have no `[anonymous]` or `[anonymous@DOMAIN]` endpoint. A carrier's endpoint must have no `auth=` (or its calls get 401). Never point an `identify` with `match_request_uri` at an endpoint without `auth=`. Give that endpoint `identify_by=header`: `username` (in the default) and `auth_username` let a caller in by sending the endpoint's name. Match `X-FreeSBC-Carrier`, with `header` first in `endpoint_identifier_order` and no `ip` or `anonymous` (`header,username,auth_username`). The order alone is not safe: methods left out still run. On an upgrade or new carrier, if the switch is Asterisk (ask), have the person check this: our example up to v0.9.9 lacks `identify_by=header`; no upgrade changes the switch.
@@ -39,7 +39,7 @@ Exit 0 and `result.reload.applied` true: live. To undo `config set`, set the old
 | 2 | `usage` | Fix the command line. |
 | 3 | `already_exists`, `not_found`, `file_changed`, `lock_timeout` | `already_exists`: read the entry; change it only if the person wants it. `not_found`: check the name. Else start again at `--dry-run`. |
 | 4 | `risk`, `apply_needs_restart` | Nothing was written. `risk`: tell the person; on a yes, add `--confirm-risk` with the code in `errors[].confirm`. `apply_needs_restart`: see Restart. |
-| 5 | `not_running`, `no_response`, `permission_denied`, `instance_mismatch` | No process answered for this file; nothing was written. Run as root, check `-c`, or tell the person it is not running. |
+| 5 | `not_running`, `no_response`, `permission_denied`, `instance_mismatch` | No answer for this file, nothing written. Run as root, check `-c`, read `hint`: never assume it is stopped. |
 | 6 | `reload_failed`, `not_in_sync`, `wait_timeout` | From a change (`result.written` true) or a `reload` after it: read below. From `drain on`: see Restart. Else do not undo, change or restart anything: read `errors`, `status`, `diag` and the log; tell the person. `wait_timeout`: it runs but is not ready. |
 
 Exit 6 after such a change: the file HAS changed and stays so. Go by `errors[0].code`. `not_in_sync`: run `reload` first. Exit 0: do not undo; read `restart_required`. `not_in_sync` again, or exit 5: tell the person; to take it back, undo without `--apply`. `reload_failed`, from the change or that `reload`: tell the person the key the other `errors[]` name. Another carrier's certificate file: do not undo (the change may be live); they fix it, you `reload`. Else `reload` if they fix a cause outside the YAML, or undo with a command and `--apply`. An undo that exits 4 or 5 wrote nothing: run it without `--apply`, then `reload`.
@@ -57,14 +57,14 @@ systemctl restart freesbc
 freesbc status -c /etc/freesbc/freesbc.yaml --wait 60s --json
 ```
 
-On `wait_timeout` from `drain on` it stays on: ask whether to restart anyway (for switch maintenance: start the work, no restart) or `drain off`. If the first `check` fails, do not drain; if the second fails, do not restart: undo the change, then `drain off`.
+On `wait_timeout` from `drain on` it stays on: ask: restart anyway (for switch maintenance: start the work, no restart) or `drain off`? If the first `check` fails, do not drain; if the second fails, do not restart: undo the change, then `drain off`.
 
 ## A bug in FreeSBC
 
 Only if `diag`, the log and the symptom table show no cause in config, switch or network, or FreeSBC crashed or logged a panic or `media_fault`: draft a bug report in that answer, unasked.
 
 - Where, on https://github.com/rasonyang/freesbc: `/security/advisories/new`, private, for a crash, panic or `media_fault`, or a way for an outsider or carrier to stop others' calls, get in, be treated as the switch, hijack or overhear calls or registrations, or get credentials, also when unsure. Else `/issues/new?template=bug.yml`, public.
-- What: the end of "Failures" in `agent-install.md`. In both, replace every password, key, digest, phone number, address and user, display, host, domain and carrier name: each value its own stand-in, the same everywhere. Search the draft for the real values, then show all of it and say if it is public.
+- What: the end of "Failures" in `agent-install.md`. In both, replace every password, key, digest, phone number, address and user, display, host, domain and carrier name: each value its own stand-in, the same everywhere. Search the draft for the real values, then show it all and say if it is public.
 
 ## Stop and ask a person
 

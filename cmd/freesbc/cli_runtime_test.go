@@ -288,6 +288,22 @@ func TestRuntimeCommandsWithNoProcess(t *testing.T) {
 	} {
 		code, env := runRuntime(t, sock, cfg, args...)
 		wantError(t, code, env, ExitUnreachable, "not_running")
+		wantNoSocketText(t, env.Errors[0].Message, env.Errors[0].Hint)
+	}
+}
+
+// wantNoSocketText checks the texts of not_running: they say that no socket
+// answered, not that the process is stopped, and name the two cases of a
+// healthy process without one.
+func wantNoSocketText(t *testing.T, message, hint string) {
+	t.Helper()
+	if !strings.Contains(message, "no control socket answers") || strings.Contains(message, "not running") {
+		t.Errorf("message = %q", message)
+	}
+	for _, want := range []string{"v0.9.7", "cannot bind control socket"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("hint lacks %q: %q", want, hint)
+		}
 	}
 }
 
@@ -1030,7 +1046,7 @@ func TestApplyProcessLostAfterWrite(t *testing.T) {
 			if d := time.Since(start); d > 5*time.Second {
 				t.Errorf("took %s with --apply-timeout 500ms", d)
 			}
-			want := map[string]string{"stopped": "not running", "replaced": "other.yaml", "silent": "no response"}[mode]
+			want := map[string]string{"stopped": "no control socket answers", "replaced": "other.yaml", "silent": "no response"}[mode]
 			if !strings.Contains(env.Errors[0].Message, want) {
 				t.Errorf("message = %q, want %q", env.Errors[0].Message, want)
 			}

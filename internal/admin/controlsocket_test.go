@@ -583,14 +583,18 @@ func TestControlSocketBindCases(t *testing.T) {
 		cancel, done, wait := startServerRun(t, s)
 
 		deadline := time.Now().Add(3 * time.Second)
-		for !strings.Contains(logs.String(), "RuntimeDirectory=freesbc") {
+		for !strings.Contains(logs.String(), "FREESBC_CONTROL_SOCKET") {
 			if time.Now().After(deadline) {
-				t.Fatalf("expected WARN naming RuntimeDirectory=freesbc:\n%s", logs.String())
+				t.Fatalf("expected WARN naming FREESBC_CONTROL_SOCKET:\n%s", logs.String())
 			}
 			time.Sleep(15 * time.Millisecond)
 		}
 		if !strings.Contains(logs.String(), "--control-socket") {
 			t.Errorf("WARN must also name --control-socket:\n%s", logs.String())
+		}
+		// The packaged unit has it already.
+		if strings.Contains(logs.String(), "RuntimeDirectory=freesbc") {
+			t.Errorf("WARN advises RuntimeDirectory=freesbc:\n%s", logs.String())
 		}
 		select {
 		case <-done:

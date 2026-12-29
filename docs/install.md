@@ -206,7 +206,7 @@ edge:
 
 ## Run as a systemd service
 
-The linux archives hold `freesbc.service` ([`packaging/freesbc.service`](../packaging/freesbc.service)), a systemd unit that runs FreeSBC as the unprivileged `freesbc` user, with `CAP_NET_BIND_SERVICE` for listen ports below 1024 (such as `wss: 443`), `RuntimeDirectory=freesbc` (`RuntimeDirectoryMode=0750`) and a read-only filesystem. FreeSBC writes no files except its local control socket in `/run/freesbc`; logs go to stderr, so to the journal. A unit file without `RuntimeDirectory=freesbc` leaves it running without a control socket, with a warning in the log.
+The linux archives hold `freesbc.service` ([`packaging/freesbc.service`](../packaging/freesbc.service)), a systemd unit that runs FreeSBC as the unprivileged `freesbc` user, with `CAP_NET_BIND_SERVICE` for listen ports below 1024 (such as `wss: 443`), `RuntimeDirectory=freesbc` (`RuntimeDirectoryMode=0750`), `FREESBC_CONTROL_SOCKET=/run/freesbc/control.sock` and a read-only filesystem. FreeSBC writes no files except its local control socket in `/run/freesbc`; logs go to stderr, so to the journal. The unit names the socket path because systemd 219 (CentOS 7) does not pass `$RUNTIME_DIRECTORY` to the service. For a second instance made from a copy of the unit, change `RuntimeDirectory=` and that path together. A unit without a writable socket path leaves FreeSBC running without a control socket, with the warning `cannot bind control socket` in the log.
 
 The [install script](#install-script) does the first four steps below (the user, the binary, the unit and `/etc/freesbc`). By hand, as root, from the unpacked archive:
 

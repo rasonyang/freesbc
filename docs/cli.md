@@ -76,7 +76,7 @@ Rules:
 | 2 | `usage` | Bad flag, verb, argument or key | Fix the command line |
 | 3 | `conflict` | A key, node, carrier or carrier source is missing or already there, or the file changed or is locked | Use `set` or `--if-exists`, or retry |
 | 4 | `blocked` | A guardrail refused; nothing was written | `risk`: ask a person, then `--confirm-risk`. `apply_needs_restart`: run without `--apply`, then restart with a person's agreement |
-| 5 | `unreachable` | No process answers on the control socket, or it runs another file; nothing was written | Start FreeSBC or fix `-c` |
+| 5 | `unreachable` | No process answers on the control socket, or it runs another file; nothing was written | Fix `-c`, or follow the `hint`: a healthy process can have no control socket |
 | 6 | `not_applied` | The process has not loaded the file, or a wait timed out. After an edit, `result.written` says whether the file was replaced | Inspect reload state and errors |
 
 Only `config`, `carrier` and `switch` commands exit `3` or `4`. The commands that
@@ -336,12 +336,14 @@ effective uid, mode 0600; Linux and macOS only). Its path is chosen by
 `admin.ControlSocketPath` (`internal/admin/controlsocket.go`), in order:
 
 1. `--control-socket PATH` (`off` disables the socket).
-2. `FREESBC_CONTROL_SOCKET` (`off` disables the socket).
-3. `control.sock` inside `$RUNTIME_DIRECTORY` (set by systemd `RuntimeDirectory=freesbc`, giving `/run/freesbc/control.sock`).
+2. `FREESBC_CONTROL_SOCKET` (`off` disables the socket). The packaged unit sets
+   it to `/run/freesbc/control.sock`.
+3. `control.sock` inside `$RUNTIME_DIRECTORY` (systemd sets it for a unit with `RuntimeDirectory=`, but systemd 219 does not).
 4. `.<config base name>.sock` beside the absolute `-c` path (symlinks not resolved).
 
 A bind error or a path longer than the OS limit (103 bytes on macOS, 107 on
-Linux) logs a warning naming `--control-socket` and the process continues
+Linux) logs a warning (`cannot bind control socket` for a bind error) naming
+`--control-socket` and the process continues
 running without a control socket.
 
 ### `freesbc check`
@@ -663,7 +665,9 @@ hash its bytes to compare them with what the process loaded.
   `-c` are the same file. A `-c` file that does not exist matches nothing.
 - [`diag`](#freesbc-diag) asks over the same socket, by the same two rules,
   and reports what follows as findings instead.
-- **Exit 5** for all of them: `not_running`, `no_response`, `permission_denied`
+- **Exit 5** for all of them: `not_running` (no control socket answered; the
+  process may still run, and the `hint` names the two cases of a healthy
+  process without a socket), `no_response`, `permission_denied`
   (run as root or as the service user) and `instance_mismatch` (the message
   names the file the process runs).
 - **`--wait DURATION`** asks again every 200 ms until the command's condition

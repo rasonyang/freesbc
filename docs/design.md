@@ -3024,13 +3024,18 @@ before any dial:
   (`os.SameFile`).
 
 Any failure logs a WARN naming `--control-socket`, runs with no control
-socket and never stops the process.
+socket and never stops the process. So `not_running`, the client's code when
+no socket answers, does not mean that the process is stopped: its texts say
+what was tried, and `noSocketHint` (`app/runtimectl.go`) names the two cases of
+a healthy process without a socket.
 
 The directory holding the control socket, like the directory holding the
 config file, must not be writable by other users: anyone who can place a
 socket at a candidate path can also replace the config file or impersonate
 the running instance to `ControlClient`. In the packaged layout
-`/run/freesbc` is owned by the service under root-only `/run`.
+`/run/freesbc` is owned by the service under root-only `/run`, and the unit
+sets `FREESBC_CONTROL_SOCKET` to the socket in it, because systemd 219 does
+not export `$RUNTIME_DIRECTORY`.
 
 **Client.** The response types `ControlClient` (`controlclient.go`) decodes are
 the ones the handlers encode; it reads at most 64 MiB of one answer
