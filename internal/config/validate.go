@@ -314,7 +314,7 @@ func (c *Config) validateSwitchDrain(fail failFunc, nodes map[netip.AddrPort]int
 		e.drained = append(e.drained, ap)
 	}
 	if len(e.drained) > 0 && len(e.drained) == len(nodes) {
-		fail("edge.switch_drain: names every edge.switch node; at least one must take new registrations and calls")
+		fail("edge.switch_drain: this would leave every edge.switch node drained; at least one must take new registrations and calls")
 	}
 }
 
