@@ -347,10 +347,13 @@ func watchReInviteCancel(tx sip.ServerTransaction) (*reInviteCancel, bool) {
 	c := &reInviteCancel{fired: make(chan struct{})}
 	ft, _ := tx.(*finalTracker)
 	ok := tx.OnCancel(func(*sip.Request) {
+		// fired first: once noteCancelled has run, finalTracker.Respond returns
+		// without taking sipgo's lock, so it no longer waits for this hook,
+		// and hit must already be true by then.
+		c.once.Do(func() { close(c.fired) })
 		if ft != nil {
 			ft.noteCancelled()
 		}
-		c.once.Do(func() { close(c.fired) })
 	})
 	return c, ok
 }
