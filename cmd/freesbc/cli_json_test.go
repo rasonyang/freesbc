@@ -450,6 +450,7 @@ func TestHelpUnderJSONEmitsEnvelope(t *testing.T) {
 		{"check_json_h", []string{"check", "--json", "-h"}, "check"},
 		{"init_json_help", []string{"init", "--json", "--help"}, "init"},
 		{"version_json_h", []string{"version", "--json", "-h"}, "version"},
+		{"docs_json_h", []string{"docs", "--json", "-h"}, "docs"},
 		{"top_help_json", []string{"--help", "--json"}, "freesbc"},
 		{"top_help_word_json", []string{"help", "--json"}, "freesbc"},
 	}
@@ -870,6 +871,8 @@ Usage:
   freesbc version                   print the version and exit
   freesbc hash-password             print a bcrypt hash for admin.password_hash
                                     (prompts on a terminal, else reads one line of stdin)
+  freesbc docs [PAGE [SECTION]]     print the docs of this build: the pages, the headings of
+                                    one page, or one section (part of its heading is enough)
   freesbc skill                     print the SKILL.md for a coding agent operating this build
 `
 	if got := buildUsage(); got != want {

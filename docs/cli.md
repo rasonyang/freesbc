@@ -119,7 +119,7 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 |---|---|---|
 | `-h`, `--help` | all commands | Print usage and exit `0` ([below](#help)) |
 | `--json` | all commands except `run`, `skill`, `hash-password` | Emit one compact JSON line on `stdout`; unknown flag (text exit `2`) on `run`, `skill`, `hash-password` |
-| `-c FILE` | `run`, `check`, `init`, `config`, `carrier`, `switch`, `status`, `reload`, `drain`, `diag`, `calls`, `registrations`, `bans` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
+| `-c FILE` | `run`, `check`, `init`, `config`, `carrier`, `switch`, `status`, `reload`, `drain`, `diag`, `calls`, `registrations`, `bans` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `docs`, `skill`, `hash-password` |
 | `--socket PATH` | `status`, `reload`, `drain`, `diag`, `calls`, `registrations`, `bans`; an edit with `--apply` | The control socket of the process ([below](#commands-that-ask-the-running-process)) |
 | `--timeout DURATION` | `status`, `reload`, `drain`, `diag`, `calls`, `registrations`, `bans`; an edit with `--apply` | Time one request may take (default `5s`) |
 | `--wait DURATION` | `status`, `reload`, `drain on` | Poll, and bound the whole command (default: ask once; `reload`: `5s`) |
@@ -922,6 +922,42 @@ Print a bcrypt hash (cost `config.MinBcryptCost`) for
 `admin.password_hash`. On a
 terminal it prompts twice on `stderr` without echo; otherwise it reads one line
 from `stdin`. Takes no password argument (exit `2`).
+
+### `freesbc docs`
+
+```sh
+freesbc docs [--json]
+freesbc docs PAGE [--json]
+freesbc docs PAGE SECTION [--json]
+```
+
+Print the docs embedded in this build (`Pages`, `docs/docs.go`), which match its
+version. The command reads no config, asks no process and uses no network.
+`design.md` and `performance.md` are not in the binary: they are for
+contributors.
+
+- Without an argument: the pages, one line each, with their titles.
+- `PAGE` is a file name, with or without `.md`. It prints the text above the
+  first section, then every section heading with its size in bytes, subsections
+  included. Headings are printed without backticks, which a shell would run.
+- `SECTION` is the text of a heading, in quotes when it has several words. It
+  prints that section with its subsections exactly as it is in the file. Case
+  and backticks do not count, nor the `#`s of a copied heading line. An exact
+  match wins; else a part of the heading is enough. A single word that starts
+  with a dash needs `--` before it: `freesbc docs cli -- --apply`. The title of
+  a page is not a section, so no form prints a whole page.
+
+An unknown page or section, and a `SECTION` that several headings match, is a
+`usage` error (exit `2`) that lists the pages, the sections of the page or the
+matches: on `stderr`, or with `--json` in `result`.
+
+JSON `result`:
+
+| Form | Members |
+|---|---|
+| no argument | `pages`: `page`, `title` |
+| `PAGE` | `page`, `intro` (absent in an error), `sections`: `level` (2 to 6), `heading`, `bytes` |
+| `PAGE SECTION` | `page`, `heading`, `text` |
 
 ### `freesbc skill`
 

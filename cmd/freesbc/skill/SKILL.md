@@ -3,10 +3,10 @@ name: freesbc
 description: Operate FreeSBC, a SIP/WebRTC session border controller. Load it to change, restart, upgrade, monitor or troubleshoot it, add a carrier, work out why a call failed or dropped, or report a FreeSBC bug. Not for installs.
 ---
 
-Docs (`cli.md`: commands; `config.md`: every key): print a section, never the file. VERSION: `result.version` of `diag` (`main` only if it is `dev`). `| grep '^##'`: headings.
+Docs (`cli.md`: commands; `config.md`: every key) are in the binary. `freesbc docs` lists the pages, `freesbc docs PAGE` the sections with their size; this prints one section (no `-c`, no `--json`):
 
 ```sh
-curl -fsS --retry 3 https://raw.githubusercontent.com/rasonyang/freesbc/VERSION/docs/troubleshooting.md | awk '/^##/{p=/A phone cannot register/}p'
+freesbc docs troubleshooting "A phone cannot register"
 ```
 
 Scope: what the switch behind it does well (carrier accounts, per-carrier limits, duration caps, toll-fraud rules, CDR, line failover) stays there ("Scope rule" in `edge.md`): say so.

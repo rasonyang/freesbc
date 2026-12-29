@@ -63,6 +63,7 @@ No transcoding (§8.1), no persistence and no clustering (§16).
 graph TD
     cmd["cmd/freesbc"] --> app["internal/app"]
     cmd --> config["internal/config"]
+    cmd --> docs["docs"]
     app --> admin["internal/admin"]
     app --> config
     app --> edge["internal/edge"]
@@ -204,6 +205,9 @@ design:
   carrier or a carrier source (`editCarrier` and `editSources`,
   `carrieredit.go`) edit the file in one locked, validated, atomic transaction
   (`editConfig`, `internal/app/configedit.go`).
+- `docs` prints the operator pages embedded from `docs/` (`docs.Pages`,
+  `docs/docs.go`), one section at a time (`parseDoc`, `findSections`,
+  `cmd/freesbc/cli_docs.go`). It never uses the network.
 - A positional argument on `run`, `check` or `init` is a usage error: an
   operator means a config path by it, and running the default `freesbc.yaml`
   instead could serve the wrong config.
@@ -3419,12 +3423,14 @@ See also [edge.md, "Non-goals"](edge.md#non-goals) and
 
 ## 17. Package ownership map
 
-Everything is under `internal/`: the only consumer is `cmd/freesbc`, so no
-package carries an API promise. Dependencies run one way (§2).
+Everything but `docs` is under `internal/`, and the only consumer is
+`cmd/freesbc`, so no package carries an API promise. `docs` is where the pages
+are because `go:embed` cannot reach a parent directory. Dependencies run one way (§2).
 
 | Package | Owns | Must not own |
 |---|---|---|
 | `cmd/freesbc` | argv, subcommands, signal wiring, exit codes, the process logger | anything about SIP, media or config semantics |
+| `docs` | the embedded operator pages (`Pages`, `docs/docs.go`) | any other code; `internal/` packages do not import it |
 | `internal/app` | construction order and lifecycle, the errgroup, the `admin.Deps` wiring, the CLI use cases, the config edit transaction (`editConfig`, `internal/app/configedit.go`) | protocol logic; it never touches a SIP message or an SDP body |
 | `internal/config` | the schema, `${ENV}` expansion, defaults, every validation rule, the atomic snapshot store, the fsnotify watcher, the restart-only diff (`RestartOnlyChanges`), the list of keys (`Schema`), the risks of an edit (`EditRisks`) | any knowledge of how the edge uses a value |
 | `internal/sip` | reusable SIP primitives: header accessors, transport-source parsing, token generation, expiry parsing, `BuildCancel`/`TeardownRequest`, the read-filter wrapper, the raw scans, the structural caps | policy, workflow, or state |

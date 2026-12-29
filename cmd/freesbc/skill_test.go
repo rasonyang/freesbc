@@ -193,6 +193,47 @@ func commandFlags(cmd *command, at []string) map[string]bool {
 
 var usageFlag = regexp.MustCompile(`(?m)^  -([a-z0-9-]+)`)
 
+// Every page and section the skill names is one `freesbc docs` prints: in a
+// command line, as "SECTION" in `PAGE.md`, or as `PAGE.md` alone.
+func TestSkillDocsCitations(t *testing.T) {
+	b, err := os.ReadFile("skill/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDocs := func(args ...string) {
+		if code, _, errOut := runCLI(append([]string{"docs"}, args...)...); code != 0 {
+			t.Errorf("SKILL.md: freesbc docs %q: exit %d\n%s", args, code, errOut)
+		}
+	}
+	commands := regexp.MustCompile(`(?m)freesbc docs ([^\s`+"`"+`]+)(?: +([^`+"`"+`\n]+))?`).FindAllStringSubmatch(string(b), -1)
+	sections := regexp.MustCompile("\"([^\"\n]+)\" in `([^`\n]+\\.md)`").FindAllStringSubmatch(string(b), -1)
+	pages := regexp.MustCompile("`([^`\\s]+\\.md)`").FindAllStringSubmatch(string(b), -1)
+	if len(commands) == 0 || len(sections) == 0 || len(pages) < len(sections) {
+		t.Fatalf("found %d commands, %d sections, %d pages", len(commands), len(sections), len(pages))
+	}
+	for _, m := range commands {
+		if m[1] == "PAGE" {
+			continue
+		}
+		if m[2] == "" {
+			runDocs(m[1])
+			continue
+		}
+		section, err := strconv.Unquote(m[2])
+		if err != nil {
+			t.Errorf("SKILL.md: %q: want one section in double quotes", m[0])
+			continue
+		}
+		runDocs(m[1], section)
+	}
+	for _, m := range sections {
+		runDocs(m[2], m[1])
+	}
+	for _, m := range pages {
+		runDocs(m[1])
+	}
+}
+
 func TestSkillExitCodesMatchTable(t *testing.T) {
 	b, err := os.ReadFile("skill/SKILL.md")
 	if err != nil {

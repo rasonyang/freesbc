@@ -2,5 +2,6 @@
 !go.mod
 !go.sum
 !cmd
+!docs
 !internal
 !test/perf/docker
