@@ -699,6 +699,13 @@ func clientRequestURI(b Binding) sip.Uri {
 
 // rejectMedia maps a media-setup failure to its SIP status and refuses req.
 func (s *Server) rejectMedia(req *sip.Request, tx sip.ServerTransaction, err error) (code int, reason string) {
+	code, reason = s.mediaRefusal(req, err)
+	s.reject(req, tx, code, reason)
+	return code, reason
+}
+
+// mediaRefusal logs a media-setup failure and returns its SIP status.
+func (s *Server) mediaRefusal(req *sip.Request, err error) (code int, reason string) {
 	code, reason = 488, "Not Acceptable Here"
 	switch {
 	case errors.Is(err, errNoUsableCodec), errors.Is(err, errRenumbered), errors.Is(err, errSDES):
@@ -712,7 +719,6 @@ func (s *Server) rejectMedia(req *sip.Request, tx sip.ServerTransaction, err err
 	default:
 		s.log.Warn("rejecting call: media setup failed", "err", err, "sip_call_id", fsip.CallID(req))
 	}
-	s.reject(req, tx, code, reason)
 	return code, reason
 }
 

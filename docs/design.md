@@ -92,7 +92,7 @@ sipgo is upgraded or downgraded:
 - `listener.Serve` (`internal/edge/edge.go`): listeners bypass sipgo's `ListenAndServe*` helpers and are served through its `Serve*` methods (§4.3).
 - `streamConn.writeWS` (`internal/edge/wsping.go`): gates WS frame writes, because sipgo writes a frame's header and payload as two unlocked writes (§7.1a).
 - `sipgoHandler` (`internal/edge/sipgolog.go`): rewrites or drops sipgo log records that a remote peer can trigger or that carry its bytes (§7.1).
-- Contract tests that fail if sipgo's behaviour changes: every `TestSipgo*Contract*` (log records §7.1, WS frames §7.1a, the malformed-read scan §14.1), `TestSipgoPeerErrorHandlerUnit` (`internal/edge/sipgoerrors_test.go`; §7.1), `TestProvTableSeesTransactionResponsePointers` (`internal/edge/prov_test.go`; §7.7), `TestServerTxDoesNotParkGoroutines` (`internal/edge/txlinger_test.go`; §7.3), `TestUpgradeRefusedMatchesSipgo` (`internal/edge/connstrike_test.go`; §7.1a).
+- Contract tests that fail if sipgo's behaviour changes: every `TestSipgo*Contract*` (log records §7.1, WS frames §7.1a, the malformed-read scan §14.1), `TestSipgoPeerErrorHandlerUnit` (`internal/edge/sipgoerrors_test.go`; §7.1), `TestProvTableSeesTransactionResponsePointers` (`internal/edge/prov_test.go`; §7.7), `TestServerTxDoesNotParkGoroutines` (`internal/edge/txlinger_test.go`; §7.3), `TestReInviteCancelBeatsRelayedFinal` and `TestReInviteCancelAfterRelayed2xx` (`internal/edge/reinvite_cancel_test.go`; the `OnCancel` hook runs only while no final has gone out, and has run once a losing `Respond` returns, §7.9), `TestUpgradeRefusedMatchesSipgo` (`internal/edge/connstrike_test.go`; §7.1a).
 
 ---
 
@@ -166,8 +166,8 @@ after the first SIGINT/SIGTERM, so a second signal kills a hung shutdown.
 | per confirmed dialog: media watcher (`<-sess.Done()`, then end the dialog) | `dialog.confirm` (`dialog.go`) | session `Done` closed |
 | WebRTC establishment | `Server.startWebRTC` (`edge/media.go`) | `WebRTCSession.Start` returns |
 | `ackThenBye` (a 2xx FreeSBC will not relay) / `ack2xx` (its retransmission) | `Server.refuse2xx` (`invite_leg.go`); `ack2xx` also from `Server.onReInvite` (`indialog.go`) | its 5 s BYE context / after one write |
-| background wait for the final of a cancelled INVITE or abandoned re-INVITE (`lingerForFinal`; at most `maxCancelLingers`) | `drainCancelledInvite` (`invite_leg.go`), `abandonReInvite` (`indialog.go`) | a final, the transaction's `Done`, or `cancelLinger` (then `Terminate`) |
-| `sendCancel` (CANCEL toward a forwarded INVITE branch) | the INVITE paths, `Server.cancelCall`, `Server.abandonAttempt` | its 5 s CANCEL context |
+| background wait for the final of a cancelled INVITE, or of a re-INVITE CANCELled by its requester or abandoned at the backstop (`lingerForFinal`; at most `maxCancelLingers`) | `drainCancelledInvite` (`invite_leg.go`), `abandonReInvite` (`indialog.go`) | a final, the transaction's `Done`, or `cancelLinger` (then `Terminate`) |
+| `sendCancel` (CANCEL toward a forwarded INVITE branch) | the INVITE paths, `Server.cancelCall`, `Server.abandonAttempt`; `abandonReInvite` (`indialog.go`) runs it inline | its 5 s CANCEL context |
 | `sendMiddleBye` (FreeSBC ended a confirmed dialog; one per end) | `Server.byeBothEnds` (`indialog.go`); at shutdown `Server.byeOnShutdown` (`edge.go`), which waits for them | its 5 s BYE context; at shutdown also `shutdownByeWait` |
 | per request: sipgo's transaction-layer goroutine running `Server.handleRequest` and the handler; `guard` grows its stack to 16 KiB once on entry (`growStack`) | sipgo | handler return (`dialogTable` owns the dialog from then on) |
 | per INVITE server transaction: `drainAcks` (reads ACKs sipgo matches to it) | `guard` (`edge.go`) | after a 2xx, `ack2xxDrainWait` or the transaction's `Done`, whichever is first; otherwise the transaction's `Done` |
@@ -1195,9 +1195,10 @@ claimed the slot releases it **before** its final goes out, relayed
 (`beforeFinal`, `forward.go`) or generated; the handler also releases it on
 return, for an end without a final. Two cases keep it longer. A re-INVITE whose
 2xx carries an offer holds it until the ACK brings the answer (the `owedAnswer`
-releases it). A re-INVITE abandoned at the backstop holds it until
-`abandonReInvite` (`indialog.go`) returns, because the far end has the offer
-until the CANCEL takes effect.
+releases it). A re-INVITE CANCELled by its requester, or abandoned at the
+backstop, holds it until `abandonReInvite` (`indialog.go`) returns, because the
+far end has the offer until the CANCEL takes effect: that is at most the 5 s of
+`sendCancel` plus `cancelDrain` (§7.8).
 
 **Forks (early dialogs).** While the record is early, every response is
 attributed to a fork by its To tag. An `earlyFork` (`dialog.go`) holds that
@@ -1491,7 +1492,8 @@ client transaction so the far end's final is still matched and ACKed (RFC 3261
 §17.1.1.3): the pump waits `cancelDrain` (300 ms) inline, then a goroutine
 (`lingerForFinal`) waits up to `cancelLinger` (32 s). A 2xx that crossed the
 CANCEL is thus still ACKed and BYEd. Past `maxCancelLingers` (4096) at once the
-transaction is terminated after the inline wait.
+transaction is terminated after the inline wait. A re-INVITE given up on uses the
+same `sendCancel` and `lingerForFinal`, but its 2xx is only ACKed (§7.9).
 
 **FreeSBC's own ACK/BYE** (`ackThenBye`, `invite_leg.go`) are built with
 `TeardownRequest` (`sip/request.go`), which follows the 2xx's route set, cut at
@@ -1657,11 +1659,12 @@ response to a MESSAGE or REFER is rewritten to name FreeSBC.
    answer, and later ones repeat **that** body, never another re-INVITE's, so
    crossing re-INVITEs from both sides (glare) each keep their own plane's
    answer.
-5. On the **2xx** the anchor follows the exchange (`applyReInvite`, RFC 3264
-   §8.3.1-8.3.2). The latch is re-armed only for a side whose address actually
-   moved: a hold or a session-timer refresh that restates the address leaves it
-   alone, and a side that signalled port 0 or `0.0.0.0` keeps the address it
-   had. A browser side is never re-pointed: ICE owns it.
+5. On the **2xx** the anchor follows the exchange (`moveMedia`, RFC 3264
+   §8.3.1-8.3.2), as soon as the 2xx has been sent (item 9). The latch is
+   re-armed only for a side whose address actually moved: a hold or a
+   session-timer refresh that restates the address leaves it alone, and a side
+   that signalled port 0 or `0.0.0.0` keeps the address it had. A browser side
+   is never re-pointed: ICE owns it.
 6. A **2xx whose answer cannot be anchored** is ACKed (RFC 3261 §13.3.1.4), the
    requester is answered **488**, and the call ends with a BYE to both sides:
    the two ends now disagree about the session.
@@ -1672,6 +1675,23 @@ response to a MESSAGE or REFER is rewritten to name FreeSBC.
    forwarded re-INVITE and keeps its transaction as for a cancelled INVITE
    (§7.8). A 2xx that crossed the CANCEL is ACKed but never BYEd: the dialog is
    live, and a missing ACK would make the far end end it.
+9. A **CANCEL from the requester** is answered by sipgo, 200 and then 487
+   (§7.8). The hook (`watchReInviteCancel`) runs under sipgo's transaction lock,
+   so it only records the CANCEL; the handler then CANCELs the forwarded
+   re-INVITE as at the backstop, never before it is on the wire, and FreeSBC
+   sends no final of its own. It ends only this re-INVITE, not one crossing it. A
+   2xx that still comes is ACKed whatever its body, and neither relayed nor
+   applied. The ACK to the 487 is absorbed (`finalTracker`, `edge.go`).
+
+   sipgo decides under one lock whether the 487 or a relayed final goes out, so
+   once `Respond` has returned, whether the hook has run says which did. The move
+   of the media is therefore staged before the 2xx is sent (`stageMove`) and
+   applied or dropped after (`settleMove`), as is an owed answer
+   (`abandonOwed`). An exchange that completes in between applies the staged
+   move first (`applyReInvite`), so the moves keep their order. What the rebuilt
+   answer itself commits is not undone: the negotiated codecs and, on an SDES
+   leg, the keys (`rebuildInDialogAnswer`), as for a re-INVITE refused after a
+   provisional answer.
 
 Every in-dialog body toward a **browser** restates the same DTLS-SRTP block: the
 ICE-Lite credentials, the fingerprint and the DTLS role already in use (RFC 5763
@@ -2510,6 +2530,7 @@ Only the locks with an ordering rule or a scope wider than their own struct.
 |---|---|
 | `edge.Location.mu` | also covers every binding its indexes point to. The removal hook runs after it is released, so it is never held when `subTable.mu` is taken |
 | `edge.dialogTable.mu` | covers the map, the session-slot count behind `shield.max_sessions` **and every mutable field of every dialog** |
+| `edge.dialog.moveMu` | orders the media moves of a dialog (§7.9). Taken before `dialogTable.mu`, never held across a `Respond` |
 | `edge.subTable.mu` | covers every field of every subscription record. A leaf lock: only the atomic gauge is touched under it |
 | `edge.carrierDirectory.mu` | serialises a refresh's outcomes with a reload's `swap`; never held across a lookup |
 | `edge.cooldownTable.mu` | covers the cooldowns, the last failures and the REGISTER breakers |

@@ -307,6 +307,12 @@ type dialog struct {
 	// finds its answer to restate (it is not guarded by the table mutex).
 	ackMu sync.Mutex
 
+	// staged is the media move of a re-INVITE whose 2xx is being sent
+	// (mediaMove). moveMu guards it and orders the moves; it is taken before
+	// the table mutex, and never held across a Respond.
+	staged *mediaMove
+	moveMu sync.Mutex
+
 	// talk says of the SDP last applied from each side whether it lets that
 	// side send and receive; legUp that a browser leg is established. watch is
 	// the running media watch, nil when stopped, and watched that it has run

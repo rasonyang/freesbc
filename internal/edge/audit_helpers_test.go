@@ -270,6 +270,33 @@ func auditInDialogWithBody(t *testing.T, f *fakeSwitch, method sip.RequestMethod
 func auditInDialogRaw(t *testing.T, f *fakeSwitch, method sip.RequestMethod, invite *sip.Request,
 	toTag string, cseq uint32, body string) (*sip.Request, *sip.Response) {
 	t.Helper()
+	req := auditInDialogRequest(t, f, method, invite, toTag, cseq, body)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tx, err := f.cli.TransactionRequest(ctx, req)
+	if err != nil {
+		t.Fatalf("fake switch %s: %v", method, err)
+	}
+	defer tx.Terminate()
+	for {
+		select {
+		case res := <-tx.Responses():
+			if res != nil && res.StatusCode >= 200 {
+				return req, res
+			}
+		case <-tx.Done():
+			t.Fatalf("fake switch %s: %v", method, tx.Err())
+		case <-ctx.Done():
+			t.Fatalf("fake switch %s timed out", method)
+		}
+	}
+}
+
+// auditInDialogRequest builds the request auditInDialogRaw sends.
+func auditInDialogRequest(t *testing.T, f *fakeSwitch, method sip.RequestMethod, invite *sip.Request,
+	toTag string, cseq uint32, body string) *sip.Request {
+	t.Helper()
 	target, ok := fsip.ContactURI(invite)
 	if !ok {
 		t.Fatal("the INVITE the switch received carried no Contact")
@@ -304,26 +331,7 @@ func auditInDialogRaw(t *testing.T, f *fakeSwitch, method sip.RequestMethod, inv
 	req.SetTransport("UDP")
 	req.SetDestination(f.topRouteDest(t, req))
 	req.Laddr = sip.Addr{IP: net.ParseIP(hostOf(f.addr)), Port: portOf(f.addr)}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	tx, err := f.cli.TransactionRequest(ctx, req)
-	if err != nil {
-		t.Fatalf("fake switch %s: %v", method, err)
-	}
-	defer tx.Terminate()
-	for {
-		select {
-		case res := <-tx.Responses():
-			if res != nil && res.StatusCode >= 200 {
-				return req, res
-			}
-		case <-tx.Done():
-			t.Fatalf("fake switch %s: %v", method, tx.Err())
-		case <-ctx.Done():
-			t.Fatalf("fake switch %s timed out", method)
-		}
-	}
+	return req
 }
 
 // auditAckInDialog ACKs a 2xx to a re-INVITE the switch sent.

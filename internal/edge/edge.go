@@ -1458,7 +1458,7 @@ func (s *Server) drainAcks(tx *finalTracker) {
 	acks, done := tx.Acks(), tx.Done()
 	go func() {
 		var bound <-chan time.Time
-		if st := tx.final.Load(); st >= 200 && st < 300 {
+		if st := tx.status(); st >= 200 && st < 300 {
 			t := time.NewTimer(s.ack2xxWait)
 			defer t.Stop()
 			bound = t.C
@@ -1477,7 +1477,7 @@ func (s *Server) drainAcks(tx *finalTracker) {
 }
 
 func (s *Server) onTxAck(ack *sip.Request, tx *finalTracker) {
-	if st := tx.final.Load(); st >= 200 && st < 300 {
+	if st := tx.status(); st >= 200 && st < 300 {
 		s.log.Debug("ACK to 2xx reused the INVITE branch; forwarding", "sip_call_id", fsip.CallID(ack))
 		s.guard(s.onAck)(ack, tx.ServerTransaction)
 		return
@@ -1485,7 +1485,7 @@ func (s *Server) onTxAck(ack *sip.Request, tx *finalTracker) {
 	// Only the call and the status are logged, never headers (the request
 	// still carries the internal arrival marker).
 	s.log.Debug("ACK to a non-2xx final absorbed",
-		"sip_call_id", fsip.CallID(ack), "status", tx.final.Load())
+		"sip_call_id", fsip.CallID(ack), "status", tx.status())
 }
 
 // closeStream hard-closes the tcp/tls/ws/wss connection from raddr, if
@@ -1510,6 +1510,24 @@ type finalTracker struct {
 	sip.ServerTransaction
 	finalised atomic.Bool
 	final     atomic.Int32 // status of the final response, 0 until sent
+	cancelled atomic.Bool  // sipgo's 487 was the final (noteCancelled)
+}
+
+// noteCancelled records that sipgo answers the transaction 487 for a CANCEL.
+// That is its final whatever Respond is still called with: a 2xx that lost to
+// the CANCEL never left, so the ACK is not one to forward. Only a re-INVITE
+// reports it (watchReInviteCancel).
+func (t *finalTracker) noteCancelled() {
+	t.cancelled.Store(true)
+	t.finalised.Store(true)
+}
+
+// status is the status of the final response that went out, 0 before one.
+func (t *finalTracker) status() int32 {
+	if t.cancelled.Load() {
+		return 487
+	}
+	return t.final.Load()
 }
 
 func (t *finalTracker) Respond(res *sip.Response) error {

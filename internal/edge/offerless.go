@@ -68,7 +68,8 @@ type ackAnswer struct {
 
 // setOwed records the answer the dialog owes, ending any earlier exchange's
 // restatement. It stops the media watch, which applyReInvite starts again
-// with the answer (not takeOwed or dropOwed: the SDP in force is stale then).
+// with the answer (not takeOwed or dropOwed: the SDP in force is stale then),
+// or abandonOwed without one.
 func (d *dialog) setOwed(o *owedAnswer) {
 	d.tab.mu.Lock()
 	d.owed = o
@@ -127,6 +128,19 @@ func (d *dialog) dropOwed(o *owedAnswer) bool {
 		return false
 	}
 	d.owed = nil
+	return true
+}
+
+// abandonOwed is dropOwed for an offer the answerer never got: the SDP in
+// force before it still holds, so the media watch resumes.
+func (d *dialog) abandonOwed(o *owedAnswer) bool {
+	d.tab.mu.Lock()
+	defer d.tab.mu.Unlock()
+	if d.owed != o {
+		return false
+	}
+	d.owed = nil
+	d.updateMediaWatchLocked()
 	return true
 }
 
