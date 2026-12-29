@@ -280,7 +280,7 @@ func (s *Server) pumpRegister(ctx context.Context, req, out *sip.Request, tx sip
 				continue
 			}
 			if final {
-				s.logRegister(res, in.aor, in.transport, in.source, in.unregister)
+				s.logRegister(res, in)
 				if limitHit {
 					s.log.Warn("REGISTER enumeration limit reached; dropping this source's REGISTERs",
 						"public_remote", in.source.String(), "transport", in.transport,
@@ -298,18 +298,21 @@ func (s *Server) pumpRegister(ctx context.Context, req, out *sip.Request, tx sip
 
 // logRegister records the outcome. It deliberately never logs the
 // Authorization header, the challenge nonce, or any credential.
-func (s *Server) logRegister(res *sip.Response, aor, transport string, src netip.AddrPort, unregister bool) {
+func (s *Server) logRegister(res *sip.Response, in bindingInput) {
 	switch {
-	case res.StatusCode/100 == 2 && unregister:
-		s.log.Info("registration removed", "aor", aor, "transport", transport, "public_remote", src.String())
+	case res.StatusCode/100 == 2 && !in.hasContact && !in.wildcard:
+		// A query changes no binding, even with Expires: 0. recordBinding already logged it at Debug.
+		return
+	case res.StatusCode/100 == 2 && in.unregister:
+		s.log.Info("registration removed", "aor", in.aor, "transport", in.transport, "public_remote", in.source.String())
 	case res.StatusCode/100 == 2:
-		s.log.Info("registration accepted", "aor", aor, "transport", transport, "public_remote", src.String())
+		s.log.Info("registration accepted", "aor", in.aor, "transport", in.transport, "public_remote", in.source.String())
 	case res.StatusCode == 401 || res.StatusCode == 407:
-		s.log.Debug("registration challenged", "aor", aor, "transport", transport)
+		s.log.Debug("registration challenged", "aor", in.aor, "transport", in.transport)
 	default:
 		s.metrics.RegistrationFailed()
-		s.log.Info("registration rejected", "aor", aor, "transport", transport,
-			"public_remote", src.String(), "status", res.StatusCode)
+		s.log.Info("registration rejected", "aor", in.aor, "transport", in.transport,
+			"public_remote", in.source.String(), "status", res.StatusCode)
 	}
 }
 
