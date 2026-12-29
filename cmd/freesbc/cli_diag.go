@@ -15,7 +15,7 @@ import (
 func init() {
 	registerCommand(&command{
 		Name:  "diag",
-		Order: 39,
+		Order: 42,
 		Usage: "  freesbc diag [-c freesbc.yaml] [--env-file FILE] [--socket PATH] [--timeout DURATION]\n" +
 			"        what is wrong: one bounded report of the file, the host and the running process\n",
 		AllowJSON: true,

@@ -190,9 +190,10 @@ ends) and a DTLS closer (`webrtcleg.go`): up to **7**, excluding pion's own.
 
 `cmd/freesbc` dispatches subcommands through a table that each command group
 registers its entries in (`registerCommand`, `dispatch`,
-`cmd/freesbc/cli_dispatch.go`); usage text is built from it. Every command,
-flag, exit code and JSON shape is in [docs/cli.md](cli.md). Points that matter
-to the design:
+`cmd/freesbc/cli_dispatch.go`). Each command and verb holds its own synopsis
+there, and every form of help is built from those. Every command, flag, exit
+code and JSON shape is in [docs/cli.md](cli.md). Points that matter to the
+design:
 
 - `check --deploy` (`app.CheckConfig`, `deploy.go`) opens what `run` opens
   through the same helpers (`edge.LoadTLSPair`, `edge.LoadCAPool`,

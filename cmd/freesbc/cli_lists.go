@@ -17,18 +17,29 @@ const defaultListLimit = 20
 
 func init() {
 	registerCommand(&command{
-		Name:  "calls",
-		Order: 39,
-		Usage: "  freesbc calls [-c freesbc.yaml] [--limit N]           confirmed calls, longest first\n" +
-			"  freesbc registrations [-c freesbc.yaml] [--limit N]   client bindings\n" +
-			"  freesbc bans [-c freesbc.yaml] [--limit N]            shield bans, newest first\n" +
-			"        these three print 20 entries without --limit, and also take\n" +
-			"        [--socket PATH] [--timeout DURATION]\n",
+		Name:      "calls",
+		Order:     39,
+		Usage:     "  freesbc calls [-c freesbc.yaml] [--limit N]           confirmed calls, longest first\n",
 		AllowJSON: true,
 		Run:       callsCmd,
 	})
-	registerCommand(&command{Name: "registrations", Order: 39, AllowJSON: true, Run: registrationsCmd})
-	registerCommand(&command{Name: "bans", Order: 39, AllowJSON: true, Run: bansCmd})
+	registerCommand(&command{
+		Name:      "registrations",
+		Order:     40,
+		Usage:     "  freesbc registrations [-c freesbc.yaml] [--limit N]   client bindings\n",
+		AllowJSON: true,
+		Run:       registrationsCmd,
+	})
+	registerCommand(&command{
+		Name:  "bans",
+		Order: 41,
+		Usage: "  freesbc bans [-c freesbc.yaml] [--limit N]            shield bans, newest first\n",
+		// No Note at the three: their flag lists say the same.
+		PageNote: "        these three print 20 entries without --limit, and also take\n" +
+			"        [--socket PATH] [--timeout DURATION]\n",
+		AllowJSON: true,
+		Run:       bansCmd,
+	})
 }
 
 func callsCmd(ctx *cliCtx) int {

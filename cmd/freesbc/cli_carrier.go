@@ -8,34 +8,33 @@ import (
 	"github.com/freesbc/freesbc/internal/app"
 )
 
+// Synopses that several verbs share.
+const (
+	carrierWriteUsage = "  freesbc carrier add|set NAME --host HOST[:PORT] [--transport udp|tcp|tls] [--srtp off|optional|required]\n" +
+		"        [--ca-file F] [--client-cert F --client-key F] [-c freesbc.yaml] [--dry-run]\n" +
+		"        [--confirm-risk CODE[,CODE]]   create a carrier, or make it exactly this\n"
+	sourceWriteUsage = "  freesbc carrier source add|set|delete PREFIX... [-c freesbc.yaml] [--dry-run]\n" +
+		"        [--confirm-risk CODE[,CODE]]   extra inbound carrier IPs/CIDRs (delete: [--if-exists])\n"
+)
+
 func init() {
 	registerCommand(&command{
-		Name:  "carrier",
-		Order: 35,
-		Usage: "  freesbc carrier list [-c freesbc.yaml]   print the carriers of the config file\n" +
-			"  freesbc carrier get NAME [-c freesbc.yaml]\n" +
-			"  freesbc carrier add|set NAME --host HOST[:PORT] [--transport udp|tcp|tls] [--srtp off|optional|required]\n" +
-			"        [--ca-file F] [--client-cert F --client-key F] [-c freesbc.yaml] [--dry-run]\n" +
-			"        [--confirm-risk CODE[,CODE]]   create a carrier, or make it exactly this\n" +
-			"  freesbc carrier update NAME [the same flags] [--no-ca-file] [--no-client-cert]\n" +
-			"        change only the fields named\n" +
-			"  freesbc carrier delete NAME [-c freesbc.yaml] [--if-exists] [--dry-run]\n" +
-			"  freesbc carrier source list [-c freesbc.yaml]\n" +
-			"  freesbc carrier source add|set|delete PREFIX... [-c freesbc.yaml] [--dry-run]\n" +
-			"        [--confirm-risk CODE[,CODE]]   extra inbound carrier IPs/CIDRs (delete: [--if-exists])\n",
+		Name:      "carrier",
+		Order:     35,
 		AllowJSON: true,
 		Verbs: []*command{
-			{Name: "list", AllowJSON: true, Run: carrierListCmd},
-			{Name: "get", AllowJSON: true, Run: carrierGetCmd},
-			{Name: "add", AllowJSON: true, Run: func(ctx *cliCtx) int { return carrierWriteCmd(ctx, app.CarrierAdd) }},
-			{Name: "set", AllowJSON: true, Run: func(ctx *cliCtx) int { return carrierWriteCmd(ctx, app.CarrierSet) }},
-			{Name: "update", AllowJSON: true, Run: carrierUpdateCmd},
-			{Name: "delete", AllowJSON: true, Run: carrierDeleteCmd},
+			{Name: "list", Usage: "  freesbc carrier list [-c freesbc.yaml]   print the carriers of the config file\n", AllowJSON: true, Run: carrierListCmd},
+			{Name: "get", Usage: "  freesbc carrier get NAME [-c freesbc.yaml]\n", AllowJSON: true, Run: carrierGetCmd},
+			{Name: "add", Usage: carrierWriteUsage, Note: applyNote, AllowJSON: true, Run: func(ctx *cliCtx) int { return carrierWriteCmd(ctx, app.CarrierAdd) }},
+			{Name: "set", Usage: carrierWriteUsage, Note: applyNote, AllowJSON: true, Run: func(ctx *cliCtx) int { return carrierWriteCmd(ctx, app.CarrierSet) }},
+			{Name: "update", Usage: "  freesbc carrier update NAME [the same flags] [--no-ca-file] [--no-client-cert]\n" +
+				"        change only the fields named\n", Note: applyNote, AllowJSON: true, Run: carrierUpdateCmd},
+			{Name: "delete", Usage: "  freesbc carrier delete NAME [-c freesbc.yaml] [--if-exists] [--dry-run]\n", Note: applyNote, AllowJSON: true, Run: carrierDeleteCmd},
 			{Name: "source", AllowJSON: true, Verbs: []*command{
-				{Name: "list", AllowJSON: true, Run: sourceListCmd},
-				{Name: "add", AllowJSON: true, Run: func(ctx *cliCtx) int { return sourceWriteCmd(ctx, app.CarrierSourceAdd) }},
-				{Name: "set", AllowJSON: true, Run: func(ctx *cliCtx) int { return sourceWriteCmd(ctx, app.CarrierSourceSet) }},
-				{Name: "delete", AllowJSON: true, Run: sourceDeleteCmd},
+				{Name: "list", Usage: "  freesbc carrier source list [-c freesbc.yaml]\n", AllowJSON: true, Run: sourceListCmd},
+				{Name: "add", Usage: sourceWriteUsage, Note: applyNote, AllowJSON: true, Run: func(ctx *cliCtx) int { return sourceWriteCmd(ctx, app.CarrierSourceAdd) }},
+				{Name: "set", Usage: sourceWriteUsage, Note: applyNote, AllowJSON: true, Run: func(ctx *cliCtx) int { return sourceWriteCmd(ctx, app.CarrierSourceSet) }},
+				{Name: "delete", Usage: sourceWriteUsage, Note: applyNote, AllowJSON: true, Run: sourceDeleteCmd},
 			}},
 		},
 	})

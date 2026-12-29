@@ -13,21 +13,17 @@ import (
 
 func init() {
 	registerCommand(&command{
-		Name:  "config",
-		Order: 35,
-		Usage: "  freesbc config get KEY [-c freesbc.yaml]   print one key of the config file, or its default\n" +
-			"  freesbc config set KEY=VALUE... [-c freesbc.yaml] [--dry-run] [--confirm-risk CODE[,CODE]]\n" +
-			"        change keys: the result is validated, then replaces the file atomically\n" +
-			"        (KEY=- reads the value from one line of stdin)\n" +
-			"  freesbc config unset KEY... [-c freesbc.yaml] [--if-exists] [--dry-run]\n" +
-			"        [--confirm-risk CODE[,CODE]]   remove keys or sections the same way\n" +
-			"        every command that edits the file also takes --apply [--apply-timeout DURATION] [--socket PATH] [--timeout DURATION]:\n" +
-			"        exit 0 only when the running process has loaded the change and none of it waits for a restart\n",
+		Name:      "config",
+		Order:     35,
+		PageNote:  applyNote,
 		AllowJSON: true,
 		Verbs: []*command{
-			{Name: "get", AllowJSON: true, Run: configGetCmd},
-			{Name: "set", AllowJSON: true, Run: configSetCmd},
-			{Name: "unset", AllowJSON: true, Run: configUnsetCmd},
+			{Name: "get", Usage: "  freesbc config get KEY [-c freesbc.yaml]   print one key of the config file, or its default\n", AllowJSON: true, Run: configGetCmd},
+			{Name: "set", Usage: "  freesbc config set KEY=VALUE... [-c freesbc.yaml] [--dry-run] [--confirm-risk CODE[,CODE]]\n" +
+				"        change keys: the result is validated, then replaces the file atomically\n" +
+				"        (KEY=- reads the value from one line of stdin)\n", Note: applyNote, AllowJSON: true, Run: configSetCmd},
+			{Name: "unset", Usage: "  freesbc config unset KEY... [-c freesbc.yaml] [--if-exists] [--dry-run]\n" +
+				"        [--confirm-risk CODE[,CODE]]   remove keys or sections the same way\n", Note: applyNote, AllowJSON: true, Run: configUnsetCmd},
 		},
 	})
 }

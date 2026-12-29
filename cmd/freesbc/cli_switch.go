@@ -9,32 +9,32 @@ import (
 	"github.com/freesbc/freesbc/internal/app"
 )
 
+// Synopses that several verbs share.
+const (
+	switchWriteUsage = "  freesbc switch add|set IP:PORT... [-c freesbc.yaml] [--dry-run] [--confirm-risk CODE[,CODE]]\n" +
+		"        add nodes to the pool, or make it exactly these nodes\n"
+	switchDrainUsage = "  freesbc switch drain|undrain IP:PORT... [-c freesbc.yaml] [--dry-run]\n" +
+		"        [--confirm-risk CODE[,CODE]]   take nodes out of service for maintenance, or bring them back\n"
+)
+
 func init() {
 	registerCommand(&command{
-		Name:  "switch",
-		Order: 35,
-		Usage: "  freesbc switch list [-c freesbc.yaml]   print the switch nodes of the config file\n" +
-			"  freesbc switch get IP:PORT [-c freesbc.yaml]\n" +
-			"  freesbc switch add|set IP:PORT... [-c freesbc.yaml] [--dry-run] [--confirm-risk CODE[,CODE]]\n" +
-			"        add nodes to the pool, or make it exactly these nodes\n" +
-			"  freesbc switch delete IP:PORT... [-c freesbc.yaml] [--if-exists] [--dry-run]\n" +
-			"        [--confirm-risk CODE[,CODE]]\n" +
-			"  freesbc switch drain|undrain IP:PORT... [-c freesbc.yaml] [--dry-run]\n" +
-			"        [--confirm-risk CODE[,CODE]]   take nodes out of service for maintenance, or bring them back\n" +
-			"  freesbc switch update [--add-node IP:PORT]... [--remove-node IP:PORT]...\n" +
-			"        [--drain-node IP:PORT]... [--undrain-node IP:PORT]...\n" +
-			"        [--carrier-port N | --no-carrier-port] [-c freesbc.yaml] [--dry-run]\n" +
-			"        [--confirm-risk CODE[,CODE]]   several changes in one edit, such as a node swap\n",
+		Name:      "switch",
+		Order:     35,
 		AllowJSON: true,
 		Verbs: []*command{
-			{Name: "list", AllowJSON: true, Run: switchListCmd},
-			{Name: "get", AllowJSON: true, Run: switchGetCmd},
-			{Name: "add", AllowJSON: true, Run: func(ctx *cliCtx) int { return switchNodesCmd(ctx, app.SwitchAdd) }},
-			{Name: "set", AllowJSON: true, Run: func(ctx *cliCtx) int { return switchNodesCmd(ctx, app.SwitchSet) }},
-			{Name: "delete", AllowJSON: true, Run: switchDeleteCmd},
-			{Name: "drain", AllowJSON: true, Run: func(ctx *cliCtx) int { return switchNodesCmd(ctx, app.SwitchDrain) }},
-			{Name: "undrain", AllowJSON: true, Run: func(ctx *cliCtx) int { return switchNodesCmd(ctx, app.SwitchUndrain) }},
-			{Name: "update", AllowJSON: true, Run: switchUpdateCmd},
+			{Name: "list", Usage: "  freesbc switch list [-c freesbc.yaml]   print the switch nodes of the config file\n", AllowJSON: true, Run: switchListCmd},
+			{Name: "get", Usage: "  freesbc switch get IP:PORT [-c freesbc.yaml]\n", AllowJSON: true, Run: switchGetCmd},
+			{Name: "add", Usage: switchWriteUsage, Note: applyNote, AllowJSON: true, Run: func(ctx *cliCtx) int { return switchNodesCmd(ctx, app.SwitchAdd) }},
+			{Name: "set", Usage: switchWriteUsage, Note: applyNote, AllowJSON: true, Run: func(ctx *cliCtx) int { return switchNodesCmd(ctx, app.SwitchSet) }},
+			{Name: "delete", Usage: "  freesbc switch delete IP:PORT... [-c freesbc.yaml] [--if-exists] [--dry-run]\n" +
+				"        [--confirm-risk CODE[,CODE]]\n", Note: applyNote, AllowJSON: true, Run: switchDeleteCmd},
+			{Name: "drain", Usage: switchDrainUsage, Note: applyNote, AllowJSON: true, Run: func(ctx *cliCtx) int { return switchNodesCmd(ctx, app.SwitchDrain) }},
+			{Name: "undrain", Usage: switchDrainUsage, Note: applyNote, AllowJSON: true, Run: func(ctx *cliCtx) int { return switchNodesCmd(ctx, app.SwitchUndrain) }},
+			{Name: "update", Usage: "  freesbc switch update [--add-node IP:PORT]... [--remove-node IP:PORT]...\n" +
+				"        [--drain-node IP:PORT]... [--undrain-node IP:PORT]...\n" +
+				"        [--carrier-port N | --no-carrier-port] [-c freesbc.yaml] [--dry-run]\n" +
+				"        [--confirm-risk CODE[,CODE]]   several changes in one edit, such as a node swap\n", Note: applyNote, AllowJSON: true, Run: switchUpdateCmd},
 		},
 	})
 }

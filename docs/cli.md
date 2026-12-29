@@ -117,7 +117,7 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 
 | Flag | Commands | Notes |
 |---|---|---|
-| `-h`, `--help` | all commands | Print usage and exit `0` |
+| `-h`, `--help` | all commands | Print usage and exit `0` ([below](#help)) |
 | `--json` | all commands except `run`, `skill`, `hash-password` | Emit one compact JSON line on `stdout`; unknown flag (text exit `2`) on `run`, `skill`, `hash-password` |
 | `-c FILE` | `run`, `check`, `init`, `config`, `carrier`, `switch`, `status`, `reload`, `drain`, `diag`, `calls`, `registrations`, `bans` | Config file path (default `freesbc.yaml`); rejected (exit `2`) on `version`, `skill`, `hash-password` |
 | `--socket PATH` | `status`, `reload`, `drain`, `diag`, `calls`, `registrations`, `bans`; an edit with `--apply` | The control socket of the process ([below](#commands-that-ask-the-running-process)) |
@@ -134,6 +134,28 @@ Every `errors[].code` maps to exactly one exit code (`codeExitTable`,
 Flags come after the command (and its verb, when any), and may appear before or
 after positional arguments.
 `--` stops flag parsing.
+
+### Help
+
+Help reads no file and asks no process. It has three forms, which print the
+same synopses:
+
+| Command line | Prints |
+|---|---|
+| `freesbc --help` | The synopsis of every command |
+| `freesbc carrier --help` | The synopses of one group: `config`, `carrier`, `carrier source`, `switch` or `drain` |
+| `freesbc carrier add --help` | The synopsis of one command, with its arguments, then its flags. Verbs with the same arguments share a synopsis (`add\|set`) |
+
+`drain` without a verb is `drain status`, so `freesbc drain --help` prints the
+synopsis of the group and then the flags of `drain status`.
+
+In text mode, help that lists flags goes to `stderr`, and the rest to `stdout`.
+With `--json`, the text is `result.usage`.
+
+A missing or unknown verb (`freesbc carrier`, `freesbc carrier foo`) is a usage
+error (exit `2`). Text mode prints the synopses of the group after the message,
+and `--json` the message alone. The argument is not repeated, because it can be a
+`KEY=VALUE` with a secret.
 
 ### Unknown commands
 

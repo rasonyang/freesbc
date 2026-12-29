@@ -11,12 +11,19 @@ import (
 	"github.com/freesbc/freesbc/internal/app"
 )
 
+const (
+	drainUsage = "  freesbc drain [status|on|off] [-c freesbc.yaml]   refuse new carrier calls, or stop refusing\n" +
+		"        [--wait DURATION]   with on: wait until no call is active\n"
+	runtimeNote = "        status, reload and drain also take [--socket PATH] [--timeout DURATION]\n"
+)
+
 func init() {
 	registerCommand(&command{
 		Name:  "status",
 		Order: 36,
 		Usage: "  freesbc status [-c freesbc.yaml] [--wait DURATION]\n" +
 			"        is the running process ready, in sync with the file, draining, healthy\n",
+		Note:      runtimeNote,
 		AllowJSON: true,
 		Run:       statusCmd,
 	})
@@ -25,21 +32,20 @@ func init() {
 		Order: 37,
 		Usage: "  freesbc reload [-c freesbc.yaml] [--wait DURATION]\n" +
 			"        load the file again in the running process, carrier certificates included\n",
+		Note:      runtimeNote,
 		AllowJSON: true,
 		Run:       reloadCmd,
 	})
 	registerCommand(&command{
-		Name:  "drain",
-		Order: 38,
-		Usage: "  freesbc drain [status|on|off] [-c freesbc.yaml]   refuse new carrier calls, or stop refusing\n" +
-			"        [--wait DURATION]   with on: wait until no call is active\n" +
-			"        status, reload and drain also take [--socket PATH] [--timeout DURATION]\n",
+		Name:        "drain",
+		Order:       38,
+		PageNote:    runtimeNote,
 		AllowJSON:   true,
 		DefaultVerb: "status",
 		Verbs: []*command{
-			{Name: "status", AllowJSON: true, Run: drainStatusCmd},
-			{Name: "on", AllowJSON: true, Run: drainOnCmd},
-			{Name: "off", AllowJSON: true, Run: drainOffCmd},
+			{Name: "status", Usage: drainUsage, Note: runtimeNote, AllowJSON: true, Run: drainStatusCmd},
+			{Name: "on", Usage: drainUsage, Note: runtimeNote, AllowJSON: true, Run: drainOnCmd},
+			{Name: "off", Usage: drainUsage, Note: runtimeNote, AllowJSON: true, Run: drainOffCmd},
 		},
 	})
 }
