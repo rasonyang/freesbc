@@ -1289,6 +1289,12 @@ func (s *Server) readFilter() sip.TransportReadFilter {
 		if a != arrPublic {
 			return s.marker.stamp(a, out), nil
 		}
+		// The ban and the rate token are settled, so a keep-alive ping may
+		// be answered. It goes no further: sipgo would only discard it.
+		if isCRLFPing(info.Transport, out) {
+			s.answerCRLFPing(info.Transport, info.RemoteAddr)
+			return nil, nil
+		}
 		// A datagram or frame sipgo's parser is certain to reject strikes its
 		// source. It still goes on to sipgo, whose parse failure log and metric
 		// stay the record of the failure.

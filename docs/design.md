@@ -92,6 +92,7 @@ sipgo is upgraded or downgraded:
 - `provTable` (`internal/edge/prov.go`): replays INVITE provisionals sipgo drops when a final overtakes them (§7.7).
 - `listener.Serve` (`internal/edge/edge.go`): listeners bypass sipgo's `ListenAndServe*` helpers and are served through its `Serve*` methods (§4.3).
 - `streamConn.writeWS` (`internal/edge/wsping.go`): gates WS frame writes, because sipgo writes a frame's header and payload as two unlocked writes (§7.1a).
+- `Server.answerCRLFPing` (`internal/edge/wsping.go`): answers a double CRLF on ws and wss, which sipgo only discards there (on tcp and tls it sends the CRLF itself), and finds the connection in sipgo's pool, as a `sip.WSConnection` around the `streamConn` (§7.1a).
 - `sipgoHandler` (`internal/edge/sipgolog.go`): rewrites or drops sipgo log records that a remote peer can trigger or that carry its bytes (§7.1).
 - Contract tests that fail if sipgo's behaviour changes: every `TestSipgo*Contract*` (log records §7.1, WS frames §7.1a, the malformed-read scan §14.1), `TestSipgoPeerErrorHandlerUnit` (`internal/edge/sipgoerrors_test.go`; §7.1), `TestProvTableSeesTransactionResponsePointers` (`internal/edge/prov_test.go`; §7.7), `TestServerTxDoesNotParkGoroutines` (`internal/edge/txlinger_test.go`; §7.3), `TestReInviteCancelBeatsRelayedFinal` and `TestReInviteCancelAfterRelayed2xx` (`internal/edge/reinvite_cancel_test.go`; the `OnCancel` hook runs only while no final has gone out, and has run once a losing `Respond` returns, §7.9), `TestReInviteCancelKeeps487` (same file; a losing response replaces the one sipgo resends, and a 487 handed over after it is stored without being sent, §7.9), `TestUpgradeRefusedMatchesSipgo` (`internal/edge/connstrike_test.go`; §7.1a).
 
@@ -788,9 +789,10 @@ Every timeout is in §15.2, every refuse and close reason in §13.1.
   `streamIdleTimeout`; when it expires the connection is closed unless it is in
   use (`streamBusy`): a live registration made over it, a dialog routed to it,
   or a carrier source. A registered flow is therefore never reaped for being
-  quiet. Keep-alive bytes do not defer the idle close. Every write has a
-  deadline (`streamWriteTimeout`), so a client that stops reading cannot pin a
-  transaction goroutine. A policy close returns `io.EOF` to sipgo.
+  quiet. Keep-alive bytes do not defer the idle close, nor does a text frame of
+  nothing but CR and LF, which `wsFramer` does not report as a message. Every
+  write has a deadline (`streamWriteTimeout`), so a client that stops reading
+  cannot pin a transaction goroutine. A policy close returns `io.EOF` to sipgo.
 - **WebSocket keep-alive** (`wsping.go`). A vanished browser leaves a half-open
   connection that the idle timeout spares while it holds a binding, so the
   switch would keep ringing a dead agent. Every accepted ws and wss connection
@@ -805,6 +807,16 @@ Every timeout is in §15.2, every refuse and close reason in §13.1.
     `streamConn.writePing` takes the same gate.
   - `WSConnection.Read` steps over a control frame's header but not its payload,
     and a pong echoes its ping's data, so the ping is empty.
+- **CRLF keep-alive on ws and wss** (`wsping.go`). A browser's script cannot see
+  those pings, so its own check that the edge is there is a message of exactly a
+  double CRLF, answered with a single CRLF in a text frame of its own, whether
+  or not the client is registered. A single CRLF, or CRLFs around a SIP message,
+  get none. `Server.answerCRLFPing` is called by the read filter, after the ban
+  check and the rate token, so a banned source or an empty bucket gets no pong,
+  and the filter then drops the ping. The write takes the gate and runs on the
+  connection's read loop: a client that pings and does not read stalls only
+  itself. A pong that cannot be written closes the connection, logged at Debug,
+  with no close reason. The ping is not an answer to a WebSocket ping.
 - **Close.** `streamConn.Close` runs once: it frees the slot and calls
   `Location.RemoveBySource`, which drops the bindings made over the connection
   (§7.4) and, through the removal hook, their subscriptions.
