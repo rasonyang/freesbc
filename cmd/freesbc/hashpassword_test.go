@@ -138,18 +138,33 @@ func TestHashPasswordErrors(t *testing.T) {
 }
 
 func TestHashPasswordArgumentIsUsageError(t *testing.T) {
-	for _, args := range [][]string{
-		{"hash-password", "foo"},
-		{"hash-password", "-c", "x.yaml"},
-		{"hash-password", "--password=foo"},
-		{"hash-password", "-h", "foo"},
+	for _, tc := range []struct {
+		args   []string
+		forbid []string
+	}{
+		{[]string{"hash-password", "hunter2"}, []string{"hunter2"}},
+		{[]string{"hash-password", "-c", "x.yaml"}, []string{"x.yaml"}},
+		{[]string{"hash-password", "--password=hunter2"}, []string{"hunter2", "--password"}},
+		{[]string{"hash-password", "-h", "hunter2"}, []string{"hunter2"}},
 	} {
-		if got := run(args); got != 2 {
-			t.Errorf("run(%q) = %d, want 2", args, got)
+		code, out, errOut := runCLI(tc.args...)
+		if code != ExitUsage {
+			t.Errorf("runCLI(%q) exit = %d, want %d", tc.args, code, ExitUsage)
+		}
+		if out != "" {
+			t.Errorf("runCLI(%q) stdout = %q, want empty", tc.args, out)
+		}
+		if !strings.Contains(errOut, "freesbc hash-password: unexpected argument (the password is read from the terminal or stdin, never an argument)\n") {
+			t.Errorf("runCLI(%q) stderr missing expected message: %q", tc.args, errOut)
+		}
+		for _, s := range tc.forbid {
+			if strings.Contains(out, s) || strings.Contains(errOut, s) {
+				t.Errorf("runCLI(%q) echoed %q in stdout/stderr", tc.args, s)
+			}
 		}
 	}
-	if got := run([]string{"hash-password", "--help"}); got != 0 {
-		t.Errorf("hash-password --help = %d, want 0", got)
+	if code, _, _ := runCLI("hash-password", "--help"); code != ExitOK {
+		t.Errorf("hash-password --help = %d, want %d", code, ExitOK)
 	}
 }
 
