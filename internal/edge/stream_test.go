@@ -29,7 +29,7 @@ import (
 
 // streamOpts picks the listeners and bounds of a stream harness.
 type streamOpts struct {
-	tcp, tls, ws bool
+	tcp, tls, ws, wss bool
 	// tcpOnPrivatePort puts the tcp listener on the same port NUMBER as the
 	// proxy's private UDP socket, which is where "SIP port 5060 over TCP"
 	// sits in a real deployment.
@@ -55,6 +55,10 @@ func startStreamHarness(t *testing.T, o streamOpts) *harness {
 	if o.ws {
 		pubWS = freeTCPPort(t)
 	}
+	pubWSS := 0
+	if o.wss {
+		pubWSS = freeTCPPort(t)
+	}
 	var extra []string
 	if o.tcp {
 		p := freeTCPPort(t)
@@ -67,7 +71,7 @@ func startStreamHarness(t *testing.T, o streamOpts) *harness {
 		extra = append(extra, fmt.Sprintf("tls: %d", freeTCPPort(t)))
 	}
 	mediaBase := nextMediaBase(t)
-	yaml := harnessYAML(t, []string{fmt.Sprintf("127.0.0.1:%d", up)}, pubUDP, pubWS, 0, mediaBase, o.carrierSources, extra...)
+	yaml := harnessYAML(t, []string{fmt.Sprintf("127.0.0.1:%d", up)}, pubUDP, pubWS, pubWSS, mediaBase, o.carrierSources, extra...)
 	if o.edgeExtra != "" {
 		yaml = strings.Replace(yaml, "edge:\n", "edge:\n"+o.edgeExtra, 1)
 	}
@@ -97,6 +101,8 @@ func (h *harness) streamAddr(transport string) string {
 		return h.publicTLS
 	case "ws":
 		return h.publicWS
+	case "wss":
+		return h.publicWSS
 	}
 	h.t.Fatalf("no stream transport %q", transport)
 	return ""
@@ -1286,6 +1292,42 @@ func TestWSFramerCharges(t *testing.T) {
 	}
 	if _, msg := f.started(); msg {
 		t.Error("a ping counted as a SIP message")
+	}
+}
+
+// A text frame of nothing but CR and LF is a keep-alive, not a SIP message,
+// wherever reads cut it. It costs what any text frame does.
+func TestWSFramerCRLFFrameIsNoMessage(t *testing.T) {
+	unmasked := func(payload string) []byte { return append([]byte{0x81, byte(len(payload))}, payload...) }
+	for name, tc := range map[string]struct {
+		in  []byte
+		msg bool
+	}{
+		"single CRLF":         {wsFrame(true, 0x1, "\r\n"), false},
+		"double CRLF":         {wsFrame(true, 0x1, "\r\n\r\n"), false},
+		"two double CRLFs":    {append(wsFrame(true, 0x1, "\r\n\r\n"), wsFrame(true, 0x1, "\r\n\r\n")...), false},
+		"CRLF before SIP":     {wsFrame(true, 0x1, "\r\n\r\nREFER"), true},
+		"SIP then a CRLF one": {append(wsFrame(true, 0x1, "REFER"), wsFrame(true, 0x1, "\r\n\r\n")...), true},
+		"binary CRLF":         {wsFrame(true, 0x2, "\r\n\r\n"), true},
+		"unmasked CRLF":       {unmasked("\r\n\r\n"), false},
+		"unmasked SIP":        {unmasked("REFER"), true},
+	} {
+		for _, step := range []int{1, 3, len(tc.in)} {
+			f := &wsFramer{max: 4096}
+			f.feed([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
+			msg := false
+			for p := tc.in; len(p) > 0; p = p[min(step, len(p)):] {
+				charges, bad := f.feed(p[:min(step, len(p))])
+				if charges != 0 || bad != closeNone {
+					t.Fatalf("%s by %d: charges=%d bad=%v, want none: the read filter charges the message", name, step, charges, bad)
+				}
+				_, m := f.started()
+				msg = msg || m
+			}
+			if msg != tc.msg {
+				t.Errorf("%s by %d: a SIP message started = %v, want %v", name, step, msg, tc.msg)
+			}
+		}
 	}
 }
 

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/emiago/sipgo/sip"
 	"github.com/gobwas/ws"
 )
 
@@ -38,10 +40,18 @@ import (
 // The pong itself is seen by wsFramer, which follows every frame header
 // sipgo reads and counts pongs into wsOut.pongs; any pong read after a ping
 // answers it. A pong costs a rate token like every control frame.
+//
+// A browser's script sees none of this, so it may send the RFC 5626 keep-alive
+// instead: a double CRLF, which sipgo answers on tcp and tls but only discards
+// on ws and wss. The edge answers it there (answerCRLFPing), from the read
+// filter, once the ban check and the rate token have let the read through.
 
 // wsPing is the ping the edge sends: unmasked (server to client, RFC 6455
 // §5.1) and empty.
 var wsPing = ws.MustCompileFrame(ws.NewPingFrame(nil))
+
+// wsCRLFPong answers a double CRLF: a single CRLF in a text frame of its own.
+var wsCRLFPong = ws.MustCompileFrame(ws.NewTextFrame([]byte("\r\n")))
 
 // wsOut states: the HTTP upgrade response is being written, frames follow a
 // 101, or the response refused the upgrade (writes pass through, no ping).
@@ -192,13 +202,55 @@ func wsFrameHeader(p []byte) bool {
 }
 
 // writePing writes one ping between two whole frames.
-func (c *streamConn) writePing() error {
+func (c *streamConn) writePing() error { return c.writeFrame(wsPing) }
+
+// writeFrame writes one compiled frame, header and payload, between two
+// whole frames.
+func (c *streamConn) writeFrame(frame []byte) error {
 	if err := c.takeGate(); err != nil {
 		return err
 	}
 	defer c.out.release()
-	_, err := c.writeRaw(wsPing)
+	_, err := c.writeRaw(frame)
 	return err
+}
+
+// isCRLFPing reports whether a read is the RFC 5626 keep-alive ping on ws or
+// wss: a message of exactly a double CRLF.
+func isCRLFPing(transport string, data []byte) bool {
+	return bytes.Equal(data, crlfcrlf) &&
+		(strings.EqualFold(transport, "ws") || strings.EqualFold(transport, "wss"))
+}
+
+// answerCRLFPing sends the pong for a ping read from raddr. It runs on the
+// connection's own read loop, so a client that pings and does not read stalls
+// only itself, with one pong at most waiting to be written.
+func (s *Server) answerCRLFPing(network string, raddr net.Addr) {
+	if s.srv == nil || raddr == nil {
+		return
+	}
+	conn, err := s.srv.TransportLayer().GetConnection(network, raddr.String())
+	if err != nil {
+		return
+	}
+	// GetConnection took a reference. Hand it back before the write, which
+	// may block: the read loop this runs on holds the connection.
+	_, _ = conn.TryClose()
+	if wsc, ok := conn.(*sip.WSConnection); ok {
+		if c, ok := wsc.Conn.(*streamConn); ok && c.out != nil {
+			c.writeCRLFPong()
+		}
+	}
+}
+
+// writeCRLFPong writes the pong, and closes the connection when it cannot:
+// part of the frame may be on the wire.
+func (c *streamConn) writeCRLFPong() {
+	if err := c.writeFrame(wsCRLFPong); err != nil {
+		c.l.s.log.Debug("CRLF pong not written; connection closed",
+			"transport", c.l.transport, "public_remote", c.remote, "err", err)
+		_ = c.Close()
+	}
 }
 
 // keepalive pings the client every lim.ping and closes the connection when

@@ -524,9 +524,9 @@ type streamConn struct {
 	partial bool
 	since   time.Time
 	// lastMsg is when the last SIP message started on the connection (its
-	// first read stands in until one does). Keep-alive bytes and WebSocket
-	// control frames never move it, so they cannot keep an otherwise unused
-	// connection open.
+	// first read stands in until one does). Keep-alive bytes, in a WebSocket
+	// text frame or not, and WebSocket control frames never move it, so they
+	// cannot keep an otherwise unused connection open.
 	lastMsg time.Time
 
 	closeOnce sync.Once
@@ -722,8 +722,8 @@ type framer interface {
 	partial() bool
 	// started describes the last feed: began is whether a new unit (a SIP
 	// message, a WebSocket frame) started in it and has not completed;
-	// msg is whether a SIP message (a WebSocket data frame) started in it,
-	// complete or not.
+	// msg is whether a SIP message (a WebSocket data frame, unless it is a
+	// text frame of nothing but CR and LF) started in it, complete or not.
 	started() (began, msg bool)
 }
 
@@ -853,8 +853,11 @@ type wsFramer struct {
 	hn    int
 	need  int
 	left  int64
-	began bool // a frame started in the last feed
-	data  bool // a data frame started in the last feed
+	mask  [4]byte // the frame's mask key
+	pos   int     // the next payload byte's place in mask
+	blank bool    // in a text frame that has held only CR and LF so far
+	began bool    // a frame started in the last feed
+	data  bool    // a data frame proved to be more than a keep-alive in the last feed
 	// pongs, when set, counts the pong frames read: the keep-alive's proof
 	// that the client is there (wsping.go).
 	pongs *atomic.Uint64
@@ -952,9 +955,17 @@ func (f *wsFramer) feed(p []byte) (int, streamClose) {
 				return charges, closeOversize
 			}
 			switch op := f.hdr[0] & 0x0f; {
-			case op == 1 || op == 2:
-				f.data = true // the read filter charges a message's first frame
+			// The read filter charges a message's first frame. A text frame
+			// may be a CRLF keep-alive, which is no message: its payload tells.
+			case op == 1:
+				f.blank, f.pos, f.mask = true, 0, [4]byte{}
+				if f.hdr[1]&0x80 != 0 { // else sipgo refuses the frame
+					copy(f.mask[:], f.hdr[f.need-4:f.need])
+				}
+			case op == 2:
+				f.blank, f.data = false, true
 			default:
+				f.blank = false
 				charges++ // continuation or control frame
 				if op == 0xA && f.pongs != nil {
 					f.pongs.Add(1)
@@ -967,6 +978,12 @@ func (f *wsFramer) feed(p []byte) (int, streamClose) {
 			}
 		case wsPayload:
 			take := min(f.left, int64(len(p)))
+			for i := int64(0); f.blank && i < take; i++ {
+				if b := p[i] ^ f.mask[f.pos&3]; b != '\r' && b != '\n' {
+					f.blank, f.data = false, true
+				}
+				f.pos++
+			}
 			f.left -= take
 			p = p[take:]
 			if f.left == 0 {

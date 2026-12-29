@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strings"
@@ -15,6 +16,9 @@ import (
 
 	"github.com/emiago/sipgo/sip"
 	"github.com/gobwas/ws"
+
+	"github.com/freesbc/freesbc/internal/config"
+	"github.com/freesbc/freesbc/internal/shield"
 )
 
 func wsPingTune(l *streamLimits) {
@@ -35,7 +39,13 @@ type wsPeer struct {
 
 func dialWSPeer(t *testing.T, h *harness) *wsPeer {
 	t.Helper()
-	c := dialRaw(t, "ws", h.publicWS)
+	return dialWSPeerOver(t, h, "ws")
+}
+
+// dialWSPeerOver is dialWSPeer over ws or wss.
+func dialWSPeerOver(t *testing.T, h *harness, transport string) *wsPeer {
+	t.Helper()
+	c := dialConn(t, h, transport, true)
 	wsUpgrade(t, c)
 	_ = c.SetReadDeadline(time.Time{})
 	p := &wsPeer{c: c, msgs: make(chan string, 256), closed: make(chan struct{})}
@@ -100,7 +110,12 @@ func (p *wsPeer) request(t *testing.T, msg string) string {
 
 func (p *wsPeer) register(t *testing.T, h *harness) {
 	t.Helper()
-	if st := p.request(t, rawRegister("ws")); !strings.Contains(st, "200") {
+	p.registerOver(t, h, "ws")
+}
+
+func (p *wsPeer) registerOver(t *testing.T, h *harness, transport string) {
+	t.Helper()
+	if st := p.request(t, rawRegister(transport)); !strings.Contains(st, "200") {
 		t.Fatalf("REGISTER: %q", st)
 	}
 	waitFor(t, 3*time.Second, "the binding", func() bool { return h.srv.loc.Count() == 1 })
@@ -499,4 +514,307 @@ func TestSipgoWSFrameContract(t *testing.T) {
 	if err != nil || !bytes.Equal(buf[:n], msg) {
 		t.Fatalf("sipgo read %q, %v after an empty pong; want the next message", buf[:n], err)
 	}
+}
+
+const crlfPing, crlfPong = "\r\n\r\n", "\r\n"
+
+// overWSAndWSS runs f for each transport on a harness of its own.
+func overWSAndWSS(t *testing.T, o streamOpts, f func(t *testing.T, h *harness, tr string)) {
+	for _, tr := range []string{"ws", "wss"} {
+		t.Run(tr, func(t *testing.T) {
+			o := o
+			o.ws, o.wss = tr == "ws", tr == "wss"
+			f(t, startStreamHarness(t, o), tr)
+		})
+	}
+}
+
+func (p *wsPeer) text(t *testing.T, payload string) {
+	t.Helper()
+	if err := p.send(ws.OpText, []byte(payload)); err != nil {
+		t.Fatalf("send %q: %v", payload, err)
+	}
+}
+
+// expectPong sends a double CRLF and expects a CRLF as the next message.
+func (p *wsPeer) expectPong(t *testing.T) {
+	t.Helper()
+	p.text(t, crlfPing)
+	select {
+	case m := <-p.msgs:
+		if m != crlfPong {
+			t.Fatalf("answer to a double CRLF = %q", m)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no answer to a double CRLF")
+	}
+}
+
+// pongsBefore sends a request and returns how many CRLF pongs arrive before
+// its answer. The read loop handles one message at a time, so every pong for
+// what was sent earlier is counted.
+func (p *wsPeer) pongsBefore(t *testing.T, tr string, n int) (pongs int) {
+	t.Helper()
+	p.text(t, probeMsg(tr, n, 0))
+	tag := fmt.Sprintf(";tag=t%d\r\n", n)
+	for {
+		select {
+		case m := <-p.msgs:
+			switch {
+			case m == crlfPong:
+				pongs++
+			case strings.HasPrefix(m, "SIP/2.0 481") && strings.Contains(m, tag):
+				return pongs
+			}
+		case <-p.closed:
+			t.Fatal("the connection closed before the answer")
+		case <-time.After(3 * time.Second):
+			t.Fatal("no answer")
+		}
+	}
+}
+
+// serverConn is the proxy's one open ws or wss connection, as sipgo pools it.
+func serverConn(t *testing.T, h *harness, tr string, p *wsPeer) (*sip.WSConnection, *streamConn) {
+	t.Helper()
+	c, err := h.srv.srv.TransportLayer().GetConnection(tr, p.c.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.TryClose()
+	wsc := c.(*sip.WSConnection)
+	return wsc, wsc.Conn.(*streamConn)
+}
+
+// A message of exactly a double CRLF gets exactly one CRLF back, registered
+// or not. A single CRLF, and CRLFs around a SIP message, get none.
+func TestWSCRLFPing(t *testing.T) {
+	overWSAndWSS(t, streamOpts{}, func(t *testing.T, h *harness, tr string) {
+		n := 0
+		check := func(p *wsPeer, who string) {
+			t.Helper()
+			for _, tc := range []struct {
+				sent string
+				want int
+			}{
+				{crlfPing, 1},
+				{crlfPong, 0},
+				{crlfPing, 1},
+				{crlfPing + crlfPong, 0},
+				{crlfPing + probeMsg(tr, 9000+n, 0), 0},
+				{probeMsg(tr, 9100+n, 0) + crlfPing, 0},
+			} {
+				p.text(t, tc.sent)
+				n++
+				if got := p.pongsBefore(t, tr, n); got != tc.want {
+					t.Errorf("%s client: %d pongs for %.12q, want %d", who, got, tc.sent, tc.want)
+				}
+			}
+		}
+		check(dialWSPeerOver(t, h, tr), "unregistered")
+		p := dialWSPeerOver(t, h, tr)
+		p.registerOver(t, h, tr)
+		check(p, "registered")
+	})
+}
+
+// A pong and the SIP messages other goroutines write to the same connection
+// all arrive as whole frames. Run under -race.
+func TestWSCRLFPongNeverSplitsAFrame(t *testing.T) {
+	overWSAndWSS(t, streamOpts{}, func(t *testing.T, h *harness, tr string) {
+		p := dialWSPeerOver(t, h, tr)
+		p.expectPong(t) // the connection is pooled
+		wsc, _ := serverConn(t, h, tr, p)
+
+		const writers, each, pings = 8, 100, 400
+		msg := func(w, i int) string {
+			return fmt.Sprintf("SIP/2.0 200 OK\r\nCSeq: %d %d\r\nX-Pad: %s\r\n\r\n", w, i, strings.Repeat("p", []int{10, 400, 9000}[(w+i)%3]))
+		}
+		want := map[string]bool{}
+		var wg sync.WaitGroup
+		for w := range writers {
+			for i := range each {
+				want[msg(w, i)] = true
+			}
+			wg.Go(func() {
+				for i := range each {
+					if _, err := wsc.Write([]byte(msg(w, i))); err != nil {
+						t.Errorf("writer %d: %v", w, err)
+						return
+					}
+				}
+			})
+		}
+		wg.Go(func() {
+			for range pings {
+				if err := p.send(ws.OpText, []byte(crlfPing)); err != nil {
+					t.Errorf("ping: %v", err)
+					return
+				}
+			}
+		})
+		defer wg.Wait()
+		for pongs := 0; pongs < pings || len(want) > 0; {
+			select {
+			case m := <-p.msgs:
+				if m == crlfPong {
+					pongs++
+				} else if want[m] {
+					delete(want, m)
+				} else {
+					t.Fatalf("a frame that was never written: %.60q", m)
+				}
+			case <-p.closed:
+				t.Fatalf("the frame stream broke with %d pongs read and %d messages missing", pongs, len(want))
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%d of %d pongs, %d messages missing", pongs, pings, len(want))
+			}
+		}
+	})
+}
+
+// CRLF keep-alives, answered or not, do not hold an unused ws or wss
+// connection open; one with a registration lives on them alone.
+func TestWSIdleNotHeldByCRLF(t *testing.T) {
+	o := streamOpts{tune: func(l *streamLimits) { l.idle = 250 * time.Millisecond }}
+	for name, ka := range map[string]string{"double": crlfPing, "single": crlfPong} {
+		t.Run(name, func(t *testing.T) {
+			overWSAndWSS(t, o, func(t *testing.T, h *harness, tr string) {
+				idle := h.srv.streamLim.idle
+				idleCloses := func() int64 { return int64(h.srv.metrics.Snapshot().StreamClosed["idle"]) }
+
+				p := dialWSPeerOver(t, h, tr)
+				for end := time.Now().Add(8 * idle); idleCloses() == 0; time.Sleep(idle / 4) {
+					if time.Now().After(end) {
+						t.Fatalf("still open after %v of keep-alives", 8*idle)
+					}
+					_ = p.send(ws.OpText, []byte(ka)) // fails once the proxy has closed
+				}
+
+				p = dialWSPeerOver(t, h, tr)
+				p.registerOver(t, h, tr)
+				for end := time.Now().Add(4 * idle); time.Now().Before(end); time.Sleep(idle / 4) {
+					p.text(t, ka)
+				}
+				if h.srv.loc.Count() != 1 || idleCloses() != 1 {
+					t.Fatalf("a registered connection was lost on keep-alives: %d bindings, %d idle closes",
+						h.srv.loc.Count(), idleCloses())
+				}
+			})
+		})
+	}
+}
+
+// A CRLF ping is not the answer to a WebSocket ping.
+func TestWSCRLFPingIsNoPong(t *testing.T) {
+	h := startStreamHarness(t, streamOpts{ws: true, tune: wsPingTune})
+	p := dialWSPeer(t, h)
+	p.answer.Store(false)
+	for end := time.Now().Add(3 * time.Second); h.srv.metrics.Snapshot().StreamClosed["no_pong"] == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("CRLF pings held a connection that answers no WebSocket ping")
+		}
+		_ = p.send(ws.OpText, []byte(crlfPing))
+	}
+}
+
+// Every ping costs a rate token: with the bucket empty there is no pong. A
+// banned source gets none either, and its connection is closed.
+func TestWSCRLFPingShield(t *testing.T) {
+	overWSAndWSS(t, streamOpts{}, func(t *testing.T, h *harness, tr string) {
+		p := dialWSPeerOver(t, h, tr)
+		p.expectPong(t)
+		auditReplaceConfig(h, func(c *config.Config) { c.Shield.RateLimit = "6/h per_ip" })
+		const sent = 40
+		drops := func() int64 { return h.srv.shield.Stats().DropsByReason["rate"] }
+		for range sent {
+			p.text(t, crlfPing)
+		}
+		waitFor(t, 3*time.Second, "the bucket to run dry", func() bool { return drops() >= sent-6 })
+		before := drops()
+		for len(p.msgs) > 0 {
+			<-p.msgs
+		}
+		p.text(t, crlfPing)
+		waitFor(t, 3*time.Second, "the ping to be dropped", func() bool { return drops() == before+1 })
+
+		auditReplaceConfig(h, func(c *config.Config) {
+			c.Shield.RateLimit = "5000/s per_ip"
+			c.Shield.AdmissionBan = "1/1m"
+		})
+		self := netip.MustParseAddr("127.0.0.1")
+		for i := 0; !h.srv.shield.Strike(self, shield.StrikeAdmission); i++ {
+			if i == 10 {
+				t.Fatal("the source was not banned")
+			}
+		}
+		p.text(t, crlfPing)
+		select {
+		case <-p.closed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("a banned source kept its connection")
+		}
+		if n := len(p.msgs); n != 0 {
+			t.Errorf("%d pongs for a source with no token or a ban, want 0", n)
+		}
+	})
+}
+
+// A pong that cannot be written closes the connection, with nothing logged
+// above Debug and no close reason. Until then the client's further pings wait
+// unread: no goroutine is started for them.
+func TestWSCRLFPongUnwritable(t *testing.T) {
+	overWSAndWSS(t, streamOpts{}, func(t *testing.T, _ *harness, tr string) {
+		rec := newLogRecorder()
+		h := startStreamHarness(t, streamOpts{ws: tr == "ws", wss: tr == "wss", log: rec,
+			tune: func(l *streamLimits) { l.write = time.Second }})
+		p := dialWSPeerOver(t, h, tr)
+		p.registerOver(t, h, tr)
+		_, c := serverConn(t, h, tr, p)
+		logged := len(rec.snapshot())
+		c.out.gate <- struct{}{} // another frame is stuck on its way out
+		owned, _ := auditOwnedGoroutines()
+		for range 200 {
+			p.text(t, crlfPing)
+		}
+		time.Sleep(200 * time.Millisecond)
+		if n, dump := auditOwnedGoroutines(); n > owned+2 {
+			t.Errorf("%d goroutines for 200 unanswered pings, %d before them:\n%s", n, owned, dump)
+		}
+		select {
+		case <-p.closed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the connection is still open")
+		}
+		waitFor(t, 3*time.Second, "the binding and the slot to go", func() bool {
+			return h.srv.loc.Count() == 0 && h.srv.streams.open() == 0
+		})
+		time.Sleep(50 * time.Millisecond) // sipgo's read loop ends
+		for _, r := range rec.snapshot()[logged:] {
+			if r.level > slog.LevelDebug {
+				t.Errorf("logged at %v: %s %v", r.level, r.msg, r.attrs)
+			}
+		}
+		for why, n := range h.srv.metrics.Snapshot().StreamClosed {
+			if n != 0 {
+				t.Errorf("%s closes = %d, want 0", why, n)
+			}
+		}
+	})
+
+	// Part of the frame is on the wire when the client stops reading.
+	t.Run("half written", func(t *testing.T) {
+		h := startStreamHarness(t, streamOpts{ws: true})
+		lim := h.srv.streamLim
+		lim.ping, lim.write = time.Hour, 100*time.Millisecond
+		c, cli := pipeWSConn(t, h, lim)
+		c.out.state = wsOutFrames
+		go func() { _, _ = io.ReadFull(cli, make([]byte, 1)) }()
+		c.writeCRLFPong()
+		select {
+		case <-c.out.done:
+		default:
+			t.Fatal("the connection is still open after half a frame")
+		}
+	})
 }
