@@ -943,8 +943,9 @@ contributors.
 - `SECTION` is the text of a heading, in quotes when it has several words. It
   prints that section with its subsections exactly as it is in the file. Case
   and backticks do not count, nor the `#`s of a copied heading line. An exact
-  match wins; else a part of the heading is enough. The title of a page is not
-  a section, so no form prints a whole page.
+  match wins; else a part of the heading is enough. A single word that starts
+  with a dash needs `--` before it: `freesbc docs cli -- --apply`. The title of
+  a page is not a section, so no form prints a whole page.
 
 An unknown page or section, and a `SECTION` that several headings match, is a
 `usage` error (exit `2`) that lists the pages, the sections of the page or the

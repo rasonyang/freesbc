@@ -111,6 +111,7 @@ func TestCommandHelp(t *testing.T) {
 		"switch delete":         " IP:PORT... ",
 		"switch drain":          " IP:PORT... ",
 		"switch undrain":        " IP:PORT... ",
+		"docs":                  " [PAGE [SECTION]] ",
 	}
 	t.Chdir(t.TempDir())
 	walkCommands(func(path []string, c *command) {

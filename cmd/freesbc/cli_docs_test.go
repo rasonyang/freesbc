@@ -12,8 +12,22 @@ import (
 	"github.com/freesbc/freesbc/internal/app"
 )
 
-var docPageNames = []string{"admin-ui", "agent-install", "cli", "config", "edge", "homer", "install",
-	"single-ip-carrier", "troubleshooting", "two-node"}
+// docPageNames are the pages in docs/ but the two for contributors, so a new
+// page that is not embedded fails the test.
+func docPageNames(t *testing.T) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("..", "..", "docs", "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range files {
+		if name := strings.TrimSuffix(filepath.Base(f), ".md"); name != "design" && name != "performance" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
 
 // diskHeading is a heading found by the test's own scan of the file in docs/.
 type diskHeading struct {
@@ -53,11 +67,12 @@ func TestDocsPrintsEverySection(t *testing.T) {
 	for _, l := range strings.Split(strings.TrimSpace(list), "\n") {
 		names = append(names, strings.Fields(l)[0])
 	}
-	if !slices.Equal(names, docPageNames) {
-		t.Errorf("pages = %q, want %q", names, docPageNames)
+	want := docPageNames(t)
+	if !slices.Equal(names, want) {
+		t.Errorf("pages = %q, want %q", names, want)
 	}
 
-	for _, page := range docPageNames {
+	for _, page := range want {
 		text := readDoc(t, page)
 		hs := diskHeadings(text)
 		if len(hs) < 2 || hs[0].level != 1 {
@@ -131,6 +146,7 @@ func TestDocsMatching(t *testing.T) {
 		{"config", "edge", []string{"edge"}}, // exact, beside edge.switch and others
 		{"config", "edge.switch", []string{"edge.switch"}},
 		{"config", "edge.sw", []string{"edge.switch", "edge.switch_drain", "edge.switch_carrier_port"}},
+		{"cli", "--apply: IS the change", []string{"--apply: is the change live"}},
 		{"cli", "freesbc  diag", []string{"freesbc diag"}},
 		{"edge", "multiple switches", []string{"Multiple switches (edge.switch)"}},
 	} {
