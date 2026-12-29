@@ -54,13 +54,20 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 		}
 	}
 	defer freeSlot()
+	cancelled, ok := watchReInviteCancel(tx)
+	if !ok {
+		// The CANCEL beat the registration: sipgo has answered the requester
+		// and nothing has been forwarded.
+		return
+	}
 	var reOffer []byte
 	var parsed *sdp.Session
 	if !offerless {
 		var err error
 		if reOffer, parsed, err = s.rebuildInDialogOffer(d, nil, body, to.plane); err != nil {
 			freeSlot()
-			s.rejectMedia(req, tx, err)
+			code, reason := s.mediaRefusal(req, err)
+			s.refuseReInvite(req, tx, cancelled, code, reason)
 			return
 		}
 	}
@@ -68,7 +75,7 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 	out, err := s.prepareForwardFor(req, from, to, dest, false, hide)
 	if err != nil {
 		freeSlot()
-		s.reject(req, tx, 483, "Too Many Hops")
+		s.refuseReInvite(req, tx, cancelled, 483, "Too Many Hops")
 		return
 	}
 	s.noteOutbound(req, d, hide)
@@ -87,11 +94,16 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 	ctx, cancel := context.WithTimeout(context.Background(), s.inviteBudget())
 	defer cancel()
 
+	if cancelled.hit() {
+		return // before anything was sent, so there is nothing to CANCEL
+	}
+	// A CANCEL from here on is acted on in the loop below, once the
+	// re-INVITE is on the wire.
 	clTx, err := s.clientTx(ctx, out)
 	if err != nil {
 		s.log.Debug("forward re-INVITE", "err", err, "sip_call_id", fsip.CallID(req))
 		freeSlot()
-		s.reject(req, tx, 503, "Service Unavailable")
+		s.refuseReInvite(req, tx, cancelled, 503, "Service Unavailable")
 		return
 	}
 
@@ -131,6 +143,22 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 			clTx.Terminate()
 		}
 	}()
+	// A 2xx the requester never gets is ACKed here, and so is each
+	// retransmission of it.
+	markRefused := func() {
+		mu.Lock()
+		refused = true
+		mu.Unlock()
+	}
+	ackOnly := func(res *sip.Response) {
+		finalised = true
+		markRefused()
+		s.ack2xx(res, to)
+	}
+	// What a 2xx puts in place before it goes out, undone when the CANCEL
+	// turns out to have beaten it.
+	var owed *owedAnswer
+	var move *mediaMove
 
 	responses := clTx.Responses()
 	for {
@@ -145,6 +173,17 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 				continue
 			}
 			is2xx := res.StatusCode/100 == 2
+			if cancelled.hit() {
+				// The requester has its 487: nothing more is relayed or
+				// applied, and a final leaves nothing to CANCEL.
+				if is2xx {
+					ackOnly(res)
+				}
+				if res.StatusCode >= 200 {
+					return
+				}
+				continue
+			}
 			err := s.relayResponseHide(req, out, tx, res, resp, beforeFinal(func(relayed *sip.Response) error {
 				fsip.SetContact(relayed, from.uri())
 				if offerless {
@@ -167,8 +206,9 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 							return err
 						}
 						answer = offerBody
-						d.setOwed(&owedAnswer{offer: offerParsed, offerer: to.plane, answerer: from.plane,
-							cseq: fsip.CSeqNumber(req), release: d.hook.endReInviteOffer})
+						owed = &owedAnswer{offer: offerParsed, offerer: to.plane, answerer: from.plane,
+							cseq: fsip.CSeqNumber(req), release: d.hook.endReInviteOffer}
+						d.setOwed(owed)
 						slotHeld = false // the owed answer releases it
 					}
 					fsip.SetSDPBody(relayed, answer)
@@ -189,9 +229,11 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 				}
 				if is2xx {
 					// The offer/answer exchange is complete: whichever side
-					// moved its media, the anchor follows now (RFC 3264
-					// §8.3.1-8.3.2).
-					s.applyReInvite(d, from.plane, parsed, to.plane, farAnswer)
+					// moved its media, the anchor follows (RFC 3264
+					// §8.3.1-8.3.2) as soon as this 2xx is known to have
+					// gone out.
+					move = &mediaMove{offerer: from.plane, offer: parsed, answerer: to.plane, answer: farAnswer, cancelled: cancelled}
+					s.stageMove(d, move)
 					mu.Lock()
 					okOut = relayed.Clone()
 					mu.Unlock()
@@ -205,18 +247,25 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 			case err != nil:
 				s.log.Warn("re-INVITE media negotiation failed", "err", err, "sip_call_id", fsip.CallID(req))
 				freeSlot()
-				s.reject(req, tx, 488, "Not Acceptable Here")
+				if !s.refuseReInvite(req, tx, cancelled, 488, "Not Acceptable Here") {
+					// The CANCEL won: the call goes on as it was.
+					if !is2xx {
+						// The CANCEL case below takes over. The far end still
+						// has the offer, so the slot freed for the 488 is
+						// taken back, unless an UPDATE offer got in first.
+						slotHeld = d.beginReInviteOffer()
+						continue
+					}
+					ackOnly(res)
+					return
+				}
 				if is2xx {
 					// The far end accepted a session FreeSBC cannot anchor.
 					// Its 2xx must still be ACKed (RFC 3261 §13.3.1.4) or it
 					// retransmits and then drops the call; and the two ends
 					// now disagree about the session, so the call is ended on
 					// both sides.
-					finalised = true
-					mu.Lock()
-					refused = true
-					mu.Unlock()
-					s.ack2xx(res, to)
+					ackOnly(res)
 					if d.end(endReinviteRefused) {
 						s.byeBothEnds(d, endReinviteRefused)
 					}
@@ -225,6 +274,19 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 			}
 			if res.StatusCode >= 200 {
 				finalised = is2xx
+				// tx.Respond has returned, so a CANCEL that beat this final
+				// has run its hook, and a later one never will: this answer
+				// does not change any more.
+				if move != nil {
+					s.settleMove(d, move)
+				}
+				if is2xx && cancelled.hit() {
+					ackOnly(res)
+					if owed != nil && d.abandonOwed(owed) {
+						owed.finish()
+					}
+					return
+				}
 				if is2xx {
 					s.armOwedTimer(d)
 				}
@@ -232,7 +294,13 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 			}
 		case <-clTx.Done():
 			freeSlot()
-			s.reject(req, tx, 408, "Request Timeout")
+			s.refuseReInvite(req, tx, cancelled, 408, "Request Timeout")
+			return
+		case <-cancelled.fired:
+			// The requester's CANCEL: sipgo answers it and the 487, and the
+			// rest is as at the backstop below.
+			finalised = true
+			s.abandonReInvite(out, clTx, to, markRefused)
 			return
 		case <-ctx.Done():
 			// The backstop expired with only provisionals seen. sipgo uses
@@ -242,27 +310,84 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 			// end still has the offer until the CANCEL takes effect, so the
 			// slot stays taken until abandonReInvite returns.
 			finalised = true
-			s.abandonReInvite(req, tx, out, clTx, to, func() {
-				mu.Lock()
-				refused = true
-				mu.Unlock()
-			})
+			s.refuseReInvite(req, tx, cancelled, 408, "Request Timeout")
+			s.abandonReInvite(out, clTx, to, markRefused)
 			return
 		}
 	}
 }
 
-// abandonReInvite ends a re-INVITE whose backstop expired: the requester is
-// answered 408 and the forwarded re-INVITE is CANCELled (RFC 3261 §16.8).
-// Left alone, the far end would keep an open INVITE transaction and refuse every
-// later re-INVITE (§14.2). The CANCEL is built from out, the request as it
-// went on the wire, so it carries the same hidden identity (hide.go). The
-// transaction is kept for the final the CANCEL provokes (lingerForFinal). The
-// dialog itself is live, so a 2xx that crossed the CANCEL is only ACKed, never
-// BYEd; acked runs first, so the relay's retransmission hook re-ACKs it too.
-func (s *Server) abandonReInvite(req *sip.Request, tx sip.ServerTransaction, out *sip.Request,
-	clTx sip.ClientTransaction, to side, acked func()) {
-	s.reject(req, tx, 408, "Request Timeout")
+// reInviteCancel is the requester's CANCEL of one re-INVITE. sipgo runs its
+// OnCancel hook only while no final has gone out on the transaction, and then
+// answers 487 itself; both are decided under the transaction's lock, which
+// Respond takes too. So once Respond has returned for a final, hit says for
+// good which of the two the requester got.
+type reInviteCancel struct {
+	fired chan struct{}
+	once  sync.Once
+}
+
+func (c *reInviteCancel) hit() bool {
+	select {
+	case <-c.fired:
+		return true
+	default:
+		return false
+	}
+}
+
+// watchReInviteCancel registers the CANCEL hook on a re-INVITE's server
+// transaction. It returns false when the transaction is already cancelled or
+// gone, and nothing may be forwarded for it.
+//
+// The hook runs under sipgo's transaction lock, so it only records the CANCEL;
+// onReInvite acts on it. It lives as long as the transaction, so it captures
+// nothing of the dialog (dialogHook).
+func watchReInviteCancel(tx sip.ServerTransaction) (*reInviteCancel, bool) {
+	c := &reInviteCancel{fired: make(chan struct{})}
+	ft, _ := tx.(*finalTracker)
+	ok := tx.OnCancel(func(*sip.Request) {
+		// fired first: once noteCancelled has run, finalTracker.Respond returns
+		// without taking sipgo's lock, so it no longer waits for this hook,
+		// and hit must already be true by then.
+		c.once.Do(func() { close(c.fired) })
+		if ft != nil {
+			ft.noteCancelled()
+		}
+	})
+	return c, ok
+}
+
+// refuseReInvite answers a re-INVITE with a final of FreeSBC's own and
+// reports whether it went out: after the requester's CANCEL sipgo's 487 is its
+// only final, and nothing is sent or counted.
+func (s *Server) refuseReInvite(req *sip.Request, tx sip.ServerTransaction, c *reInviteCancel, code int, reason string) bool {
+	if c.hit() {
+		return false
+	}
+	res := sip.NewResponseFromRequest(req, code, reason, nil)
+	res.SetDestination(req.Source())
+	err := tx.Respond(res)
+	if c.hit() {
+		return false // the CANCEL came first after all
+	}
+	s.metrics.ResponseOut(code)
+	if err != nil {
+		s.log.Debug("respond", "err", err, "code", code, "sip_call_id", fsip.CallID(req))
+	}
+	return true
+}
+
+// abandonReInvite CANCELs the forwarded re-INVITE (RFC 3261 §16.8) of a
+// requester that CANCELled its own or whose backstop expired, and that has had
+// its final. Left alone, the far end would keep an open INVITE transaction and
+// refuse every later re-INVITE (§14.2). The CANCEL is built from out, the
+// request as it went on the wire, so it carries the same hidden identity
+// (hide.go). The transaction is kept for the final the CANCEL provokes
+// (lingerForFinal). The dialog itself is live, so a 2xx that crossed the CANCEL
+// is only ACKed, never BYEd; acked runs first, so the relay's retransmission
+// hook re-ACKs it too.
+func (s *Server) abandonReInvite(out *sip.Request, clTx sip.ClientTransaction, to side, acked func()) {
 	s.sendCancel(&inviteAttempt{req: out, cancel: func() {}})
 	s.lingerForFinal(clTx, func(res *sip.Response) {
 		acked()
@@ -275,8 +400,52 @@ func (s *Server) abandonReInvite(req *sip.Request, tx sip.ServerTransaction, out
 // the answerer's side at its answer's. A side whose address is unchanged
 // (a hold, a session-timer refresh) is left alone, and a side that
 // signalled no usable address (port 0, or the RFC 2543 hold address
-// 0.0.0.0) keeps the one it had.
+// 0.0.0.0) keeps the one it had. A move still staged was agreed on earlier and
+// goes first.
 func (s *Server) applyReInvite(d *dialog, offerer plane, offer *sdp.Session, answerer plane, answer *sdp.Session) {
+	d.moveMu.Lock()
+	defer d.moveMu.Unlock()
+	s.flushMoveLocked(d)
+	s.moveMedia(d, offerer, offer, answerer, answer)
+}
+
+// mediaMove is the exchange a re-INVITE's 2xx completed, held back until it
+// is known whether that 2xx or the 487 to the requester's CANCEL went out.
+// Holding it, rather than a lock, lets the requester's next offer be handled
+// while the 2xx is still being sent.
+type mediaMove struct {
+	offerer, answerer plane
+	offer, answer     *sdp.Session
+	cancelled         *reInviteCancel
+}
+
+// stageMove records m just before its 2xx is sent.
+func (s *Server) stageMove(d *dialog, m *mediaMove) {
+	d.moveMu.Lock()
+	defer d.moveMu.Unlock()
+	s.flushMoveLocked(d)
+	d.staged = m
+}
+
+// settleMove applies m after its 2xx was sent, or drops it when the CANCEL
+// won. A later exchange that completed meanwhile has already done so.
+func (s *Server) settleMove(d *dialog, m *mediaMove) {
+	d.moveMu.Lock()
+	defer d.moveMu.Unlock()
+	if d.staged == m {
+		s.flushMoveLocked(d)
+	}
+}
+
+func (s *Server) flushMoveLocked(d *dialog) {
+	m := d.staged
+	d.staged = nil
+	if m != nil && !m.cancelled.hit() {
+		s.moveMedia(d, m.offerer, m.offer, m.answerer, m.answer)
+	}
+}
+
+func (s *Server) moveMedia(d *dialog, offerer plane, offer *sdp.Session, answerer plane, answer *sdp.Session) {
 	sess := d.session()
 	for _, x := range []struct {
 		p    plane

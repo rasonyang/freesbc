@@ -204,7 +204,7 @@ type earlyFork struct {
 
 // dialog is one proxied call, from the first forwarded INVITE to the
 // teardown of its media. Every mutable field is guarded by the owning table's
-// mutex.
+// mutex, except staged, which moveMu guards.
 type dialog struct {
 	tab    *dialogTable
 	callID string
@@ -306,6 +306,12 @@ type dialog struct {
 	// so a duplicate ACK arriving at once waits for the first to finish and
 	// finds its answer to restate (it is not guarded by the table mutex).
 	ackMu sync.Mutex
+
+	// staged is the media move of a re-INVITE whose 2xx is being sent
+	// (mediaMove). moveMu guards it and orders the moves; it is taken before
+	// the table mutex, and never held across a Respond.
+	staged *mediaMove
+	moveMu sync.Mutex
 
 	// talk says of the SDP last applied from each side whether it lets that
 	// side send and receive; legUp that a browser leg is established. watch is
