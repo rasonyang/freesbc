@@ -204,7 +204,7 @@ type earlyFork struct {
 
 // dialog is one proxied call, from the first forwarded INVITE to the
 // teardown of its media. Every mutable field is guarded by the owning table's
-// mutex.
+// mutex, except staged, which moveMu guards.
 type dialog struct {
 	tab    *dialogTable
 	callID string

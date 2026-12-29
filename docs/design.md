@@ -92,7 +92,7 @@ sipgo is upgraded or downgraded:
 - `listener.Serve` (`internal/edge/edge.go`): listeners bypass sipgo's `ListenAndServe*` helpers and are served through its `Serve*` methods (§4.3).
 - `streamConn.writeWS` (`internal/edge/wsping.go`): gates WS frame writes, because sipgo writes a frame's header and payload as two unlocked writes (§7.1a).
 - `sipgoHandler` (`internal/edge/sipgolog.go`): rewrites or drops sipgo log records that a remote peer can trigger or that carry its bytes (§7.1).
-- Contract tests that fail if sipgo's behaviour changes: every `TestSipgo*Contract*` (log records §7.1, WS frames §7.1a, the malformed-read scan §14.1), `TestSipgoPeerErrorHandlerUnit` (`internal/edge/sipgoerrors_test.go`; §7.1), `TestProvTableSeesTransactionResponsePointers` (`internal/edge/prov_test.go`; §7.7), `TestServerTxDoesNotParkGoroutines` (`internal/edge/txlinger_test.go`; §7.3), `TestReInviteCancelBeatsRelayedFinal` and `TestReInviteCancelAfterRelayed2xx` (`internal/edge/reinvite_cancel_test.go`; the `OnCancel` hook runs only while no final has gone out, and has run once a losing `Respond` returns, §7.9), `TestUpgradeRefusedMatchesSipgo` (`internal/edge/connstrike_test.go`; §7.1a).
+- Contract tests that fail if sipgo's behaviour changes: every `TestSipgo*Contract*` (log records §7.1, WS frames §7.1a, the malformed-read scan §14.1), `TestSipgoPeerErrorHandlerUnit` (`internal/edge/sipgoerrors_test.go`; §7.1), `TestProvTableSeesTransactionResponsePointers` (`internal/edge/prov_test.go`; §7.7), `TestServerTxDoesNotParkGoroutines` (`internal/edge/txlinger_test.go`; §7.3), `TestReInviteCancelBeatsRelayedFinal` and `TestReInviteCancelAfterRelayed2xx` (`internal/edge/reinvite_cancel_test.go`; the `OnCancel` hook runs only while no final has gone out, and has run once a losing `Respond` returns, §7.9), `TestReInviteCancelKeeps487` (same file; a losing response replaces the one sipgo resends, and a 487 handed over after it is stored without being sent, §7.9), `TestUpgradeRefusedMatchesSipgo` (`internal/edge/connstrike_test.go`; §7.1a).
 
 ---
 
@@ -1179,8 +1179,8 @@ session's life and the version goes up by exactly one per body that leg is sent
 other leg. It also keeps the carrier's name (`setCarrier`), which selects the
 carrier rules of §6 for every later request, and the real caller and callee
 addresses that `restoreIdentity` puts back toward the switch (§6.6).
-**Every mutable field of the record is guarded by the table's mutex**; the
-attached `mediaSession` guards its own fields with its own mutex.
+**Every mutable field of the record is guarded by the table's mutex**, except
+`staged`, which `moveMu` guards (§7.9); the attached `mediaSession` guards its own fields with its own mutex.
 
 **Offer state.** `beginUpdateOffer` and `beginReInviteOffer` (`dialog.go`)
 refuse (**491**) while an UPDATE offer is pending or an answer is owed, and
@@ -1198,7 +1198,10 @@ return, for an end without a final. Two cases keep it longer. A re-INVITE whose
 releases it). A re-INVITE CANCELled by its requester, or abandoned at the
 backstop, holds it until `abandonReInvite` (`indialog.go`) returns, because the
 far end has the offer until the CANCEL takes effect: that is at most the 5 s of
-`sendCancel` plus `cancelDrain` (§7.8).
+`sendCancel` plus `cancelDrain` (§7.8). When FreeSBC's 488 to an unusable
+provisional answer loses to that CANCEL, the slot had been freed for the 488 and
+is taken back before the CANCEL goes out, unless an UPDATE offer claimed it in
+between.
 
 **Forks (early dialogs).** While the record is early, every response is
 attributed to a fork by its To tag. An `earlyFork` (`dialog.go`) holds that
@@ -1682,6 +1685,13 @@ response to a MESSAGE or REFER is rewritten to name FreeSBC.
    sends no final of its own. It ends only this re-INVITE, not one crossing it. A
    2xx that still comes is ACKed whatever its body, and neither relayed nor
    applied. The ACK to the 487 is absorbed (`finalTracker`, `edge.go`).
+
+   Until that ACK, sipgo resends the last response it was handed, on Timer G and
+   for a retransmitted re-INVITE, even one that lost to the CANCEL and was never
+   sent. `finalTracker.Respond` therefore hands sipgo nothing once the CANCEL has
+   won, and a 487 again as soon as `Respond` returns for a response that lost to
+   it on the way in. Only a resend that falls between those two calls would still
+   carry the losing response.
 
    sipgo decides under one lock whether the 487 or a relayed final goes out, so
    once `Respond` has returned, whether the hook has run says which did. The move
@@ -2529,8 +2539,8 @@ Only the locks with an ordering rule or a scope wider than their own struct.
 | Lock | Rule |
 |---|---|
 | `edge.Location.mu` | also covers every binding its indexes point to. The removal hook runs after it is released, so it is never held when `subTable.mu` is taken |
-| `edge.dialogTable.mu` | covers the map, the session-slot count behind `shield.max_sessions` **and every mutable field of every dialog** |
-| `edge.dialog.moveMu` | orders the media moves of a dialog (§7.9). Taken before `dialogTable.mu`, never held across a `Respond` |
+| `edge.dialogTable.mu` | covers the map, the session-slot count behind `shield.max_sessions` **and every mutable field of every dialog** except `staged` |
+| `edge.dialog.moveMu` | covers `dialog.staged` and orders the media moves of a dialog (§7.9). Taken before `dialogTable.mu`, never held across a `Respond` |
 | `edge.subTable.mu` | covers every field of every subscription record. A leaf lock: only the atomic gauge is touched under it |
 | `edge.carrierDirectory.mu` | serialises a refresh's outcomes with a reload's `swap`; never held across a lookup |
 | `edge.cooldownTable.mu` | covers the cooldowns, the last failures and the REGISTER breakers |

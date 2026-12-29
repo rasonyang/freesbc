@@ -418,11 +418,11 @@ func (c *recConn) TryClose() (int, error) { return 1, nil }
 func (c *recConn) Close() error           { return nil }
 
 // placedTx is sipgo's own server transaction, lock and state machine
-// included, with a hook just before and after a final is handed to it and
-// around the registration of the CANCEL hook.
+// included, with a hook just before a provisional, just before and after a
+// final is handed to it, and around the registration of the CANCEL hook.
 type placedTx struct {
 	*sip.ServerTx
-	beforeFinal, afterFinal, beforeHook, afterHook func()
+	beforeProvisional, beforeFinal, afterFinal, beforeHook, afterHook func()
 }
 
 func call(f func()) {
@@ -433,6 +433,7 @@ func call(f func()) {
 
 func (p *placedTx) Respond(res *sip.Response) error {
 	if res.StatusCode < 200 {
+		call(p.beforeProvisional)
 		return p.ServerTx.Respond(res)
 	}
 	call(p.beforeFinal)
@@ -523,6 +524,73 @@ func TestReInviteCancelBeatsRelayedFinal(t *testing.T) {
 				t.Errorf("%d CANCEL(s) for a re-INVITE already answered", n)
 			}
 			c.checkGoesOn(t, before, 1)
+		})
+	}
+}
+
+// The response that loses to the CANCEL must not become the one sipgo resends
+// while the ACK to the 487 is missing.
+func TestReInviteCancelKeeps487(t *testing.T) {
+	early := func(req *sip.Request, body string) *sip.Response {
+		res := sip.NewResponseFromRequest(req, 183, "Session Progress", []byte(body))
+		res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+		return res
+	}
+	for _, tc := range []struct {
+		name  string
+		far   func(c *cancelRig, body string) func(*sip.Request, sip.ServerTransaction)
+		place func(p *placedTx, cancel func())
+	}{
+		{"relayed 2xx", func(c *cancelRig, body string) func(*sip.Request, sip.ServerTransaction) {
+			return func(req *sip.Request, tx sip.ServerTransaction) { _ = tx.Respond(c.far2xx(req, body)) }
+		}, func(p *placedTx, cancel func()) { p.beforeFinal = cancel }},
+		{"relayed 18x", func(c *cancelRig, _ string) func(*sip.Request, sip.ServerTransaction) {
+			return c.ringUntilCancelled
+		}, func(p *placedTx, cancel func()) { p.beforeProvisional = cancel }},
+		{"own 488", func(c *cancelRig, _ string) func(*sip.Request, sip.ServerTransaction) {
+			return func(req *sip.Request, tx sip.ServerTransaction) {
+				done := make(chan struct{})
+				tx.OnCancel(func(*sip.Request) {
+					if c.slotFree() {
+						t.Error("the offer slot was free before the far end was CANCELled")
+					}
+					close(done)
+				})
+				_ = tx.Respond(early(req, "not SDP"))
+				select {
+				case <-done:
+				case <-time.After(8 * time.Second):
+					t.Error("the far end was never CANCELled")
+				}
+			}
+		}, func(p *placedTx, cancel func()) { p.beforeFinal = cancel }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := startUpdRig(t)
+			c := switchCancelRig(r.h, r.h.fs)
+			c.d = waitForDialog(t, r.h, fsip.CallID(r.invite))
+			c.onFar(tc.far(c, sdpWith(freePort(t), "recvonly")))
+			p, conn, req := placedReInvite(t, r, movingOffer(t), tc.place)
+			waitFor(t, 3*time.Second, "Timer G to resend the final", func() bool { return len(conn.finals()) > 1 })
+			_ = p.Receive(req) // the re-INVITE, retransmitted
+			conn.mu.Lock()
+			sent := append([]int(nil), conn.sent...)
+			conn.mu.Unlock()
+			if len(sent) > 0 && sent[0] == 100 {
+				sent = sent[1:]
+			}
+			if len(sent) < 3 {
+				t.Errorf("sent %v, want the 487, Timer G's and the retransmission's", sent)
+			}
+			for _, code := range sent {
+				if code != 487 {
+					t.Errorf("sent %v, want nothing but 487", sent)
+					break
+				}
+			}
+			_ = p.Receive(ackOnBranch(r, req))
+			waitFor(t, 3*time.Second, "the offer slot to be free", c.slotFree)
+			r.end(t)
 		})
 	}
 }

@@ -250,7 +250,11 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 				if !s.refuseReInvite(req, tx, cancelled, 488, "Not Acceptable Here") {
 					// The CANCEL won: the call goes on as it was.
 					if !is2xx {
-						continue // the CANCEL case below takes over
+						// The CANCEL case below takes over. The far end still
+						// has the offer, so the slot freed for the 488 is
+						// taken back, unless an UPDATE offer got in first.
+						slotHeld = d.beginReInviteOffer()
+						continue
 					}
 					ackOnly(res)
 					return
