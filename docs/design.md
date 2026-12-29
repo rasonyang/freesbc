@@ -168,7 +168,7 @@ after the first SIGINT/SIGTERM, so a second signal kills a hung shutdown.
 | per confirmed dialog: media watcher (`<-sess.Done()`, then end the dialog) | `dialog.confirm` (`dialog.go`) | session `Done` closed |
 | WebRTC establishment | `Server.startWebRTC` (`edge/media.go`) | `WebRTCSession.Start` returns |
 | `ackThenBye` (a 2xx FreeSBC will not relay) / `ack2xx` (its retransmission) | `Server.refuse2xx` (`invite_leg.go`); `ack2xx` also from `Server.onReInvite` (`indialog.go`) | its 5 s BYE context / after one write |
-| background wait for the final of a cancelled INVITE, or of a re-INVITE CANCELled by its requester or abandoned at the backstop (`lingerForFinal`; at most `maxCancelLingers`) | `drainCancelledInvite` (`invite_leg.go`), `abandonReInvite` (`indialog.go`) | a final, the transaction's `Done`, or `cancelLinger` (then `Terminate`) |
+| background wait for the final of a cancelled INVITE, or of a re-INVITE CANCELled by its requester, abandoned at the backstop or refused over an unusable provisional answer (`lingerForFinal`; at most `maxCancelLingers`) | `drainCancelledInvite` (`invite_leg.go`), `abandonReInvite` (`indialog.go`) | a final, the transaction's `Done`, or `cancelLinger` (then `Terminate`) |
 | `sendCancel` (CANCEL toward a forwarded INVITE branch) | the INVITE paths, `Server.cancelCall`, `Server.abandonAttempt`; `abandonReInvite` (`indialog.go`) runs it inline | its 5 s CANCEL context |
 | `sendMiddleBye` (FreeSBC ended a confirmed dialog; one per end) | `Server.byeBothEnds` (`indialog.go`); at shutdown `Server.byeOnShutdown` (`edge.go`), which waits for them | its 5 s BYE context; at shutdown also `shutdownByeWait` |
 | per request: sipgo's transaction-layer goroutine running `Server.handleRequest` and the handler; `guard` grows its stack to 16 KiB once on entry (`growStack`) | sipgo | handler return (`dialogTable` owns the dialog from then on) |
@@ -1212,12 +1212,13 @@ claimed the slot releases it **before** its final goes out, relayed
 (`beforeFinal`, `forward.go`) or generated; the handler also releases it on
 return, for an end without a final. Two cases keep it longer. A re-INVITE whose
 2xx carries an offer holds it until the ACK brings the answer (the `owedAnswer`
-releases it). A re-INVITE CANCELled by its requester, or abandoned at the
-backstop, holds it until `abandonReInvite` (`indialog.go`) returns, because the
-far end has the offer until the CANCEL takes effect: that is at most the 5 s of
-`sendCancel` plus `cancelDrain` (§7.8). When FreeSBC's 488 to an unusable
-provisional answer loses to that CANCEL, the slot had been freed for the 488 and
-is taken back before the CANCEL goes out, unless an UPDATE offer claimed it in
+releases it). A re-INVITE CANCELled by its requester, abandoned at the
+backstop, or refused over a provisional answer that cannot be anchored holds it
+until `abandonReInvite` (`indialog.go`) returns, because the far end has the
+offer until the CANCEL takes effect: that is at most the 5 s of `sendCancel`
+plus `cancelDrain` (§7.8). When FreeSBC's 488 to a non-2xx final with an
+unusable body loses to that CANCEL, the slot had been freed for the 488 and is
+taken back before the CANCEL goes out, unless an UPDATE offer claimed it in
 between.
 
 **Forks (early dialogs).** While the record is early, every response is
@@ -1687,7 +1688,13 @@ response to a MESSAGE or REFER is rewritten to name FreeSBC.
    is never re-pointed: ICE owns it.
 6. A **2xx whose answer cannot be anchored** is ACKed (RFC 3261 §13.3.1.4), the
    requester is answered **488**, and the call ends with a BYE to both sides:
-   the two ends now disagree about the session.
+   the two ends now disagree about the session. A **provisional whose answer
+   cannot be anchored** is also **488** to the requester, but the forwarded
+   re-INVITE is still open at the far end, so `abandonReInvite` CANCELs it (RFC
+   3261 §16.7 step 10) under the identity it was sent with and keeps its
+   transaction, as at the backstop (item 8). A 2xx that crossed that CANCEL is
+   ACKed whatever its body, and neither relayed nor applied. The call stays up,
+   and the offer slot is held until `abandonReInvite` returns (§7.7).
 7. 2xx retransmissions are relayed again until Timer M, as for the initial
    INVITE.
 8. A forward that cannot be sent is **503**, a transaction timeout **408**. At

@@ -244,6 +244,16 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 			case errors.Is(err, errResponseDropped):
 				s.log.Debug("dropping unroutable re-INVITE response", "code", res.StatusCode, "sip_call_id", fsip.CallID(req))
 				continue
+			case err != nil && res.StatusCode < 200:
+				// A provisional leaves the forwarded re-INVITE open at the
+				// far end, so it is CANCELled (RFC 3261 §16.7 step 10) as at
+				// the backstop below, whichever final the requester got. The
+				// slot stays taken until abandonReInvite returns.
+				s.log.Warn("re-INVITE media negotiation failed", "err", err, "sip_call_id", fsip.CallID(req))
+				finalised = true
+				s.refuseReInvite(req, tx, cancelled, 488, "Not Acceptable Here")
+				s.abandonReInvite(out, clTx, to, markRefused)
+				return
 			case err != nil:
 				s.log.Warn("re-INVITE media negotiation failed", "err", err, "sip_call_id", fsip.CallID(req))
 				freeSlot()
@@ -378,9 +388,10 @@ func (s *Server) refuseReInvite(req *sip.Request, tx sip.ServerTransaction, c *r
 	return true
 }
 
-// abandonReInvite CANCELs the forwarded re-INVITE (RFC 3261 §16.8) of a
-// requester that CANCELled its own or whose backstop expired, and that has had
-// its final. Left alone, the far end would keep an open INVITE transaction and
+// abandonReInvite CANCELs the forwarded re-INVITE (RFC 3261 §16.7 step 10,
+// §16.8) of a requester that CANCELled its own, whose backstop expired or that
+// was refused over an unusable provisional answer, and that has had its final.
+// Left alone, the far end would keep an open INVITE transaction and
 // refuse every later re-INVITE (§14.2). The CANCEL is built from out, the
 // request as it went on the wire, so it carries the same hidden identity
 // (hide.go). The transaction is kept for the final the CANCEL provokes
