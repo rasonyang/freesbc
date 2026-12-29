@@ -14,7 +14,7 @@ FreeSBC is one process and one YAML file: a stateful SIP proxy (not a B2BUA) tha
 - **WebUI.** Strings from the API are set through `textContent`, never parsed as HTML (docs/admin-ui.md).
 - **sipgo.** Pinned at v1.6.0; docs/design.md §2.1 "sipgo workarounds" lists what an upgrade must re-check and the contract tests that guard some of it. A transport read filter never returns an error, because sipgo treats that as fatal to the read loop; it rejects with `nil, nil`.
 - **Config.** The running process never writes the config file. CLI commands that edit an existing file go through `editConfig`; `init` only creates a new one. Snapshots are immutable: a unit of work reads `store.Current()` once and passes it down, and the carrier snapshot likewise. `config.Watch` is the only caller of `Store.Replace`. The split between hot and restart-only keys stays identical in `RestartOnlyChanges`, docs/design.md §4.4 and docs/config.md "Reload classes".
-- **Imports run one way.** `cmd/freesbc -> {app, config}`, `app -> {edge, admin, config, hep, yamledit}`. `edge` imports only `config`, `hep`, `media`, `shield`, `sip` and `sip/sdp`; `config`, `media`, `sip`, `sip/sdp`, `hep` and `yamledit` import nothing from this module; `admin` reads the plane only through `admin.Deps`.
+- **Imports run one way.** `cmd/freesbc -> {app, config, docs}` (`docs` only embeds the pages, and nothing else imports it), `app -> {edge, admin, config, hep, yamledit}`. `edge` imports only `config`, `hep`, `media`, `shield`, `sip` and `sip/sdp`; `config`, `media`, `sip`, `sip/sdp`, `hep` and `yamledit` import nothing from this module; `admin` reads the plane only through `admin.Deps`.
 
 ## Done means
 
