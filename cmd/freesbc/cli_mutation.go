@@ -10,6 +10,10 @@ import (
 	"github.com/freesbc/freesbc/internal/app"
 )
 
+// applyNote holds for every command that takes mutationFlags.
+const applyNote = "        every command that edits the file also takes --apply [--apply-timeout DURATION] [--socket PATH] [--timeout DURATION]:\n" +
+	"        exit 0 only when the running process has loaded the change and none of it waits for a restart\n"
+
 type reloadJSON struct {
 	Class string   `json:"class"`
 	Keys  []string `json:"keys"`

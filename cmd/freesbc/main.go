@@ -43,10 +43,6 @@ func run(args []string) int {
 }
 
 func skillCmd(args []string, out, errw io.Writer) int {
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		fmt.Fprint(out, "usage: freesbc skill\n\nPrints the SKILL.md embedded in this build to stdout.\n")
-		return ExitOK
-	}
 	if len(args) > 0 {
 		fmt.Fprintf(errw, "freesbc skill: unexpected argument %q (skill takes no arguments)\n\n%s", args[0], buildUsage())
 		return ExitUsage

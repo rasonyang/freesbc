@@ -9,7 +9,7 @@ import (
 func init() {
 	registerCommand(&command{
 		Name:      "version",
-		Order:     40,
+		Order:     45,
 		Usage:     "  freesbc version                   print the version and exit\n",
 		AllowJSON: true,
 		Run:       versionCmd,
@@ -28,6 +28,10 @@ func init() {
 		Usage:     "  freesbc skill                     print the SKILL.md for a coding agent operating this build\n",
 		AllowJSON: false,
 		Run: func(ctx *cliCtx) int {
+			if len(ctx.Args) == 1 && wantsHelp(ctx.Args) {
+				fmt.Fprint(ctx.Stdout, ctx.Help)
+				return ExitOK
+			}
 			return skillCmd(ctx.Args, ctx.Stdout, ctx.Stderr)
 		},
 	})

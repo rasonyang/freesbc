@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,9 +16,17 @@ import (
 // command is one CLI command or nested verb. Each cli_<group>.go registers its
 // own in init().
 type command struct {
-	Name        string
-	Order       int
-	Usage       string
+	Name  string
+	Order int
+	// Usage is the synopsis, whole lines. A group has none: its verbs do, and
+	// verbs that share one hold the same text, which is printed once.
+	Usage string
+	// Note holds for several commands. The help of each of them and of their
+	// group prints it below the synopses.
+	Note string
+	// PageNote is what freesbc --help prints below the command: there a note
+	// stands once, not at each command it holds for.
+	PageNote    string
 	AllowJSON   bool
 	DefaultVerb string
 	Verbs       []*command
@@ -55,19 +64,42 @@ func buildUsage() string {
 	var b strings.Builder
 	b.WriteString("FreeSBC — SIP/WebRTC edge session border controller\n\nUsage:\n")
 	for _, c := range sorted {
-		if c.Usage == "" {
-			continue
-		}
-		b.WriteString(c.Usage)
-		if !strings.HasSuffix(c.Usage, "\n") {
-			b.WriteByte('\n')
-		}
+		b.WriteString(c.synopses())
+		b.WriteString(c.PageNote)
 	}
 	return b.String()
 }
 
+// texts joins what get returns for c and everything below it, each text once.
+func (c *command) texts(get func(*command) string) string {
+	var seen []string
+	var walk func(*command)
+	walk = func(c *command) {
+		if t := get(c); !slices.Contains(seen, t) {
+			seen = append(seen, t)
+		}
+		for _, v := range c.Verbs {
+			walk(v)
+		}
+	}
+	walk(c)
+	return strings.Join(seen, "")
+}
+
+func (c *command) synopses() string {
+	return c.texts(func(c *command) string { return c.Usage })
+}
+
+// help is the usage of c alone: of one command, or of every verb of a group.
+func (c *command) help() string {
+	return "Usage:\n" + c.synopses() + c.texts(func(c *command) string { return c.Note })
+}
+
 type cliCtx struct {
-	Command   string
+	Command string
+	// Help is what --help prints above the flags. It is the group's when the
+	// verb was left out.
+	Help      string
 	AllowJSON bool
 	Args      []string
 	JSON      bool
@@ -82,6 +114,10 @@ type cliCtx struct {
 func (c *cliCtx) newFlagSet() *flag.FlagSet {
 	fs := flag.NewFlagSet(c.Command, flag.ContinueOnError)
 	fs.SetOutput(c.Stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "%s\nFlags of %s:\n", c.Help, c.Command)
+		fs.PrintDefaults()
+	}
 	if c.AllowJSON {
 		var unused bool
 		fs.BoolVar(&unused, "json", false, "output one line of compact JSON")
@@ -183,6 +219,20 @@ func wantsJSON(args []string) bool {
 	return found
 }
 
+// wantsHelp looks for the help flag, in the spellings of stdlib flag, where no
+// command FlagSet exists: behind a group whose verb is missing.
+func wantsHelp(args []string) bool {
+	for _, a := range args {
+		switch a {
+		case "--":
+			return false
+		case "-h", "--h", "-help", "--help":
+			return true
+		}
+	}
+	return false
+}
+
 func isFalseLiteral(v string) bool {
 	switch strings.ToLower(v) {
 	case "false", "0", "f":
@@ -277,6 +327,7 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	cmdName := cmd.Name
 	rest := args[1:]
+	help := cmd.help()
 
 	for len(cmd.Verbs) > 0 {
 		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
@@ -288,18 +339,13 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 					continue
 				}
 			}
-			if len(rest) > 0 && (rest[0] == "-h" || rest[0] == "--help") {
-				if cmd.AllowJSON && wantsJSON(rest) {
-					w := &cliWriter{command: cmdName, json: true, stdout: stdout, stderr: stderr}
-					return w.ok(helpJSONResult{Usage: buildUsage()}, nil, nil)
-				}
-				fmt.Fprint(stdout, buildUsage())
-				return ExitOK
-			}
 			jsonMode := cmd.AllowJSON && wantsJSON(rest)
 			w := &cliWriter{command: cmdName, json: jsonMode, stdout: stdout, stderr: stderr}
+			if wantsHelp(rest) {
+				return w.ok(helpJSONResult{Usage: help}, nil, func(stdout io.Writer) { fmt.Fprint(stdout, help) })
+			}
 			msg := fmt.Sprintf("missing verb for %s", cmdName)
-			return w.usage(msg, fmt.Sprintf("freesbc %s: %s\n\n%s", cmdName, msg, buildUsage()))
+			return w.usage(msg, fmt.Sprintf("freesbc %s: %s\n\n%s", cmdName, msg, help))
 		}
 		v := findCommand(cmd.Verbs, rest[0])
 		if v == nil {
@@ -311,11 +357,12 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				verbs = append(verbs, v.Name)
 			}
 			msg := fmt.Sprintf("unknown verb for %s: want %s", cmdName, strings.Join(verbs, ", "))
-			return w.usage(msg, fmt.Sprintf("freesbc %s: %s\n\n%s", cmdName, msg, buildUsage()))
+			return w.usage(msg, fmt.Sprintf("freesbc %s: %s\n\n%s", cmdName, msg, help))
 		}
 		cmdName += " " + v.Name
 		cmd = v
 		rest = rest[1:]
+		help = cmd.help()
 	}
 
 	jsonMode := cmd.AllowJSON && wantsJSON(rest)
@@ -327,6 +374,7 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	ctx := &cliCtx{
 		Command:   cmdName,
+		Help:      help,
 		AllowJSON: cmd.AllowJSON,
 		Args:      rest,
 		JSON:      jsonMode,

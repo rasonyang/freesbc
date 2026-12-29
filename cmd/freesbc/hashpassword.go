@@ -22,8 +22,8 @@ const maxPasswordLine = 4096
 // password is never an argument: it would land in shell history and the
 // process list, so anything but -h/--help is a usage error.
 func hashPasswordCLI(ctx *cliCtx) int {
-	if len(ctx.Args) == 1 && (ctx.Args[0] == "-h" || ctx.Args[0] == "--help") {
-		fmt.Fprint(ctx.Stdout, buildUsage())
+	if len(ctx.Args) == 1 && wantsHelp(ctx.Args) {
+		fmt.Fprint(ctx.Stdout, ctx.Help)
 		return ExitOK
 	}
 	if len(ctx.Args) > 0 {
