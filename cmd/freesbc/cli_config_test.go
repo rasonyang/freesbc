@@ -262,8 +262,8 @@ func TestConfigUsageErrors(t *testing.T) {
 		{"unset edge", "edge", "use freesbc switch"},
 		{"unset admin.allowed_hosts", "admin.allowed_hosts", "by hand"},
 		{"set edge.listen=5060", "edge.listen", "under it"},
-		{"set nope=1", "", "docs/config.md"},
-		{"unset rtp.min", "", "docs/config.md"},
+		{"set nope=1", "", "the top-level keys are public, "},
+		{"unset rtp.min", "", "the top-level keys are public, "},
 		{"get edge.carriers.fixed", "", "freesbc carrier get NAME"},
 		{"set edge.listen.udp=abc", "edge.listen.udp", ""},
 		{"set edge.allow_insecure_sdes=yes", "edge.allow_insecure_sdes", ""},
@@ -292,7 +292,17 @@ func TestConfigUsageErrors(t *testing.T) {
 
 func TestConfigUnknownKeyHint(t *testing.T) {
 	path, body := exampleConfig(t)
-	const none = "docs/config.md lists every key"
+	const (
+		top = "the top-level keys are public, private, rtp, tls, edge, shield, admin, hep" +
+			"; freesbc config get public.x lists the keys of public, and so for every section"
+		shield = "the keys of shield are shield.rate_limit, shield.carrier_rate_limit, shield.ban, shield.max_sessions, " +
+			"shield.invite_rate_limit, shield.register_ban, shield.register_ban_aor, shield.admission_ban, " +
+			"shield.register_ban_long, shield.register_ban_aor_long, shield.admission_ban_long"
+		edge = "the keys of edge are edge.switch, edge.switch_drain, edge.switch_carrier_port, edge.listen, edge.advertise, " +
+			"edge.carriers, edge.carrier_sources, edge.srtp, edge.allow_insecure_sdes, edge.allow_register_auth_mismatch" +
+			"; freesbc config get edge.listen.x lists the keys of edge.listen, and so for every section"
+		listen = "the keys of edge.listen are edge.listen.udp, edge.listen.tcp, edge.listen.tls, edge.listen.ws, edge.listen.wss"
+	)
 	for name, hint := range map[string]string{
 		"carrier":            "did you mean edge.carriers?",
 		"carriers":           "did you mean edge.carriers?",
@@ -308,16 +318,22 @@ func TestConfigUnknownKeyHint(t *testing.T) {
 		"ip":    "did you mean public.ip or private.ip?",
 		"cert":  "did you mean tls.cert or hep.tls.cert?",
 		"lisen": "did you mean edge.listen or admin.listen?",
-		// Nothing is close.
-		"upstream":         none,
-		"switch.servers":   none,
-		"rtp.min":          none,
-		"edge.listen.dtls": none,
-		"edge.listen.tcps": none,
-		"edge.listentcps":  none,
-		"limit":            none,
-		"":                 none,
-		".":                none,
+		// Nothing is close: the keys of the longest leading part that is a section.
+		"upstream":         top,
+		"concurrency":      top,
+		"nope.max_calls":   top,
+		"switch.servers":   top,
+		"rtp.min":          top, // rtp is a value
+		"limit":            top,
+		"":                 top,
+		".":                top,
+		"shield.max_calls": shield,
+		"shield.a.b":       shield,
+		"edge.nope":        edge,
+		"edge.listentcps":  edge,
+		"edge.listen.foo":  listen,
+		"edge.listen.dtls": listen,
+		"edge.listen.tcps": listen,
 		// One carrier keeps its own hint.
 		"edge.carriers.fixed": "freesbc carrier get NAME shows one carrier",
 	} {
@@ -360,6 +376,29 @@ func TestConfigUnknownKeyHint(t *testing.T) {
 	if fileText(t, path) != body {
 		t.Error("an unknown key changed the file")
 	}
+}
+
+// The hints say that SECTION.x lists the keys of a section, so it must for all.
+func TestConfigSectionKeysHint(t *testing.T) {
+	var walk func([]config.SchemaKey)
+	walk = func(keys []config.SchemaKey) {
+		for _, k := range keys {
+			if k.Kind != config.KeySection {
+				continue
+			}
+			var names []string
+			for _, child := range k.Children {
+				names = append(names, child.String())
+			}
+			want := "the keys of " + k.String() + " are " + strings.Join(names, ", ")
+			env, _ := runJSON(t, 2, "", "config", "get", k.String()+".x")
+			if got, _, _ := strings.Cut(env.Errors[0].Hint, "; "); got != want {
+				t.Errorf("%s.x: hint %q, want %q", k, got, want)
+			}
+			walk(k.Children)
+		}
+	}
+	walk(config.Schema())
 }
 
 // Every schema key typed without one of its separators leads to that key and
