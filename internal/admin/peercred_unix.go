@@ -44,10 +44,3 @@ func isDialNotRunningErr(err error) bool {
 		errors.Is(err, syscall.ENOTSOCK) ||
 		errors.Is(err, syscall.ENOTDIR)
 }
-
-func isBindReadOnlyOrPerm(err error) bool {
-	return errors.Is(err, os.ErrPermission) ||
-		errors.Is(err, syscall.EROFS) ||
-		errors.Is(err, syscall.EACCES) ||
-		errors.Is(err, syscall.EPERM)
-}

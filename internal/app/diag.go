@@ -376,12 +376,12 @@ func (d *diagnosis) probe(ctx context.Context) (st admin.StatusResponse, sock st
 	}
 
 	f := DiagFinding{Severity: string(admin.HealthCritical), Code: CodeNotRunning,
-		Message: "freesbc is not running: no control socket answers; sockets lists each path tried",
-		Hint:    "the service log says why it stopped, or why it has no control socket"}
+		Message: "no control socket answers; sockets lists each path tried",
+		Hint:    noSocketHint}
 	switch {
 	case len(tried) == 0:
 		f.Message = "no control socket path to try: FREESBC_CONTROL_SOCKET is off"
-		f.Hint = "pass --socket PATH"
+		f.Hint = noSocketPathHint
 	case best == nil || best.Code == admin.ControlErrNotRunning:
 	case best.Code == admin.ControlErrNoResponse:
 		f.Code, f.Message = CodeNoResponse, "a process accepts the control socket and does not answer: "+best.Message

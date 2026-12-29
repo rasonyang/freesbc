@@ -206,7 +206,7 @@ edge:
 
 ## Run as a systemd service
 
-The linux archives hold `freesbc.service` ([`packaging/freesbc.service`](../packaging/freesbc.service)), a systemd unit that runs FreeSBC as the unprivileged `freesbc` user, with `CAP_NET_BIND_SERVICE` for listen ports below 1024 (such as `wss: 443`), `RuntimeDirectory=freesbc` (`RuntimeDirectoryMode=0750`) and a read-only filesystem. FreeSBC writes no files except its local control socket in `/run/freesbc`; logs go to stderr, so to the journal. A unit file without `RuntimeDirectory=freesbc` leaves it running without a control socket, with a warning in the log.
+The linux archives hold `freesbc.service` ([`packaging/freesbc.service`](../packaging/freesbc.service)), a systemd unit that runs FreeSBC as the unprivileged `freesbc` user, with `CAP_NET_BIND_SERVICE` for listen ports below 1024 (such as `wss: 443`), `RuntimeDirectory=freesbc` (`RuntimeDirectoryMode=0750`), `FREESBC_CONTROL_SOCKET=/run/freesbc/control.sock` and a read-only filesystem. FreeSBC writes no files except its local control socket in `/run/freesbc`; logs go to stderr, so to the journal. The unit names the socket path because systemd 219 (CentOS 7) does not pass `$RUNTIME_DIRECTORY` to the service. A copy of the unit for a second instance, or a drop-in that replaces `RuntimeDirectory=`, must change that path too. A unit without a writable socket path leaves FreeSBC running without a control socket, with the warning `cannot bind control socket` in the log.
 
 The [install script](#install-script) does the first four steps below (the user, the binary, the unit and `/etc/freesbc`). By hand, as root, from the unpacked archive:
 
@@ -272,7 +272,7 @@ What a restart loses (all of it is in memory): client bindings (a client that ho
 
 The commands below talk to the running process over its local control socket ([cli.md](cli.md#commands-that-ask-the-running-process)). They need root or the service user, and no `admin:` section or password.
 
-**Upgrading from v0.9.7 or older:** that process has no control socket, so `freesbc drain` cannot reach it although the binary on disk is already new. Drain and restart it by the procedure in the `docs/install.md` of the running version's tag.
+**Upgrading from v0.9.7 or older:** that process has no control socket, so `freesbc drain` cannot reach it although the binary on disk is already new. Drain and restart it by the procedure in the `docs/install.md` of the running version's tag. v0.9.8 to v0.10.0 on systemd 219 (CentOS 7) has none either, unless `FREESBC_CONTROL_SOCKET` was set for it, and the new unit helps only after the restart: with an `admin:` section, drain it over the HTTP API (`POST /api/drain`) by the [procedure of v0.9.7](https://github.com/rasonyang/freesbc/blob/v0.9.7/docs/install.md#restart-and-upgrade-on-one-node).
 
 **Upgrading from v0.9.9 or older with Asterisk:** the person must check the switch, because the upgrade does not change it. The Asterisk example of those releases lets a client that sends the name of a carrier endpoint as its `From` user skip digest authentication. If phones or browsers connect, every endpoint without `auth=` in `pjsip.conf` needs `identify_by=header`; the other conditions are in [Switch-side requirements](edge.md#switch-side-requirements). A coding agent asks which switch it is if it does not know, tells the person this before the upgrade and again in its final report, and leaves the change on the switch to them.
 

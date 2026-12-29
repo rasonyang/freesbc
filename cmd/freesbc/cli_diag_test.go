@@ -151,6 +151,7 @@ func TestDiagNoProcess(t *testing.T) {
 	cfg := diagFile(t, edgeConfig)
 	res, env, _ := runDiag(t, "-c", cfg)
 	wantFindings(t, res, "critical not_running")
+	wantNoSocketText(t, res.Findings.Items[0].Message, res.Findings.Items[0].Hint)
 	if res.RuntimePart != app.DiagRuntimeMissing || res.Runtime != nil || strings.Contains(string(env.Result), `"runtime":`) {
 		t.Errorf("%s", env.Result)
 	}

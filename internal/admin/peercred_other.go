@@ -23,7 +23,6 @@ func listenUnix0600(string) (*net.UnixListener, error) {
 	return nil, errors.New("control socket unsupported on this platform")
 }
 
-func isConnRefused(error) bool            { return false }
-func isDialPermErr(err error) bool        { return errors.Is(err, os.ErrPermission) }
-func isDialNotRunningErr(err error) bool  { return errors.Is(err, os.ErrNotExist) }
-func isBindReadOnlyOrPerm(err error) bool { return errors.Is(err, os.ErrPermission) }
+func isConnRefused(error) bool           { return false }
+func isDialPermErr(err error) bool       { return errors.Is(err, os.ErrPermission) }
+func isDialNotRunningErr(err error) bool { return errors.Is(err, os.ErrNotExist) }

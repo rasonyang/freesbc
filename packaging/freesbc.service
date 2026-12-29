@@ -36,9 +36,13 @@ LimitNOFILE=65536
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 
-# Local control socket directory (/run/freesbc/control.sock).
+# Local control socket and its directory. The path is named here because
+# systemd 219 (CentOS 7) does not export $RUNTIME_DIRECTORY to the service.
+# In a copy of this unit for a second instance, or in a drop-in that replaces
+# RuntimeDirectory=, change both names together.
 RuntimeDirectory=freesbc
 RuntimeDirectoryMode=0750
+Environment=FREESBC_CONTROL_SOCKET=/run/freesbc/control.sock
 
 # Hardening. The process writes no files except the local control socket in
 # /run/freesbc: logs go to stderr (journald), and it only reads the config,

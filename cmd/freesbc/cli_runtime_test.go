@@ -288,6 +288,36 @@ func TestRuntimeCommandsWithNoProcess(t *testing.T) {
 	} {
 		code, env := runRuntime(t, sock, cfg, args...)
 		wantError(t, code, env, ExitUnreachable, "not_running")
+		wantNoSocketText(t, env.Errors[0].Message, env.Errors[0].Hint)
+	}
+}
+
+// With the socket off for the caller no path was tried, so the hint is the way
+// to name one.
+func TestRuntimeCommandsWithSocketOff(t *testing.T) {
+	t.Setenv("FREESBC_CONTROL_SOCKET", "off")
+	cfg := writeFile(t, t.TempDir(), "freesbc.yaml", "x: 1\n")
+	for _, name := range []string{"status", "reload", "drain", "calls", "registrations", "bans"} {
+		code, env := runJSONCode(t, name, "-c", cfg)
+		wantError(t, code, env, ExitUnreachable, "not_running")
+		if h := env.Errors[0].Hint; h != "pass --socket PATH" {
+			t.Errorf("%s: hint = %q", name, h)
+		}
+	}
+}
+
+// wantNoSocketText checks the texts of not_running: they say that no socket
+// answered, not that the process is stopped, name the two cases of a healthy
+// process without one, and point to the log.
+func wantNoSocketText(t *testing.T, message, hint string) {
+	t.Helper()
+	if !strings.Contains(message, "no control socket answers") || strings.Contains(message, "not running") {
+		t.Errorf("message = %q", message)
+	}
+	for _, want := range []string{"v0.9.7", "cannot bind control socket", "the log says why"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("hint lacks %q: %q", want, hint)
+		}
 	}
 }
 
@@ -889,6 +919,13 @@ func TestApplyReachesNoProcess(t *testing.T) {
 		for _, value := range []string{"2h", "1h"} {
 			code, env := runRuntime(t, tc.sock, cfg, "config", "set", "shield.ban="+value, "--apply")
 			wantError(t, code, env, ExitUnreachable, tc.code)
+			hint := env.Errors[0].Hint
+			if !strings.Contains(hint, "nothing was written") || !strings.Contains(hint, "without --apply") {
+				t.Errorf("%s: hint = %q", tc.code, hint)
+			}
+			if tc.code == "not_running" {
+				wantNoSocketText(t, env.Errors[0].Message, hint)
+			}
 			if fileText(t, cfg) != before {
 				t.Fatal("the file changed")
 			}
@@ -1030,7 +1067,7 @@ func TestApplyProcessLostAfterWrite(t *testing.T) {
 			if d := time.Since(start); d > 5*time.Second {
 				t.Errorf("took %s with --apply-timeout 500ms", d)
 			}
-			want := map[string]string{"stopped": "not running", "replaced": "other.yaml", "silent": "no response"}[mode]
+			want := map[string]string{"stopped": "no control socket answers", "replaced": "other.yaml", "silent": "no response"}[mode]
 			if !strings.Contains(env.Errors[0].Message, want) {
 				t.Errorf("message = %q, want %q", env.Errors[0].Message, want)
 			}
