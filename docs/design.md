@@ -91,6 +91,7 @@ sipgo is upgraded or downgraded:
 - `installHEPTracer` (`internal/edge/hepmirror.go`): the HEP mirror taps outbound messages through sipgo's global `sip.SIPDebugTracer`, so nothing else may install a second tracer (§7.1b).
 - `provTable` (`internal/edge/prov.go`): replays INVITE provisionals sipgo drops when a final overtakes them (§7.7).
 - `listener.Serve` (`internal/edge/edge.go`): listeners bypass sipgo's `ListenAndServe*` helpers and are served through its `Serve*` methods (§4.3).
+- `streamConn.readWS` and `streamConn.readFragments` (`internal/edge/stream.go`) present each binary or fragmented message as one text frame. sipgo's `WSConnection.Read` discards binary frames and can join a first fragment to the next message. `wsFramer.feed` accounts for empty and all-NUL reads that `TransportWS.readConnection` skips before the filter (§7.1a).
 - `streamConn.writeWS` (`internal/edge/wsping.go`): gates WS frame writes, because sipgo writes a frame's header and payload as two unlocked writes (§7.1a).
 - `Server.answerCRLFPing` (`internal/edge/wsping.go`): answers a double CRLF on ws and wss, which sipgo only discards there (on tcp and tls it sends the CRLF itself), and finds the connection in sipgo's pool, as a `sip.WSConnection` around the `streamConn` (§7.1a).
 - `sipgoHandler` (`internal/edge/sipgolog.go`): rewrites or drops sipgo log records that a remote peer can trigger or that carry its bytes (§7.1).
@@ -774,25 +775,35 @@ Every timeout is in §15.2, every refuse and close reason in §13.1.
 - **Carrier connections**, dialed or accepted from a carrier source, count
   against `streamMaxCarrierConns` (1024) instead of `streamMaxConns`, so public
   junk filling the 10000 cannot block a carrier call.
-- **Message bounds.** `streamConn.Read` feeds the bytes to a framer that only
-  follows message boundaries (`sipFramer`, `wsFramer`); sipgo still parses. A
+- **Message bounds.** `streamConn.Read` feeds the bytes to a framer that
+  follows message boundaries (`sipFramer`, `wsFramer`). sipgo still parses. A
   message over `fsip.MaxReadSize`, or a `Content-Length` that is not a number or
   disagrees with a second one, closes the connection. On tcp/tls each message
   that starts and each keep-alive read costs a rate token, and an empty bucket
-  closes the connection rather than dropping a chunk. On ws/wss the read filter
-  charges one token per message read, but sipgo reads every frame of a
-  fragmented message, and steps over control frames, inside one read, so
-  `wsFramer` also charges each continuation and control frame.
+  closes the connection rather than dropping a chunk.
+- **WebSocket input.** Both text and binary messages carry SIP (RFC 7118 §4.2).
+  For a single binary frame, `streamConn.readWS` changes only the opcode to
+  text before sipgo sees the first byte. For fragmented text or binary,
+  `streamConn.readFragments` uses gobwas/ws to read through the final
+  continuation under one size limit and one deadline. It hands sipgo one
+  masked text frame containing the combined payload. The next message stays
+  separate. FreeSBC still sends text.
+- **WebSocket accounting.** The read filter checks the ban and charges one
+  token per message, including a CRLF keep-alive. `streamConn.charge` covers
+  each continuation and control frame, including controls between fragments,
+  and empty or all-NUL messages that sipgo skips before the filter. It closes
+  the connection on a ban or an empty bucket.
 - **Deadlines.** While a message is arriving the read deadline runs from its
   first byte (`streamMessageTimeout`) and later bytes do not reset it, so a
   client trickling a header cannot hold the connection. Between messages it is
   `streamIdleTimeout`; when it expires the connection is closed unless it is in
   use (`streamBusy`): a live registration made over it, a dialog routed to it,
   or a carrier source. A registered flow is therefore never reaped for being
-  quiet. Keep-alive bytes do not defer the idle close, nor does a text frame of
-  nothing but CR and LF, which `wsFramer` does not report as a message. Every
-  write has a deadline (`streamWriteTimeout`), so a client that stops reading
-  cannot pin a transaction goroutine. A policy close returns `io.EOF` to sipgo.
+  quiet. Keep-alive bytes do not defer the idle close. On ws and wss,
+  `wsFramer` ignores NUL, CR and LF when looking for the start of a message
+  in either a text or a binary frame. Every write has a deadline
+  (`streamWriteTimeout`), so a client that stops reading cannot pin a
+  transaction goroutine. A policy close returns `io.EOF` to sipgo.
 - **WebSocket keep-alive** (`wsping.go`). A vanished browser leaves a half-open
   connection that the idle timeout spares while it holds a binding, so the
   switch would keep ringing a dead agent. Every accepted ws and wss connection

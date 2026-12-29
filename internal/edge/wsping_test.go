@@ -91,9 +91,9 @@ func (p *wsPeer) send(op ws.OpCode, payload []byte) error {
 
 // request sends a SIP request and returns the status line of the next
 // message the proxy sends.
-func (p *wsPeer) request(t *testing.T, msg string) string {
+func (p *wsPeer) request(t *testing.T, op ws.OpCode, msg string) string {
 	t.Helper()
-	if err := p.send(ws.OpText, []byte(msg)); err != nil {
+	if err := p.send(op, []byte(msg)); err != nil {
 		t.Fatalf("send: %v", err)
 	}
 	select {
@@ -115,7 +115,7 @@ func (p *wsPeer) register(t *testing.T, h *harness) {
 
 func (p *wsPeer) registerOver(t *testing.T, h *harness, transport string) {
 	t.Helper()
-	if st := p.request(t, rawRegister(transport)); !strings.Contains(st, "200") {
+	if st := p.request(t, ws.OpText, rawRegister(transport)); !strings.Contains(st, "200") {
 		t.Fatalf("REGISTER: %q", st)
 	}
 	waitFor(t, 3*time.Second, "the binding", func() bool { return h.srv.loc.Count() == 1 })
@@ -139,7 +139,7 @@ func TestWSPingAnsweredKeepsConnection(t *testing.T) {
 	if n := h.srv.metrics.Snapshot().StreamClosed["no_pong"]; n != 0 {
 		t.Fatalf("no_pong closes = %d, want 0", n)
 	}
-	if st := p.request(t, probeMsg("ws", 1, 0)); !strings.Contains(st, "481") {
+	if st := p.request(t, ws.OpText, probeMsg("ws", 1, 0)); !strings.Contains(st, "481") {
 		t.Fatalf("probe after the pings: %q, want 481", st)
 	}
 
@@ -189,7 +189,7 @@ func pipeWSConn(t *testing.T, h *harness, lim streamLimits) (c *streamConn, cli 
 	h.srv.metrics.StreamConnOpened("ws")
 	c = &streamConn{Conn: srv, l: &streamListener{s: h.srv, transport: "ws"}, ap: ap,
 		remote: ap.String(), lim: lim, slotIP: ap.Addr(), out: newWSOut()}
-	c.fr = &wsFramer{max: int64(lim.maxMessage), pongs: &c.out.pongs}
+	c.fr = &wsFramer{max: int64(lim.maxMessage), pongs: &c.out.pongs, wire: srv}
 	t.Cleanup(func() { _ = c.Close(); _ = cli.Close() })
 	return c, cli
 }
@@ -584,6 +584,219 @@ func serverConn(t *testing.T, h *harness, tr string, p *wsPeer) (*sip.WSConnecti
 	_, _ = c.TryClose()
 	wsc := c.(*sip.WSConnection)
 	return wsc, wsc.Conn.(*streamConn)
+}
+
+// The connection and the binary REGISTER use one token each. The answer
+// comes back as text (the only data frames wsPeer.read delivers).
+func TestWSBinaryRegister(t *testing.T) {
+	overWSAndWSS(t, streamOpts{}, func(t *testing.T, h *harness, tr string) {
+		auditReplaceConfig(h, func(c *config.Config) { c.Shield.RateLimit = "2/h" })
+		p := dialWSPeerOver(t, h, tr)
+		if st := p.request(t, ws.OpBinary, rawRegister(tr)); !strings.HasPrefix(st, "SIP/2.0 200") {
+			t.Fatalf("binary REGISTER: %q", st)
+		}
+		waitFor(t, 3*time.Second, "the binding", func() bool { return h.srv.loc.Count() == 1 })
+		p.text(t, crlfPing)
+		waitFor(t, 3*time.Second, "the next frame to be rate limited", func() bool { return h.rateDrops() == 1 })
+	})
+}
+
+func clientFrame(op ws.OpCode, fin bool, payload string) []byte {
+	return ws.MustCompileFrame(ws.MaskFrame(ws.NewFrame(op, fin, []byte(payload))))
+}
+
+// Exercise sipgo's own reader with a split header, an empty first fragment,
+// different masks and bytes that need not be UTF-8 (RFC 7118 §4.2).
+func TestWSBinaryPayload(t *testing.T) {
+	h := startStreamHarness(t, streamOpts{ws: true})
+	c, cli := pipeWSConn(t, h, h.srv.streamLim)
+	const upgrade = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+	const body = "\xff\x00\x82\xfe"
+	go func() {
+		defer cli.Close()
+		first := clientFrame(ws.OpBinary, false, "")
+		// The first header byte arrives with the HTTP request.
+		_, _ = cli.Write(append([]byte(upgrade), first[0]))
+		_, _ = cli.Write(first[1:])
+		_, _ = cli.Write(clientFrame(ws.OpContinuation, false, body[:1]))
+		_, _ = cli.Write(clientFrame(ws.OpContinuation, true, body[1:]))
+		next := clientFrame(ws.OpBinary, true, body)
+		_, _ = cli.Write(next[:1])
+		_, _ = cli.Write(next[1:])
+	}()
+	if !c.readUpgrade() {
+		t.Fatal("upgrade not read")
+	}
+	if _, err := io.ReadFull(c, make([]byte, len(upgrade))); err != nil {
+		t.Fatal(err)
+	}
+	reader := &sip.WSConnection{Conn: c}
+	buf := make([]byte, 64)
+	for i := range 2 {
+		n, err := reader.Read(buf)
+		if err != nil || string(buf[:n]) != body {
+			t.Fatalf("message %d: %x, %v; want %x", i, buf[:n], err, body)
+		}
+	}
+}
+
+// The REGISTER must reach sipgo in full without waiting for another message.
+// The connection, three fragments and the interleaved pong cost five tokens.
+func TestWSFragmentedRegister(t *testing.T) {
+	for name, op := range map[string]ws.OpCode{"binary": ws.OpBinary, "text": ws.OpText} {
+		t.Run(name, func(t *testing.T) {
+			overWSAndWSS(t, streamOpts{}, func(t *testing.T, h *harness, tr string) {
+				auditReplaceConfig(h, func(c *config.Config) { c.Shield.RateLimit = "5/h" })
+				p := dialWSPeerOver(t, h, tr)
+				msg := rawRegister(tr)
+				in := clientFrame(op, false, msg[:3])
+				in = append(in, clientFrame(ws.OpPong, true, "pong")...)
+				in = append(in, clientFrame(ws.OpContinuation, false, msg[3:17])...)
+				in = append(in, clientFrame(ws.OpContinuation, true, msg[17:])...)
+				if _, err := p.c.Write(in); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case m := <-p.msgs:
+					if !strings.HasPrefix(m, "SIP/2.0 200") {
+						t.Fatalf("fragmented REGISTER: %.60q", m)
+					}
+				case <-p.closed:
+					t.Fatal("connection closed before the answer")
+				case <-time.After(3 * time.Second):
+					t.Fatal("no answer to fragmented REGISTER")
+				}
+				waitFor(t, 3*time.Second, "the binding", func() bool { return h.srv.loc.Count() == 1 })
+				_, c := serverConn(t, h, tr, p)
+				if got := c.out.pongs.Load(); got != 1 {
+					t.Errorf("interleaved pongs = %d, want 1", got)
+				}
+				p.text(t, crlfPing)
+				waitFor(t, 3*time.Second, "the next frame to be rate limited", func() bool { return h.rateDrops() == 1 })
+			})
+		})
+	}
+}
+
+// A fragmented binary message and the next text REGISTER are independent
+// even when all three frames arrive in one write.
+func TestWSRegisterAfterFragmentedBinary(t *testing.T) {
+	overWSAndWSS(t, streamOpts{}, func(t *testing.T, h *harness, tr string) {
+		p := dialWSPeerOver(t, h, tr)
+		probe := probeMsg(tr, 1, 0)
+		in := clientFrame(ws.OpBinary, false, probe[:3])
+		in = append(in, clientFrame(ws.OpContinuation, true, probe[3:])...)
+		in = append(in, clientFrame(ws.OpText, true, rawRegister(tr))...)
+		if _, err := p.c.Write(in); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, 3*time.Second, "the following REGISTER to bind", func() bool { return h.srv.loc.Count() == 1 })
+		want := map[string]bool{"481": true, "200": true}
+		for len(want) > 0 {
+			select {
+			case m := <-p.msgs:
+				fields := strings.Fields(m)
+				if len(fields) < 2 || !want[fields[1]] {
+					t.Fatalf("unexpected answer: %.60q", m)
+				}
+				delete(want, fields[1])
+			case <-time.After(3 * time.Second):
+				t.Fatalf("missing answers: %v", want)
+			}
+		}
+	})
+}
+
+// The bound applies across fragments. A missing continuation times out
+// even if the opening fragment ended exactly on a frame boundary.
+func TestWSFragmentBounds(t *testing.T) {
+	for _, why := range []string{"oversize", "slow"} {
+		t.Run(why, func(t *testing.T) {
+			o := streamOpts{tune: func(l *streamLimits) {
+				l.maxMessage = 32
+				l.message = 250 * time.Millisecond
+			}}
+			overWSAndWSS(t, o, func(t *testing.T, h *harness, tr string) {
+				p := dialWSPeerOver(t, h, tr)
+				in := clientFrame(ws.OpBinary, false, strings.Repeat("x", 20))
+				if why == "oversize" {
+					in = append(in, clientFrame(ws.OpContinuation, true, strings.Repeat("y", 13))...)
+				}
+				if _, err := p.c.Write(in); err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, 3*time.Second, why+" close", func() bool {
+					return h.srv.metrics.Snapshot().StreamClosed[why] == 1
+				})
+			})
+		})
+	}
+}
+
+// Each frame costs one token and meets the ban check, but none of these
+// payloads is a SIP message that can keep an unused connection open.
+func TestWSNonSIPFrames(t *testing.T) {
+	for name, tc := range map[string]struct {
+		op      ws.OpCode
+		payload string
+		pongs   int
+	}{
+		"binary CRLF": {ws.OpBinary, crlfPing, 4},
+		"binary NUL":  {ws.OpBinary, "\x00\x00", 0},
+		"text NUL":    {ws.OpText, "\x00\x00", 0},
+	} {
+		t.Run(name+"/rate", func(t *testing.T) {
+			overWSAndWSS(t, streamOpts{}, func(t *testing.T, h *harness, tr string) {
+				auditReplaceConfig(h, func(c *config.Config) { c.Shield.RateLimit = "6/h per_ip" })
+				p := dialWSPeerOver(t, h, tr)
+				for range 4 {
+					if err := p.send(tc.op, []byte(tc.payload)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// The connection and four frames leave just enough for the probe.
+				if got := p.pongsBefore(t, tr, 1); got != tc.pongs {
+					t.Errorf("pongs = %d, want %d", got, tc.pongs)
+				}
+				if err := p.send(tc.op, []byte(tc.payload)); err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, 3*time.Second, "a rate drop", func() bool { return h.rateDrops() == 1 })
+			})
+		})
+		t.Run(name+"/idle", func(t *testing.T) {
+			o := streamOpts{tune: func(l *streamLimits) { l.idle = 250 * time.Millisecond }}
+			overWSAndWSS(t, o, func(t *testing.T, h *harness, tr string) {
+				p := dialWSPeerOver(t, h, tr)
+				idle := h.srv.streamLim.idle
+				for end := time.Now().Add(8 * idle); h.srv.metrics.Snapshot().StreamClosed["idle"] == 0; time.Sleep(idle / 4) {
+					if time.Now().After(end) {
+						t.Fatal("no idle close")
+					}
+					_ = p.send(tc.op, []byte(tc.payload))
+				}
+			})
+		})
+		t.Run(name+"/ban", func(t *testing.T) {
+			overWSAndWSS(t, streamOpts{}, func(t *testing.T, h *harness, tr string) {
+				p := dialWSPeerOver(t, h, tr)
+				p.expectPong(t)
+				src := netip.MustParseAddrPort(p.c.LocalAddr().String())
+				h.srv.shield.CheckScanner(src, "friendly-scanner", tr)
+				if err := p.send(tc.op, []byte(tc.payload)); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-p.closed:
+				case <-time.After(3 * time.Second):
+					t.Fatal("a banned source kept its connection")
+				}
+				if len(p.msgs) != 0 || h.srv.ShieldStats().DropsByReason["banned"] != 1 {
+					t.Fatal("expected a silent ban drop")
+				}
+			})
+		})
+	}
 }
 
 // A message of exactly a double CRLF gets exactly one CRLF back, registered
