@@ -27,7 +27,8 @@ func hashPasswordCLI(ctx *cliCtx) int {
 		return ExitOK
 	}
 	if len(ctx.Args) > 0 {
-		fmt.Fprintf(ctx.Stderr, "freesbc hash-password: unexpected argument %q (the password is read from the terminal or stdin, never an argument)\n\n%s", ctx.Args[0], buildUsage())
+		// The argument is not repeated: it is most likely the password.
+		fmt.Fprintf(ctx.Stderr, "freesbc hash-password: unexpected argument (the password is read from the terminal or stdin, never an argument)\n\n%s", buildUsage())
 		return ExitUsage
 	}
 	var readPass func() ([]byte, error)
