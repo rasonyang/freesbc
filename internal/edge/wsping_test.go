@@ -720,7 +720,9 @@ func TestWSFragmentBounds(t *testing.T) {
 				p := dialWSPeerOver(t, h, tr)
 				in := clientFrame(ws.OpBinary, false, strings.Repeat("x", 20))
 				if why == "oversize" {
-					in = append(in, clientFrame(ws.OpContinuation, true, strings.Repeat("y", 13))...)
+					// Leave FIN clear so readFragments must reject the message
+					// before wsFramer can check the reassembled frame.
+					in = append(in, clientFrame(ws.OpContinuation, false, strings.Repeat("y", 13))...)
 				}
 				if _, err := p.c.Write(in); err != nil {
 					t.Fatal(err)

@@ -3352,7 +3352,7 @@ Rows marked (config) are config keys; every other timer is a code constant.
 | `udpServingTimeout` (`edge.go`) | 5 s | startup: every UDP listener pooled by sipgo before `ready` closes (§4.3) |
 | `streamHandshakeTimeout` (`stream.go`) | 10 s | a new connection's TLS handshake and HTTP upgrade request, and the dial plus handshake of a connection FreeSBC opens to a tcp/tls carrier |
 | `streamIdleTimeout` | 60 s | a stream connection silent this long and in no use (no binding, dialog or carrier source) is closed |
-| `streamMessageTimeout` | 15 s from the message's first byte | one SIP message or WebSocket frame must arrive complete (slow-loris guard) |
+| `streamMessageTimeout` | 15 s from the message's first byte | one SIP or WebSocket message must arrive complete, including all fragments and the gaps between them (slow-loris guard) |
 | `streamWriteTimeout` | 10 s | one write to a stream client |
 | `wsPingInterval` / `wsPongTimeout` (`stream.go`) | 30 s / 10 s | a ws/wss connection is pinged and closed when no pong follows, whatever it carries |
 | `streamMaxConnsPerIP` / `streamMaxConns` / `streamMaxCarrierConns` | 256 / 10000 / 1024 | open stream connections per source (an IPv6 /64), in all for public sources, and in all to and from carriers, which do not count against the 10000 |
