@@ -35,7 +35,9 @@ func hashPasswordCLI(ctx *cliCtx) int {
 	if stdinIsTerminal(ctx.Stdin) {
 		if f, ok := ctx.Stdin.(*os.File); ok {
 			fd := int(f.Fd())
-			readPass = func() ([]byte, error) { return term.ReadPassword(fd) }
+			readPass = func() ([]byte, error) {
+				return readHiddenPassword(fd, func() ([]byte, error) { return term.ReadPassword(fd) })
+			}
 		}
 	}
 	return hashPassword(ctx.Stdin, ctx.Stdout, ctx.Stderr, readPass)
