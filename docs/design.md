@@ -1236,9 +1236,9 @@ re-INVITE, BYE, INFO or NOTIFY still needs a confirmed record.
   following, for a far end whose 183 and 200 carry different To tags.
 - `relayInviteResponse` (`invite_leg.go`) never negotiates a final of 300 or
   above (its body is dropped and its own status is relayed) or a 1xx whose
-  `Content-Type` is not `application/sdp` (its body is dropped and the
-  transaction continues); a 2xx and a 1xx with `application/sdp` still go to
-  `forkAnswer`.
+  `Content-Type` is present and is not `application/sdp` (its body is dropped
+  and the transaction continues). A 1xx with a body and no `Content-Type`
+  still goes to negotiation, as does a 2xx and a 1xx with `application/sdp`.
 
 ```mermaid
 stateDiagram-v2
@@ -1679,10 +1679,12 @@ response to a MESSAGE or REFER is rewritten to name FreeSBC.
    is allocated. One that cannot be rebuilt (no relayable codec, a browser
    re-offer without `a=rtcp-mux`) is **488**.
 4. A final of 300 or above is never negotiated: its body is dropped and its own
-   status is relayed. A 1xx whose `Content-Type` is not `application/sdp` has
-   its body dropped and the transaction continues. The first remaining
-   body-bearing response of **this transaction** (a 1xx with `application/sdp`
-   or a 2xx) is rebuilt as an answer, and later ones repeat **that** body,
+   status is relayed. A 1xx whose `Content-Type` is present and is not
+   `application/sdp` has its body dropped and the transaction continues. A 1xx
+   with a body and no `Content-Type` is negotiated. The first remaining
+   body-bearing response of **this transaction** (a 1xx with `application/sdp`,
+   a 1xx with a body and no `Content-Type`, or a 2xx) is rebuilt as an answer,
+   and later ones repeat **that** body,
    never another re-INVITE's, so crossing re-INVITEs from both sides (glare)
    each keep their own plane's answer.
 5. On the **2xx** the anchor follows the exchange (`moveMedia`, RFC 3264

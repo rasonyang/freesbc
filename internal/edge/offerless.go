@@ -328,3 +328,10 @@ func isSDPBody(m fsip.Editable) bool {
 	}
 	return false
 }
+
+// provisionalNonSDP reports a 1xx body that must not be negotiated: the
+// Content-Type is present and is not application/sdp. A missing header is
+// left for negotiation, matching a peer that omits it.
+func provisionalNonSDP(res *sip.Response) bool {
+	return res.StatusCode < 200 && len(res.Body()) > 0 && res.GetHeader("Content-Type") != nil && !isSDPBody(res)
+}

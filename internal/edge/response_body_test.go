@@ -349,3 +349,106 @@ func TestInviteNonSDPProvisionalRelayed(t *testing.T) {
 		r.end(t)
 	})
 }
+
+func assertRelayedSDP(t *testing.T, what string, res *sip.Response) {
+	t.Helper()
+	if len(res.Body()) == 0 || !strings.Contains(string(res.Body()), "m=audio") {
+		t.Errorf("%s: body = %q, want SDP", what, res.Body())
+	}
+}
+
+// A 1xx with SDP and no Content-Type is still an answer. A missing header
+// must not strip the early body or turn the call into a 488.
+func TestInviteSDPProvisionalWithoutContentType(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body200 bool
+	}{{"200 without a body", false}, {"200 with SDP", true}} {
+		t.Run("INVITE/"+tc.name, func(t *testing.T) {
+			h := startHarness(t, false)
+			phone := newUDPClient(t)
+			h.fs.setInviteHook(func(req *sip.Request, tx sip.ServerTransaction) bool {
+				_ = tx.Respond(responseWithBody(req, 183, "Session Progress", "", sdpWith(h.fs.rtpPort, "sendrecv")))
+				time.Sleep(300 * time.Millisecond)
+				var ok *sip.Response
+				if tc.body200 {
+					ok = sdpResponse(h.fs, req, 200)
+					ok.Reason = "OK"
+				} else {
+					ok = sip.NewResponseFromRequest(req, 200, "OK", nil)
+				}
+				ok.AppendHeader(&sip.ContactHeader{Address: sip.Uri{User: "gw", Host: hostOf(h.fs.addr), Port: portOf(h.fs.addr)}})
+				_ = tx.Respond(ok)
+				return true
+			})
+			inv := phone.buildInvite("1001", "2002", "example.com", phoneOfferSDP(freePort(t)))
+			call := phoneUAC(t, h, phone, inv)
+			var saw183 bool
+			var final *sip.Response
+			for final == nil {
+				res := call.next(t, 3*time.Second)
+				switch {
+				case res.StatusCode == 100:
+				case res.StatusCode == 183:
+					saw183 = true
+					assertRelayedSDP(t, "183 to INVITE", res)
+				case res.StatusCode >= 200:
+					final = res
+				}
+			}
+			if !saw183 {
+				t.Error("never saw 183 Session Progress")
+			}
+			if final.StatusCode != 200 {
+				t.Fatalf("final = %d, want 200", final.StatusCode)
+			}
+			assertRelayedSDP(t, "200 to INVITE", final)
+			if n := len(h.fs.received(sip.CANCEL)); n != 0 {
+				t.Errorf("the switch saw %d CANCEL(s), want 0", n)
+			}
+			phoneAck(t, h, phone, inv, final, "")
+			if r := phone.do(t, buildBye(phone, inv, final), h.publicUDP); r.StatusCode != 200 {
+				t.Errorf("BYE: got %d, want 200", r.StatusCode)
+			}
+			waitForRelease(t, h)
+		})
+	}
+
+	t.Run("re-INVITE", func(t *testing.T) {
+		r := startUpdRig(t)
+		c := switchCancelRig(r.h, r.h.fs)
+		c.onFar(func(req *sip.Request, tx sip.ServerTransaction) {
+			_ = tx.Respond(responseWithBody(req, 183, "Session Progress", "", sdpWith(r.h.fs.rtpPort, "sendrecv")))
+			time.Sleep(300 * time.Millisecond)
+			_ = tx.Respond(c.far2xx(req, sdpWith(r.h.fs.rtpPort, "sendrecv")))
+		})
+		req := r.phoneRequest(sip.INVITE, 2, movingOffer(t))
+		call := phoneUAC(t, r.h, r.phone, req)
+		var saw183 bool
+		var final *sip.Response
+		for final == nil {
+			res := call.next(t, 3*time.Second)
+			switch {
+			case res.StatusCode == 100:
+			case res.StatusCode == 183:
+				saw183 = true
+				assertRelayedSDP(t, "183 to re-INVITE", res)
+			case res.StatusCode >= 200:
+				final = res
+			}
+		}
+		if !saw183 {
+			t.Error("never saw 183 Session Progress")
+		}
+		if final.StatusCode != 200 {
+			t.Fatalf("final = %d, want 200", final.StatusCode)
+		}
+		assertRelayedSDP(t, "200 to re-INVITE", final)
+		if n := len(c.got(sip.CANCEL, 2)); n != 0 {
+			t.Errorf("the switch saw %d CANCEL(s), want 0", n)
+		}
+		phoneAck(t, r.h, r.phone, req, final, "")
+		waitReceived(t, r.h.fs, sip.ACK, 2)
+		r.end(t)
+	})
+}
