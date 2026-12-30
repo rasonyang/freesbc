@@ -30,7 +30,7 @@ FreeSWITCH version in your test notes.
   needed for T2 and T3.
 - **FreeSBC host** with a public address (here `203.0.113.7`) and a
   private one on the FreeSWITCH LAN (here `10.77.0.2`). Build with
-  `go build -o freesbc ./cmd/freesbc`.
+  `CGO_ENABLED=0 go build -o freesbc ./cmd/freesbc`.
 - **A WSS certificate the browser trusts.** A browser cannot click through
   a certificate warning on a WebSocket. Use a real certificate for the
   SBC's hostname, or in a lab a `mkcert` certificate whose CA is installed
