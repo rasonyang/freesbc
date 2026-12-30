@@ -310,6 +310,10 @@ func TestWebRTCSessionEndToEnd(t *testing.T) {
 		ice.WithNetworkTypes([]ice.NetworkType{ice.NetworkTypeUDP4}),
 		ice.WithCandidateTypes([]ice.CandidateType{ice.CandidateTypeHost}),
 		ice.WithIncludeLoopback(),
+		// Only where FreeSBC is. From another interface of the host, the
+		// source a packet arrives with need not be the one the browser sees:
+		// Docker's NAT rule rewrites 172.17.0.1 to the host's own address.
+		ice.WithIPFilter(func(ip net.IP) bool { return ip.Equal(net.IPv4(127, 0, 0, 1)) }),
 		ice.WithLoggerFactory(lf),
 	)
 	if err != nil {
