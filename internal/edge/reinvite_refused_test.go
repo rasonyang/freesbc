@@ -160,13 +160,15 @@ func TestReInviteRefusedProvisionalOneFinal(t *testing.T) {
 }
 
 // A final with an unusable body leaves nothing to CANCEL: a 2xx is ACKed and
-// ends the call on both sides, any other only refuses the re-INVITE.
+// ends the call on both sides, any other is relayed without its body and only
+// refuses the re-INVITE.
 func TestReInviteRefusedFinalIsNotCancelled(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		code   int
 		reason string
-	}{{"2xx", 200, "OK"}, {"non-2xx", 486, "Busy Here"}} {
+		want   int
+	}{{"2xx", 200, "OK", 488}, {"non-2xx", 486, "Busy Here", 486}} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := startUpdRig(t)
 			c := switchCancelRig(r.h, r.h.fs)
@@ -182,13 +184,13 @@ func TestReInviteRefusedFinalIsNotCancelled(t *testing.T) {
 			p, conn, req := placedReInvite(t, r, movingOffer(t), func(p *placedTx, _ func()) {
 				p.beforeFinal = func() {
 					if !c.slotFree() {
-						t.Error("the offer slot was still held when the 488 went out")
+						t.Errorf("the offer slot was still held when the %d went out", tc.want)
 					}
 				}
 			})
 			_ = p.Receive(ackOnBranch(r, req))
-			if got := conn.finals(); len(got) != 1 || got[0] != 488 {
-				t.Errorf("finals at the phone = %v, want one 488", got)
+			if got := conn.finals(); len(got) != 1 || got[0] != tc.want {
+				t.Errorf("finals at the phone = %v, want one %d", got, tc.want)
 			}
 			if tc.code == 200 {
 				waitReceived(t, r.h.fs, sip.ACK, 2)

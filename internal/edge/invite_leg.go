@@ -152,7 +152,14 @@ func (s *Server) relayInviteResponse(l *inviteLeg, res *sip.Response) error {
 			// neither a carrier nor a client echoes that entry.
 			s.addPrivateRecordRoute(out)
 		}
-		if len(res.Body()) > 0 || is2xx {
+		switch {
+		case res.StatusCode >= 300 || (res.StatusCode < 200 && len(res.Body()) > 0 && !isSDPBody(res)):
+			// A refusal or a 1xx whose body is not SDP carries no answer to
+			// negotiate; drop the body and keep its status.
+			if len(out.Body()) > 0 {
+				stripBody(out)
+			}
+		case len(res.Body()) > 0 || is2xx:
 			body, err := s.forkAnswer(l, res)
 			if err != nil {
 				return err

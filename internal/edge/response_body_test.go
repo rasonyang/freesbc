@@ -3,8 +3,11 @@ package edge
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emiago/sipgo/sip"
+
+	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
 // sdpResponse answers req with code and the fake switch's own SDP.
@@ -163,6 +166,186 @@ func TestRetransmittedACKRestatesAnswer(t *testing.T) {
 		if len(acks[1].Body()) == 0 || string(acks[1].Body()) != string(acks[2].Body()) {
 			t.Errorf("the retransmitted ACK carried a different answer:\n%s\n---\n%s", acks[1].Body(), acks[2].Body())
 		}
+		r.end(t)
+	})
+}
+
+func assertStrippedBody(t *testing.T, what string, res *sip.Response) {
+	t.Helper()
+	assertNoSDP(t, what, res)
+	if len(res.Body()) != 0 {
+		t.Errorf("%s: body = %q, want empty", what, res.Body())
+	}
+	if ct := res.GetHeader("Content-Type"); ct != nil {
+		t.Errorf("%s: Content-Type = %q, want removed", what, ct.Value())
+	}
+}
+
+func responseWithBody(req *sip.Request, code int, reason, ctype, body string) *sip.Response {
+	res := sip.NewResponseFromRequest(req, code, reason, []byte(body))
+	if ctype != "" {
+		res.AppendHeader(sip.NewHeader("Content-Type", ctype))
+	}
+	return res
+}
+
+// Issue #577: a refusal (3xx+) on an INVITE or re-INVITE is never negotiated
+// and is relayed with its own status and without its body, whether the body
+// is text/plain or application/sdp.
+func TestInviteRefusalBodyNotNegotiated(t *testing.T) {
+	cases := []struct {
+		name   string
+		code   int
+		reason string
+		ctype  string
+		body   string
+	}{
+		{"486 text", 486, "Busy Here", "text/plain", "busy"},
+		{"503 text", 503, "Service Unavailable", "text/plain", "overloaded"},
+		{"486 sdp", 486, "Busy Here", "application/sdp", unusableSDP},
+	}
+	for _, tc := range cases {
+		t.Run("INVITE/"+tc.name, func(t *testing.T) {
+			h := startHarness(t, false)
+			phone := newUDPClient(t)
+			h.fs.setInviteHook(func(req *sip.Request, tx sip.ServerTransaction) bool {
+				_ = tx.Respond(responseWithBody(req, tc.code, tc.reason, tc.ctype, tc.body))
+				return true
+			})
+			res := phone.do(t, phone.buildInvite("1001", "2002", "example.com", phoneOfferSDP(freePort(t))), h.publicUDP)
+			if res.StatusCode != tc.code {
+				t.Fatalf("got %d, want %d", res.StatusCode, tc.code)
+			}
+			assertStrippedBody(t, tc.name, res)
+			waitForRelease(t, h)
+		})
+	}
+
+	reCases := []struct {
+		name   string
+		code   int
+		reason string
+		ctype  string
+		body   string
+	}{
+		{"486 text", 486, "Busy Here", "text/plain", "busy"},
+		{"491 text", 491, "Request Pending", "text/plain", "glare"},
+		{"486 sdp", 486, "Busy Here", "application/sdp", unusableSDP},
+	}
+	for _, tc := range reCases {
+		t.Run("re-INVITE/"+tc.name, func(t *testing.T) {
+			r := startUpdRig(t)
+			c := switchCancelRig(r.h, r.h.fs)
+			c.d = waitForDialog(t, r.h, fsip.CallID(r.invite))
+			c.update = func(cseq uint32) int {
+				return r.phoneUpdate(t, cseq, sdpWith(udpPort(r.phoneRTP), "sendrecv")).StatusCode
+			}
+			c.end = func() { r.end(t) }
+			c.onFar(func(req *sip.Request, tx sip.ServerTransaction) {
+				_ = tx.Respond(responseWithBody(req, tc.code, tc.reason, tc.ctype, tc.body))
+			})
+			before := c.mediaState()
+			req := r.phoneRequest(sip.INVITE, 2, movingOffer(t))
+			req.SetDestination(r.h.publicUDP)
+			res := r.phone.do(t, req, r.h.publicUDP)
+			if res.StatusCode != tc.code {
+				t.Fatalf("got %d, want %d", res.StatusCode, tc.code)
+			}
+			assertStrippedBody(t, tc.name, res)
+			if n := len(c.got(sip.CANCEL, 2)); n != 0 {
+				t.Errorf("the switch saw %d CANCEL(s), want 0", n)
+			}
+			c.checkGoesOn(t, before, 0)
+		})
+	}
+}
+
+// Issue #577: a 1xx whose Content-Type is not application/sdp is relayed
+// without its body and the exchange completes when the 200 OK arrives.
+func TestInviteNonSDPProvisionalRelayed(t *testing.T) {
+	t.Run("INVITE", func(t *testing.T) {
+		h := startHarness(t, false)
+		phone := newUDPClient(t)
+		h.fs.setInviteHook(func(req *sip.Request, tx sip.ServerTransaction) bool {
+			_ = tx.Respond(responseWithBody(req, 180, "Ringing", "text/plain", "ringing"))
+			time.Sleep(300 * time.Millisecond)
+			ok := sdpResponse(h.fs, req, 200)
+			ok.Reason = "OK"
+			ok.AppendHeader(&sip.ContactHeader{Address: sip.Uri{User: "gw", Host: hostOf(h.fs.addr), Port: portOf(h.fs.addr)}})
+			_ = tx.Respond(ok)
+			return true
+		})
+		inv := phone.buildInvite("1001", "2002", "example.com", phoneOfferSDP(freePort(t)))
+		call := phoneUAC(t, h, phone, inv)
+		var saw180 bool
+		var final *sip.Response
+		for final == nil {
+			res := call.next(t, 3*time.Second)
+			switch {
+			case res.StatusCode == 100:
+			case res.StatusCode == 180:
+				saw180 = true
+				assertStrippedBody(t, "180 to INVITE", res)
+			case res.StatusCode >= 200:
+				final = res
+			}
+		}
+		if !saw180 {
+			t.Error("never saw 180 Ringing")
+		}
+		if final.StatusCode != 200 {
+			t.Fatalf("final = %d, want 200", final.StatusCode)
+		}
+		if len(final.Body()) == 0 || !isSDPBody(final) {
+			t.Errorf("200 OK missing rebuilt SDP body")
+		}
+		if n := len(h.fs.received(sip.CANCEL)); n != 0 {
+			t.Errorf("the switch saw %d CANCEL(s), want 0", n)
+		}
+		phoneAck(t, h, phone, inv, final, "")
+		if r := phone.do(t, buildBye(phone, inv, final), h.publicUDP); r.StatusCode != 200 {
+			t.Errorf("BYE: got %d, want 200", r.StatusCode)
+		}
+		waitForRelease(t, h)
+	})
+
+	t.Run("re-INVITE", func(t *testing.T) {
+		r := startUpdRig(t)
+		c := switchCancelRig(r.h, r.h.fs)
+		c.onFar(func(req *sip.Request, tx sip.ServerTransaction) {
+			_ = tx.Respond(responseWithBody(req, 180, "Ringing", "text/plain", "ringing"))
+			time.Sleep(300 * time.Millisecond)
+			_ = tx.Respond(c.far2xx(req, sdpWith(r.h.fs.rtpPort, "sendrecv")))
+		})
+		req := r.phoneRequest(sip.INVITE, 2, movingOffer(t))
+		call := phoneUAC(t, r.h, r.phone, req)
+		var saw180 bool
+		var final *sip.Response
+		for final == nil {
+			res := call.next(t, 3*time.Second)
+			switch {
+			case res.StatusCode == 100:
+			case res.StatusCode == 180:
+				saw180 = true
+				assertStrippedBody(t, "180 to re-INVITE", res)
+			case res.StatusCode >= 200:
+				final = res
+			}
+		}
+		if !saw180 {
+			t.Error("never saw 180 Ringing")
+		}
+		if final.StatusCode != 200 {
+			t.Fatalf("final = %d, want 200", final.StatusCode)
+		}
+		if len(final.Body()) == 0 || !isSDPBody(final) {
+			t.Errorf("200 OK missing rebuilt SDP body")
+		}
+		if n := len(c.got(sip.CANCEL, 2)); n != 0 {
+			t.Errorf("the switch saw %d CANCEL(s), want 0", n)
+		}
+		phoneAck(t, r.h, r.phone, req, final, "")
+		waitReceived(t, r.h.fs, sip.ACK, 2)
 		r.end(t)
 	})
 }

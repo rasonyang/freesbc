@@ -1216,10 +1216,7 @@ releases it). A re-INVITE CANCELled by its requester, abandoned at the
 backstop, or refused over a provisional answer that cannot be anchored holds it
 until `abandonReInvite` (`indialog.go`) returns, because the far end has the
 offer until the CANCEL takes effect: that is at most the 5 s of `sendCancel`
-plus `cancelDrain` (§7.8). When FreeSBC's 488 to a non-2xx final with an
-unusable body loses to that CANCEL, the slot had been freed for the 488 and is
-taken back before the CANCEL goes out, unless an UPDATE offer claimed it in
-between.
+plus `cancelDrain` (§7.8).
 
 **Forks (early dialogs).** While the record is early, every response is
 attributed to a fork by its To tag. An `earlyFork` (`dialog.go`) holds that
@@ -1237,6 +1234,11 @@ re-INVITE, BYE, INFO or NOTIFY still needs a confirmed record.
   `edge/media.go`).
 - A body-less 2xx on a fork that never answered reuses the answer the media is
   following, for a far end whose 183 and 200 carry different To tags.
+- `relayInviteResponse` (`invite_leg.go`) never negotiates a final of 300 or
+  above (its body is dropped and its own status is relayed) or a 1xx whose
+  `Content-Type` is not `application/sdp` (its body is dropped and the
+  transaction continues); a 2xx and a 1xx with `application/sdp` still go to
+  `forkAnswer`.
 
 ```mermaid
 stateDiagram-v2
@@ -1676,10 +1678,13 @@ response to a MESSAGE or REFER is rewritten to name FreeSBC.
 3. The offer is rebuilt against the session's **existing** anchor ports; nothing
    is allocated. One that cannot be rebuilt (no relayable codec, a browser
    re-offer without `a=rtcp-mux`) is **488**.
-4. The first body-bearing response of **this transaction** is rebuilt as an
-   answer, and later ones repeat **that** body, never another re-INVITE's, so
-   crossing re-INVITEs from both sides (glare) each keep their own plane's
-   answer.
+4. A final of 300 or above is never negotiated: its body is dropped and its own
+   status is relayed. A 1xx whose `Content-Type` is not `application/sdp` has
+   its body dropped and the transaction continues. The first remaining
+   body-bearing response of **this transaction** (a 1xx with `application/sdp`
+   or a 2xx) is rebuilt as an answer, and later ones repeat **that** body,
+   never another re-INVITE's, so crossing re-INVITEs from both sides (glare)
+   each keep their own plane's answer.
 5. On the **2xx** the anchor follows the exchange (`moveMedia`, RFC 3264
    §8.3.1-8.3.2), as soon as the 2xx has been sent (item 9). The latch is
    re-armed only for a side whose address actually moved: a hold or a

@@ -217,6 +217,14 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 					mu.Unlock()
 					return nil
 				}
+				if res.StatusCode >= 300 || (res.StatusCode < 200 && len(res.Body()) > 0 && !isSDPBody(res)) {
+					// A refusal or a 1xx whose body is not SDP carries no
+					// answer to negotiate; drop the body and keep its status.
+					if len(relayed.Body()) > 0 {
+						stripBody(relayed)
+					}
+					return nil
+				}
 				if len(res.Body()) > 0 && answer == nil {
 					reAnswer, parsedAnswer, err := s.rebuildInDialogAnswer(d, nil, parsed, res.Body(), from.plane)
 					if err != nil {
