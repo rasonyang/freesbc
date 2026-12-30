@@ -85,6 +85,9 @@ with `--apply` exit `5`; only `status`, `reload`, `drain` and such an edit exit
 `6`. `diag` reports the same codes
 as [findings](#freesbc-diag) and exits `0`.
 
+At a hidden password prompt (`hash-password` or interactive `init`), SIGINT
+and SIGTERM restore terminal echo and exit `130` or `143`.
+
 ### Error codes
 
 Every `errors[].code` maps to exactly one exit code (`codeExitTable`,

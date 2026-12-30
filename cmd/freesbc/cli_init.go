@@ -77,7 +77,7 @@ func initCmd(ctx *cliCtx) int {
 		if f, ok := ctx.Stdin.(*os.File); ok {
 			fd := int(f.Fd())
 			initOpts.ReadPassword = func() (string, error) {
-				b, err := term.ReadPassword(fd)
+				b, err := readHiddenPassword(fd, func() ([]byte, error) { return term.ReadPassword(fd) })
 				return string(b), err
 			}
 		}
