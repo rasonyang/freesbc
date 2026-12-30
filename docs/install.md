@@ -137,8 +137,12 @@ To check the signature of `SHA256SUMS` first, see [Integrity](#integrity).
 Requires Go >= 1.27.5:
 
 ```sh
-go build -o freesbc ./cmd/freesbc
+CGO_ENABLED=0 go build -o freesbc ./cmd/freesbc
 ```
+
+`CGO_ENABLED=0` gives a static binary, like the ones in a release (built by `.github/workflows/release.yml`). Without it, on a Linux host with a C compiler the binary is linked against the host's libc, and an update of that libc can then restart FreeSBC and end every call: on Ubuntu, `unattended-upgrades` installs the new `libc6` and `needrestart` restarts each service that still uses the old one.
+
+If a host already runs a source build, check it with `ldd`, for example `ldd /usr/local/bin/freesbc`. When the output names `libc.so.6`, install a release or build again with the command above. For a static binary, `ldd` says `not a dynamic executable`.
 
 ## `freesbc init`
 
