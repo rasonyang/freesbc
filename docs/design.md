@@ -1492,6 +1492,15 @@ is a separate end-to-end transaction and sipgo refuses an ACK in
   edge's own client transaction ACKs the far end's hop) and forwards the ACK of
   a 2xx. After a 2xx it stops at `ack2xxDrainWait` (8 s) instead of Timer L
   (32 s), so as not to hold a goroutine per INVITE that long.
+- On reliable transports (TCP, TLS, WS, WSS), sipgo ends a finished INVITE
+  server transaction as soon as the handler returns. A hop-by-hop ACK to a
+  refused or CANCELled re-INVITE that arrives after that matches no transaction
+  and reaches `onAck` instead of `drainAcks`. Before `onReInvite` returns with
+  a non-2xx outcome on a non-UDP transport, it records the transaction's
+  `(plane, CSeq, top Via branch)` in a bounded per-dialog list
+  (`dialog.refusedReInvites`, cleared when the dialog ends); `onAck` absorbs
+  any matching ACK rather than forwarding it to the far end. UDP behaviour is
+  unchanged.
 - An ACK body is only ever the answer to an owed offer (§7.9a), matched on the
   answerer's plane and the INVITE's CSeq; any other body is dropped. The rebuilt
   body is kept in `dialog.lastAck`, so a retransmitted ACK, sent when the first

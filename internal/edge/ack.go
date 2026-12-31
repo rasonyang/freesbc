@@ -21,6 +21,51 @@ const ackMissWarnEvery = time.Minute
 // to exceed the health threshold.
 const ackMissKeep = 32
 
+// non2xxAckKeep bounds how many non-2xx re-INVITE transactions a dialog
+// remembers for absorbing late hop-by-hop ACKs on stream transports.
+const non2xxAckKeep = 16
+
+type non2xxAck struct {
+	plane  plane
+	cseq   uint32
+	branch string
+}
+
+func (d *dialog) noteRefusedReInvite(p plane, cseq uint32, branch string) {
+	if branch == "" {
+		return
+	}
+	d.tab.mu.Lock()
+	defer d.tab.mu.Unlock()
+	entry := non2xxAck{plane: p, cseq: cseq, branch: branch}
+	for _, existing := range d.refusedReInvites {
+		if existing == entry {
+			return
+		}
+	}
+	if len(d.refusedReInvites) >= non2xxAckKeep {
+		copy(d.refusedReInvites, d.refusedReInvites[1:])
+		d.refusedReInvites[len(d.refusedReInvites)-1] = entry
+		return
+	}
+	d.refusedReInvites = append(d.refusedReInvites, entry)
+}
+
+func (d *dialog) isRefusedReInviteAck(p plane, cseq uint32, branch string) bool {
+	if branch == "" {
+		return false
+	}
+	d.tab.mu.Lock()
+	defer d.tab.mu.Unlock()
+	entry := non2xxAck{plane: p, cseq: cseq, branch: branch}
+	for _, existing := range d.refusedReInvites {
+		if existing == entry {
+			return true
+		}
+	}
+	return false
+}
+
 // ackOwed is the ACK a relayed 2xx still waits for.
 type ackOwed struct {
 	plane plane  // the plane that must send it
