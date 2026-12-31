@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"golang.org/x/crypto/bcrypt"
-	"golang.org/x/term"
 
 	"github.com/freesbc/freesbc/internal/config"
 )
@@ -36,7 +35,7 @@ func hashPasswordCLI(ctx *cliCtx) int {
 		if f, ok := ctx.Stdin.(*os.File); ok {
 			fd := int(f.Fd())
 			readPass = func() ([]byte, error) {
-				return readHiddenPassword(fd, func() ([]byte, error) { return term.ReadPassword(fd) })
+				return readHiddenPassword(fd)
 			}
 		}
 	}
