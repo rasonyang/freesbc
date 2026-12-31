@@ -985,12 +985,16 @@ func TestWSFramer(t *testing.T) {
 			t.Errorf("step %d: still partial at the end of whole frames", step)
 		}
 	}
-	f := &wsFramer{max: 100}
-	f.feed([]byte(req))
-	if _, bad := f.feed(frame(300, true, 2)[:8]); bad != closeOversize {
-		t.Errorf("a 300-byte frame under a 100-byte bound: bad = %v", bad)
+	for _, op := range []byte{0x1, 0x2} {
+		f := &wsFramer{max: 100}
+		f.feed([]byte(req))
+		large := frame(300, true, 2)
+		large[0] = 0x80 | op
+		if _, bad := f.feed(large[:8]); bad != closeOversize {
+			t.Errorf("a 300-byte frame (opcode %d) under a 100-byte bound: bad = %v", op, bad)
+		}
 	}
-	f = &wsFramer{max: 4096}
+	f := &wsFramer{max: 4096}
 	f.feed([]byte(req))
 	f.feed(frame(10, true, 0)[:5])
 	if !f.partial() {
@@ -1004,6 +1008,7 @@ func TestWSFramer(t *testing.T) {
 func FuzzStreamFramer(f *testing.F) {
 	f.Add([]byte("OPTIONS sip:x SIP/2.0\r\nContent-Length: 3\r\n\r\nabc\r\n\r\n"), 5)
 	f.Add([]byte("GET / HTTP/1.1\r\n\r\n\x81\x85\x01\x02\x03\x04hello"), 9)
+	f.Add([]byte("GET / HTTP/1.1\r\n\r\n\x82\x82\x01\x02\x03\x04\x01\x02"), 1)
 	f.Add([]byte("X sip:a SIP/2.0\r\nl: 999999\r\n\r\n"), 1)
 	f.Fuzz(func(t *testing.T, data []byte, cut int) {
 		if cut < 1 {
@@ -1280,9 +1285,11 @@ func TestWSFramerCharges(t *testing.T) {
 	in = append(in, wsFrame(true, 0x0, "ef")...)  // continuation
 	in = append(in, wsFrame(true, 0x9, "")...)    // ping
 	in = append(in, wsFrame(true, 0xA, "")...)    // pong
+	in = append(in, wsFrame(true, 0x2, "")...)    // empty
+	in = append(in, wsFrame(true, 0x1, "\x00\x00")...)
 	charges, bad := f.feed(in)
-	if bad != closeNone || charges != 4 {
-		t.Fatalf("charges=%d bad=%v, want 4 (2 continuations, ping, pong)", charges, bad)
+	if bad != closeNone || charges != 6 {
+		t.Fatalf("charges=%d bad=%v, want 6 (2 continuations, ping, pong, empty, all-NUL)", charges, bad)
 	}
 	if began, msg := f.started(); began || !msg {
 		t.Errorf("started = (%v, %v), want (false, true): a complete data frame started", began, msg)
@@ -1295,8 +1302,8 @@ func TestWSFramerCharges(t *testing.T) {
 	}
 }
 
-// A text frame of nothing but CR and LF is a keep-alive, not a SIP message,
-// wherever reads cut it. It costs what any text frame does.
+// The filter charges a frame with CR or LF, even with NUL bytes mixed in.
+// Only a byte outside those three marks a message for the idle timeout.
 func TestWSFramerCRLFFrameIsNoMessage(t *testing.T) {
 	unmasked := func(payload string) []byte { return append([]byte{0x81, byte(len(payload))}, payload...) }
 	for name, tc := range map[string]struct {
@@ -1308,7 +1315,9 @@ func TestWSFramerCRLFFrameIsNoMessage(t *testing.T) {
 		"two double CRLFs":    {append(wsFrame(true, 0x1, "\r\n\r\n"), wsFrame(true, 0x1, "\r\n\r\n")...), false},
 		"CRLF before SIP":     {wsFrame(true, 0x1, "\r\n\r\nREFER"), true},
 		"SIP then a CRLF one": {append(wsFrame(true, 0x1, "REFER"), wsFrame(true, 0x1, "\r\n\r\n")...), true},
-		"binary CRLF":         {wsFrame(true, 0x2, "\r\n\r\n"), true},
+		"binary CRLF":         {wsFrame(true, 0x2, "\r\n\r\n"), false},
+		"mixed NUL and CRLF":  {wsFrame(true, 0x1, "\x00\r\n"), false},
+		"NUL before data":     {wsFrame(true, 0x2, "\x00\x00SIP"), true},
 		"unmasked CRLF":       {unmasked("\r\n\r\n"), false},
 		"unmasked SIP":        {unmasked("REFER"), true},
 	} {

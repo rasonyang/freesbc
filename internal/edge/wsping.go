@@ -37,9 +37,9 @@ import (
 //     so a pong carrying data would put sipgo's reader out of step. A pong
 //     echoes its ping's data (RFC 6455 §5.5.3), so the ping carries none.
 //
-// The pong itself is seen by wsFramer, which follows every frame header
-// sipgo reads and counts pongs into wsOut.pongs; any pong read after a ping
-// answers it. A pong costs a rate token like every control frame.
+// wsFramer counts the pongs sipgo reads, and streamConn.readFragments
+// counts pongs between fragments. Both update wsOut.pongs. Any pong read
+// after a ping answers it. Each pong costs a rate token like every control frame.
 //
 // A browser's script sees none of this, so it may send the RFC 5626 keep-alive
 // instead: a double CRLF, which sipgo answers on tcp and tls but only discards
@@ -68,7 +68,7 @@ type wsOut struct {
 	// done is closed by streamConn.Close: the keep-alive ends, and a writer
 	// waiting for the gate gives up.
 	done chan struct{}
-	// pongs counts the pong frames read (wsFramer, on sipgo's read loop).
+	// pongs counts pong frames read by wsFramer and streamConn.readFragments.
 	pongs atomic.Uint64
 
 	mu    sync.Mutex

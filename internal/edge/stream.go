@@ -13,6 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gobwas/ws"
+	"github.com/gobwas/ws/wsutil"
+
 	"github.com/freesbc/freesbc/internal/shield"
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
@@ -428,7 +431,6 @@ func (l *streamListener) prepare(raw net.Conn) {
 		c.fr = &sipFramer{max: lim.maxMessage}
 	default:
 		c.out = newWSOut()
-		c.fr = &wsFramer{max: int64(lim.maxMessage), pongs: &c.out.pongs}
 		if !c.readUpgrade() {
 			return
 		}
@@ -514,8 +516,8 @@ type streamConn struct {
 	// tcp, tls and dialed connections.
 	out *wsOut
 
-	// pending is data already read from the connection that sipgo has yet
-	// to see: the WebSocket upgrade request, received during prepare.
+	// pending holds the WebSocket upgrade request or a reassembled frame
+	// that sipgo has yet to read.
 	pending []byte
 
 	// partial and since are the framer's view after the last read: a
@@ -524,9 +526,8 @@ type streamConn struct {
 	partial bool
 	since   time.Time
 	// lastMsg is when the last SIP message started on the connection (its
-	// first read stands in until one does). Keep-alive bytes, in a WebSocket
-	// text frame or not, and WebSocket control frames never move it, so they
-	// cannot keep an otherwise unused connection open.
+	// first read stands in until one does). Keep-alives, all-NUL WebSocket
+	// messages and WebSocket control frames never move it.
 	lastMsg time.Time
 
 	closeOnce sync.Once
@@ -540,7 +541,18 @@ func (c *streamConn) readUpgrade() bool {
 	_ = c.Conn.SetReadDeadline(time.Now().Add(c.lim.handshake))
 	var buf []byte
 	tmp := make([]byte, 2048)
-	for !bytes.Contains(buf, []byte("\r\n\r\n")) {
+	for {
+		if i := bytes.Index(buf, crlfcrlf); i >= 0 {
+			// Keep following frames out of the upgrader's buffered reader.
+			end := i + len(crlfcrlf)
+			c.pending = buf[:end]
+			f := &wsFramer{max: int64(c.lim.maxMessage), pongs: &c.out.pongs, wire: c.Conn}
+			if end < len(buf) {
+				f.wire = io.MultiReader(bytes.NewReader(buf[end:]), c.Conn)
+			}
+			c.fr = f
+			return true
+		}
 		if len(buf) >= streamUpgradeMax {
 			c.l.s.metrics.StreamClosed(closeMalformed)
 			c.l.s.connectionStrike(c)
@@ -558,8 +570,6 @@ func (c *streamConn) readUpgrade() bool {
 			return false
 		}
 	}
-	c.pending = buf
-	return true
 }
 
 func isTimeout(err error) bool {
@@ -582,16 +592,22 @@ func (c *streamConn) arm() {
 // Error).
 func (c *streamConn) Read(p []byte) (int, error) {
 	for {
+		var n int
+		var err error
 		if len(c.pending) > 0 {
-			n := copy(p, c.pending)
+			n = copy(p, c.pending)
 			c.pending = c.pending[n:]
-			if !c.observe(p[:n]) {
-				return 0, io.EOF
+			if len(c.pending) == 0 {
+				c.pending = nil
 			}
-			return n, nil
+		} else {
+			c.arm()
+			if f, ok := c.fr.(*wsFramer); ok && f.state != wsHTTP {
+				n, err = c.readWS(f, p)
+			} else {
+				n, err = c.Conn.Read(p)
+			}
 		}
-		c.arm()
-		n, err := c.Conn.Read(p)
 		if n > 0 && !c.observe(p[:n]) {
 			return 0, io.EOF
 		}
@@ -610,6 +626,93 @@ func (c *streamConn) Read(p []byte) (int, error) {
 	}
 }
 
+// readWS stops at each frame boundary. sipgo v1.6.0's WSConnection.Read
+// discards binary frames. Pass them as text (RFC 7118 §4.2), changing only
+// the opcode of a complete frame, even when its first byte arrives alone.
+func (c *streamConn) readWS(f *wsFramer, p []byte) (int, error) {
+	if f.state == wsPayload {
+		return f.wire.Read(p[:min(int64(len(p)), f.left)])
+	}
+	n, err := f.wire.Read(p[:min(len(p), f.need-f.hn)])
+	if n > 0 && f.hn == 0 {
+		switch p[0] {
+		case 0x82: // FIN + binary
+			p[0] = 0x81
+		case 0x01, 0x02: // first fragment of a text or binary message
+			return c.readFragments(f, p, n)
+		}
+	}
+	return n, err
+}
+
+// sipgo drops continuation payloads and appends the next message to the
+// first fragment. Read exactly one message, starting with the n header
+// bytes already in p, under one deadline and one aggregate size bound.
+func (c *streamConn) readFragments(f *wsFramer, p []byte, n int) (int, error) {
+	_ = c.Conn.SetReadDeadline(time.Now().Add(c.lim.message))
+	r := wsutil.NewServerSideReader(io.MultiReader(bytes.NewReader(p[:n]), f.wire))
+	r.MaxMessageSize = f.max
+	charge := func(h ws.Header, _ io.Reader) error {
+		if !c.charge(1) {
+			return net.ErrClosed
+		}
+		if h.OpCode == ws.OpClose {
+			return net.ErrClosed
+		}
+		if h.OpCode == ws.OpPong && f.pongs != nil {
+			f.pongs.Add(1)
+		}
+		return nil
+	}
+	r.OnContinuation, r.OnIntermediate = charge, charge
+	_, err := r.NextFrame()
+	var payload []byte
+	if err == nil {
+		payload, err = io.ReadAll(r)
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, wsutil.ErrMessageTooLarge):
+			c.closeFor(closeOversize)
+		case isTimeout(err):
+			c.closeFor(closeSlow)
+		default:
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	// Feed one masked client frame through the ordinary idle, ban and rate
+	// checks. Only continuations and interleaved controls were charged above.
+	frame, err := ws.CompileFrame(ws.MaskFrameInPlace(ws.NewTextFrame(payload)))
+	if err != nil {
+		return 0, err
+	}
+	n = copy(p, frame)
+	c.pending = frame[n:]
+	return n, nil
+}
+
+// charge covers the reads and frames the transport read filter misses.
+func (c *streamConn) charge(charges int) bool {
+	if charges == 0 {
+		return true
+	}
+	if sh := c.l.s.currentShield(); sh != nil {
+		client := c.clientAddr()
+		if c.out != nil && sh.DropBanned(netip.AddrPortFrom(client, c.ap.Port()), c.l.transport) {
+			_ = c.Close()
+			return false
+		}
+		for range charges {
+			if !sh.AllowRateFor(client, c.ap, c.l.transport) {
+				c.closeFor(closeRate)
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // observe feeds data to the framer, charges the shield for each message
 // started, and closes the connection on a violation, reporting whether it
 // survives.
@@ -619,13 +722,8 @@ func (c *streamConn) observe(data []byte) bool {
 		c.closeFor(bad)
 		return false
 	}
-	if sh := c.l.s.currentShield(); sh != nil {
-		for range charges {
-			if !sh.AllowRateFor(c.clientAddr(), c.ap, c.l.transport) {
-				c.closeFor(closeRate)
-				return false
-			}
-		}
+	if !c.charge(charges) {
+		return false
 	}
 	now := time.Now()
 	began, msg := c.fr.started()
@@ -722,8 +820,8 @@ type framer interface {
 	partial() bool
 	// started describes the last feed: began is whether a new unit (a SIP
 	// message, a WebSocket frame) started in it and has not completed;
-	// msg is whether a SIP message (a WebSocket data frame, unless it is a
-	// text frame of nothing but CR and LF) started in it, complete or not.
+	// msg is whether a SIP message (a WebSocket data frame with more than
+	// NUL, CR and LF bytes) started in it, complete or not.
 	started() (began, msg bool)
 }
 
@@ -845,6 +943,7 @@ func contentLength(head []byte) (int, bool) {
 // wsFramer frames a client's WebSocket stream (RFC 6455): the HTTP upgrade
 // request, then frames.
 type wsFramer struct {
+	wire  io.Reader // after the HTTP upgrade, including any bytes read ahead
 	max   int64
 	state int // wsHTTP, wsHead, wsPayload
 	match int // progress through the upgrade request's final CRLFCRLF
@@ -855,7 +954,8 @@ type wsFramer struct {
 	left  int64
 	mask  [4]byte // the frame's mask key
 	pos   int     // the next payload byte's place in mask
-	blank bool    // in a text frame that has held only CR and LF so far
+	blank bool    // a data frame with only NUL, CR and LF so far
+	nul   bool    // a data frame with only NUL bytes so far
 	began bool    // a frame started in the last feed
 	data  bool    // a data frame proved to be more than a keep-alive in the last feed
 	// pongs, when set, counts the pong frames read: the keep-alive's proof
@@ -881,11 +981,9 @@ func (f *wsFramer) partial() bool {
 
 func (f *wsFramer) started() (bool, bool) { return f.began && f.partial(), f.data }
 
-// feed follows the frames and charges the shield for the ones its read
-// filter does not see. sipgo reads every frame of a fragmented message, and
-// steps over control frames, inside one Read, so the filter's one token per
-// read covers a message's first frame only: each continuation frame and each
-// control frame (ping, pong, close) costs a token here.
+// feed sees a reassembled message as one frame. It charges for control
+// frames and for empty or all-NUL messages that TransportWS.readConnection
+// skips before the read filter. The filter charges every other message.
 func (f *wsFramer) feed(p []byte) (int, streamClose) {
 	charges := 0
 	f.began, f.data = false, false
@@ -954,18 +1052,15 @@ func (f *wsFramer) feed(p []byte) (int, streamClose) {
 			if n < 0 || n > f.max {
 				return charges, closeOversize
 			}
-			switch op := f.hdr[0] & 0x0f; {
-			// The read filter charges a message's first frame. A text frame
-			// may be a CRLF keep-alive, which is no message: its payload tells.
-			case op == 1:
-				f.blank, f.pos, f.mask = true, 0, [4]byte{}
+			op := f.hdr[0] & 0x0f
+			if op == 1 || op == 2 {
+				f.blank, f.nul = true, true
+				f.pos, f.mask = 0, [4]byte{}
 				if f.hdr[1]&0x80 != 0 { // else sipgo refuses the frame
 					copy(f.mask[:], f.hdr[f.need-4:f.need])
 				}
-			case op == 2:
-				f.blank, f.data = false, true
-			default:
-				f.blank = false
+			} else {
+				f.blank, f.nul = false, false
 				charges++ // continuation or control frame
 				if op == 0xA && f.pongs != nil {
 					f.pongs.Add(1)
@@ -973,20 +1068,24 @@ func (f *wsFramer) feed(p []byte) (int, streamClose) {
 			}
 			f.hn, f.need, f.left = 0, 2, n
 			f.state = wsPayload
-			if n == 0 {
-				f.state = wsHead
-			}
+			fallthrough // finish an empty frame even if the read ends here
 		case wsPayload:
 			take := min(f.left, int64(len(p)))
 			for i := int64(0); f.blank && i < take; i++ {
-				if b := p[i] ^ f.mask[f.pos&3]; b != '\r' && b != '\n' {
-					f.blank, f.data = false, true
+				if b := p[i] ^ f.mask[f.pos&3]; b != 0 {
+					f.nul = false
+					if b != '\r' && b != '\n' {
+						f.blank, f.data = false, true
+					}
 				}
 				f.pos++
 			}
 			f.left -= take
 			p = p[take:]
 			if f.left == 0 {
+				if f.nul {
+					charges++
+				}
 				f.state = wsHead
 			}
 		}
