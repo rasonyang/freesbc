@@ -117,6 +117,26 @@ func waitPTYEchoOff(t *testing.T, slave *os.File) {
 	}
 }
 
+func waitProcessInForeground(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err == nil {
+			if r := bytes.LastIndexByte(b, ')'); r >= 0 && len(b) > r+2 {
+				var state byte
+				var ppid, pgrp, session, ttyNr, tpgid int
+				if n, serr := fmt.Sscanf(string(b[r+2:]), "%c %d %d %d %d %d",
+					&state, &ppid, &pgrp, &session, &ttyNr, &tpgid); serr == nil && n == 6 && pgrp > 0 && tpgid == pgrp {
+					return
+				}
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("pid %d never entered the terminal foreground process group", pid)
+}
+
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -423,6 +443,10 @@ func TestPasswordPromptSuspendedSIGTERMAndSIGCONT(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
 
 		ptyOut := &syncBuffer{}
 		go func() {
@@ -444,42 +468,546 @@ func TestPasswordPromptSuspendedSIGTERMAndSIGCONT(t *testing.T) {
 		}
 		waitForText(t, ptyOut, "Password: ")
 		waitPTYEchoOff(t, slave)
+		childPID := waitDescendantCommandPID(t, cmd.Process.Pid, "freesbc")
 
-		// Suspend with Ctrl-Z so bash moves the job to the background.
+		// Suspend with Ctrl-Z so bash moves the job to the background, and wait
+		// for bash's new prompt after Ctrl-Z before running kill %1.
+		beforeCtrlZ := len(ptyOut.String())
 		if _, err := master.Write([]byte{0x1a}); err != nil {
 			t.Fatal(err)
 		}
-		waitForText(t, ptyOut, "Stopped")
+		waitProcessStopped(t, childPID)
+		waitForTextAfter(t, ptyOut, beforeCtrlZ, "PROMPT> ")
 
-		// kill %1 sends SIGTERM and SIGCONT while the job is in the background;
-		// wait %1 returns once the job actually exits (would hang or report 149/150
-		// if it stopped again on SIGTTIN/SIGTTOU).
-		if _, err := master.Write([]byte("kill %1\nwait %1; echo WAIT_RC:$?\nexit\n")); err != nil {
+		// kill %1 sends SIGTERM and SIGCONT while the job is in the background.
+		// Wait directly on /proc for the child process to die, then nudge bash
+		// to reap the zombie before sending exit so bash never races its own
+		// async SIGCHLD job-table update.
+		beforeKill := len(ptyOut.String())
+		if _, err := master.Write([]byte("kill %1\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitForTextAfter(t, ptyOut, beforeKill, "PROMPT> ")
+		waitProcessDeadOrZombie(t, childPID)
+
+		reapDeadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(reapDeadline) {
+			if _, _, ok := procStateAndComm(childPID); !ok {
+				break
+			}
+			beforeNudge := len(ptyOut.String())
+			if _, err := master.Write([]byte("\n")); err != nil {
+				t.Fatal(err)
+			}
+			waitForTextAfter(t, ptyOut, beforeNudge, "PROMPT> ")
+		}
+
+		if _, err := master.Write([]byte("exit\n")); err != nil {
 			t.Fatal(err)
 		}
 		waitPTYWaitStatus(t, cmd)
-		if !strings.Contains(ptyOut.String(), "WAIT_RC:143") {
-			t.Errorf("expected backgrounded job to die with SIGTERM (143); output:\n%s", ptyOut.String())
-		}
 		if !ptyEchoOn(t, slave) {
 			t.Error("terminal echo is off after Ctrl-Z and kill %1")
+		}
+		if strings.Contains(ptyOut.String()[beforeKill:], "$2") {
+			t.Errorf("hash-password printed a hash after kill %%1: %q", ptyOut.String()[beforeKill:])
 		}
 	})
 }
 
-func waitProcessStopped(t *testing.T, pid int) {
-	t.Helper()
-	statPath := fmt.Sprintf("/proc/%d/stat", pid)
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		b, err := os.ReadFile(statPath)
-		if err == nil {
-			if idx := bytes.LastIndexByte(b, ')'); idx >= 0 && len(b) > idx+2 {
-				state := b[idx+2]
-				if state == 'T' || state == 't' {
+// Ending a suspended backgrounded prompt must not overwrite the foreground
+// shell's line-editing termios (e.g. bash readline's non-canonical no-echo
+// mode), while still restoring echo when the terminal was left in the prompt's
+// own noEcho state (e.g. a shell like dash that does not reset termios).
+func TestPasswordPromptSuspendedKillPreservesShellTermios(t *testing.T) {
+	bin := freesbcTestBinary(t)
+
+	t.Run("bash-readline-termios-preserved", func(t *testing.T) {
+		bashPath, err := exec.LookPath("bash")
+		if err != nil {
+			t.Skip("bash not installed")
+		}
+		master, slave := openTestPTY(t)
+		cmd := exec.Command(bashPath, "--norc", "--noprofile", "-i")
+		cmd.Stdin = slave
+		cmd.Stdout = slave
+		cmd.Stderr = slave
+		cmd.Env = append(os.Environ(), "PS1=PROMPT> ", "TERM=xterm")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+
+		ptyOut := &syncBuffer{}
+		go func() {
+			buf := make([]byte, 1024)
+			for {
+				n, rerr := master.Read(buf)
+				if n > 0 {
+					_, _ = ptyOut.Write(buf[:n])
+				}
+				if rerr != nil {
 					return
 				}
 			}
+		}()
+
+		waitForText(t, ptyOut, "PROMPT> ")
+		if _, err := fmt.Fprintf(master, "%q hash-password\n", bin); err != nil {
+			t.Fatal(err)
+		}
+		waitForText(t, ptyOut, "Password: ")
+		waitPTYEchoOff(t, slave)
+		childPID := waitDescendantCommandPID(t, cmd.Process.Pid, "freesbc")
+
+		// Suspend with Ctrl-Z and wait until bash readline is back waiting for
+		// input (readline disables ICANON and ECHO at its own prompt).
+		beforeCtrlZ := len(ptyOut.String())
+		if _, err := master.Write([]byte{0x1a}); err != nil {
+			t.Fatal(err)
+		}
+		waitProcessStopped(t, childPID)
+		waitForTextAfter(t, ptyOut, beforeCtrlZ, "PROMPT> ")
+		deadline := time.Now().Add(5 * time.Second)
+		var readlineTermios *unix.Termios
+		for time.Now().Before(deadline) {
+			cur, gerr := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)
+			if gerr == nil && (cur.Lflag&unix.ICANON) == 0 {
+				readlineTermios = cur
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if readlineTermios == nil {
+			t.Skip("bash did not enter non-canonical readline mode")
+		}
+
+		// Kill the stopped background job from outside (like another terminal),
+		// while bash sits inside readline.
+		if err := syscall.Kill(childPID, syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(childPID, syscall.SIGCONT); err != nil {
+			t.Fatal(err)
+		}
+		waitProcessDeadOrZombie(t, childPID)
+
+		after, err := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *after != *readlineTermios {
+			t.Fatalf("background exit overwrote readline termios: got Lflag=%#x, want Lflag=%#x",
+				after.Lflag, readlineTermios.Lflag)
+		}
+	})
+
+	t.Run("non-restoring-shell-echo-restored", func(t *testing.T) {
+		// dash does not restore ECHO when a foreground job stops on Ctrl-Z, so
+		// killing the backgrounded prompt must still restore ECHO because the
+		// terminal remains in the prompt's own noEcho state.
+		dashPath, err := exec.LookPath("dash")
+		if err != nil {
+			t.Skip("dash not installed")
+		}
+		dMaster, dSlave := openTestPTY(t)
+		dCmd := exec.Command(dashPath, "-m", "-i")
+		dCmd.Stdin = dSlave
+		dCmd.Stdout = dSlave
+		dCmd.Stderr = dSlave
+		dCmd.Env = append(os.Environ(), "PS1=DASH> ")
+		dCmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+		if err := dCmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = dCmd.Process.Kill()
+			_ = dCmd.Wait()
+		})
+		dOut := &syncBuffer{}
+		go func() {
+			buf := make([]byte, 1024)
+			for {
+				n, rerr := dMaster.Read(buf)
+				if n > 0 {
+					_, _ = dOut.Write(buf[:n])
+				}
+				if rerr != nil {
+					return
+				}
+			}
+		}()
+		waitForText(t, dOut, "DASH> ")
+		if _, err := fmt.Fprintf(dMaster, "%q hash-password\n", bin); err != nil {
+			t.Fatal(err)
+		}
+		waitForText(t, dOut, "Password: ")
+		waitPTYEchoOff(t, dSlave)
+		cPID := waitDescendantCommandPID(t, dCmd.Process.Pid, "freesbc")
+		if _, err := dMaster.Write([]byte{0x1a}); err != nil {
+			t.Fatal(err)
+		}
+		waitProcessStopped(t, cPID)
+		if err := syscall.Kill(cPID, syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(cPID, syscall.SIGCONT); err != nil {
+			t.Fatal(err)
+		}
+		waitProcessDeadOrZombie(t, cPID)
+		if !ptyEchoOn(t, dSlave) {
+			t.Fatal("echo stayed off under dash after killing suspended prompt")
+		}
+	})
+}
+
+// A prompt running inside a script (`bash -c 'freesbc hash-password; ...'`)
+// that is suspended with Ctrl-Z, put in the background with `bg`, and brought
+// back with `fg` must stop the whole job on background read, resume cleanly on
+// `fg` with echo off (never failing with a stale background EIO), and run the
+// rest of the script.
+func TestPasswordPromptSuspendedScriptBgFg(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	bin := freesbcTestBinary(t)
+
+	t.Run("bg-stops-whole-job-and-fg-resumes", func(t *testing.T) {
+		master, slave := openTestPTY(t)
+		cmd := exec.Command(bashPath, "--norc", "--noprofile", "-i")
+		cmd.Stdin = slave
+		cmd.Stdout = slave
+		cmd.Stderr = slave
+		cmd.Env = append(os.Environ(), "PS1=PROMPT> ")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+
+		ptyOut := &syncBuffer{}
+		go func() {
+			buf := make([]byte, 1024)
+			for {
+				n, rerr := master.Read(buf)
+				if n > 0 {
+					_, _ = ptyOut.Write(buf[:n])
+				}
+				if rerr != nil {
+					return
+				}
+			}
+		}()
+
+		waitForText(t, ptyOut, "PROMPT> ")
+		scriptLine := fmt.Sprintf("%q --norc --noprofile -c '%q hash-password; echo SCRIPT_END:$?'\n", bashPath, bin)
+		if _, err := master.Write([]byte(scriptLine)); err != nil {
+			t.Fatal(err)
+		}
+		waitForText(t, ptyOut, "Password: ")
+		waitPTYEchoOff(t, slave)
+
+		subshellPID := waitDirectChildPID(t, cmd.Process.Pid)
+		freesbcPID := waitDescendantCommandPID(t, cmd.Process.Pid, "freesbc")
+
+		// Ctrl-Z suspends the whole job (both subshell bash and freesbc).
+		beforeCtrlZ := len(ptyOut.String())
+		if _, err := master.Write([]byte{0x1a}); err != nil {
+			t.Fatal(err)
+		}
+		waitProcessStopped(t, subshellPID)
+		waitProcessStopped(t, freesbcPID)
+		waitForTextAfter(t, ptyOut, beforeCtrlZ, "PROMPT> ")
+
+		// `bg` resumes the job in the background; wait until bash echoes the
+		// backgrounded job line (`&`) so we know `bg` actually sent SIGCONT,
+		// then verify freesbc's background read stopped BOTH freesbc and the
+		// parent script subshell again.
+		beforeBg := len(ptyOut.String())
+		if _, err := master.Write([]byte("bg\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitForTextAfter(t, ptyOut, beforeBg, "&")
+		waitForTextAfter(t, ptyOut, beforeBg, "PROMPT> ")
+		waitProcessStopped(t, freesbcPID)
+		waitProcessStopped(t, subshellPID)
+
+		// Send a blank line so interactive bash reaps the stop notification and
+		// prints a fresh prompt, then `fg` to resume the prompt.
+		beforeLen := len(ptyOut.String())
+		if _, err := master.Write([]byte("\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitForTextAfter(t, ptyOut, beforeLen, "PROMPT> ")
+
+		beforeFg := len(ptyOut.String())
+		if _, err := master.Write([]byte("fg\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitProcessInForeground(t, freesbcPID)
+		waitPTYEchoOff(t, slave)
+
+		const pw = "resumed-secret-pw"
+		if _, err := master.Write([]byte(pw + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitForTextAfter(t, ptyOut, beforeFg, "Confirm password: ")
+		waitPTYEchoOff(t, slave)
+		if _, err := master.Write([]byte(pw + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitForTextAfter(t, ptyOut, beforeFg, "SCRIPT_END:0")
+
+		afterFgOut := ptyOut.String()[beforeFg:]
+		if strings.Contains(afterFgOut, pw) {
+			t.Errorf("typed password was echoed after fg: %q", afterFgOut)
+		}
+		if strings.Contains(afterFgOut, "input/output error") {
+			t.Errorf("prompt failed with stale EIO after fg: %q", afterFgOut)
+		}
+		if !strings.Contains(afterFgOut, "$2") {
+			t.Errorf("missing bcrypt hash output after fg: %q", afterFgOut)
+		}
+
+		if _, err := master.Write([]byte("exit\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitPTYWaitStatus(t, cmd)
+	})
+
+	t.Run("immediate-bg-fg-no-stale-eio", func(t *testing.T) {
+		master, slave := openTestPTY(t)
+		cmd := exec.Command(bashPath, "--norc", "--noprofile", "-i")
+		cmd.Stdin = slave
+		cmd.Stdout = slave
+		cmd.Stderr = slave
+		cmd.Env = append(os.Environ(), "PS1=PROMPT> ")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+
+		ptyOut := &syncBuffer{}
+		go func() {
+			buf := make([]byte, 1024)
+			for {
+				n, rerr := master.Read(buf)
+				if n > 0 {
+					_, _ = ptyOut.Write(buf[:n])
+				}
+				if rerr != nil {
+					return
+				}
+			}
+		}()
+
+		waitForText(t, ptyOut, "PROMPT> ")
+		scriptLine := fmt.Sprintf("%q --norc --noprofile -c '%q hash-password; echo DIRECT_RC:$?'\n", bashPath, bin)
+		if _, err := master.Write([]byte(scriptLine)); err != nil {
+			t.Fatal(err)
+		}
+		waitForText(t, ptyOut, "Password: ")
+		waitPTYEchoOff(t, slave)
+		freesbcPID := waitDescendantCommandPID(t, cmd.Process.Pid, "freesbc")
+
+		beforeCtrlZ := len(ptyOut.String())
+		if _, err := master.Write([]byte{0x1a}); err != nil {
+			t.Fatal(err)
+		}
+		waitProcessStopped(t, freesbcPID)
+		waitForTextAfter(t, ptyOut, beforeCtrlZ, "PROMPT> ")
+
+		// Issue `bg; fg` back-to-back so `fg` hands the controlling terminal
+		// back right as the background read wakes and returns EIO.
+		beforeBgFg := len(ptyOut.String())
+		if _, err := master.Write([]byte("bg; fg\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitProcessInForeground(t, freesbcPID)
+		waitPTYEchoOff(t, slave)
+
+		const pw = "fast-bg-fg-secret"
+		if _, err := master.Write([]byte(pw + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitForTextAfter(t, ptyOut, beforeBgFg, "Confirm password: ")
+		waitPTYEchoOff(t, slave)
+		if _, err := master.Write([]byte(pw + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitForTextAfter(t, ptyOut, beforeBgFg, "DIRECT_RC:0")
+
+		afterOut := ptyOut.String()[beforeBgFg:]
+		if strings.Contains(afterOut, pw) {
+			t.Errorf("typed password was echoed after bg; fg: %q", afterOut)
+		}
+		if strings.Contains(afterOut, "input/output error") {
+			t.Errorf("prompt failed with stale EIO after bg; fg: %q", afterOut)
+		}
+		if !strings.Contains(afterOut, "$2") {
+			t.Errorf("missing bcrypt hash output after bg; fg: %q", afterOut)
+		}
+
+		if _, err := master.Write([]byte("exit\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitPTYWaitStatus(t, cmd)
+	})
+}
+
+// Closing the controlling PTY master while SIGHUP is ignored (like nohup) must
+// still surface the real terminal hangup error and end the prompt immediately.
+func TestPasswordPromptSuspendedHangupEndsPrompt(t *testing.T) {
+	bin := freesbcTestBinary(t)
+	master, slave := openTestPTY(t)
+	cmd := exec.Command("/bin/sh", "-c", `trap '' HUP; exec "$1" hash-password`, "sh", bin)
+	cmd.Stdin = slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	stdout := &syncBuffer{}
+	stderr := &syncBuffer{}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = slave.Close()
+
+	waitForText(t, stderr, "Password: ")
+	_ = master.Close()
+
+	ws := waitPTYWaitStatus(t, cmd)
+	if ws.ExitStatus() == 0 {
+		t.Fatalf("hash-password succeeded on hung-up PTY; stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+	if strings.TrimSpace(stdout.String()) != "" {
+		t.Errorf("hash-password wrote to stdout on hangup: %q", stdout.String())
+	}
+}
+
+func waitForTextAfter(t *testing.T, buf *syncBuffer, offset int, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s := buf.String()
+		if len(s) >= offset && strings.Contains(s[offset:], want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %q after offset %d; tail: %q", want, offset, s[min(offset, len(s)):])
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func procStateAndComm(pid int) (byte, string, bool) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, "", false
+	}
+	l := bytes.IndexByte(b, '(')
+	r := bytes.LastIndexByte(b, ')')
+	if l < 0 || r < l || len(b) <= r+2 {
+		return 0, "", false
+	}
+	return b[r+2], string(b[l+1 : r]), true
+}
+
+func childPIDsOf(ppid int) []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	var out []int
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		var pid int
+		if _, err := fmt.Sscanf(e.Name(), "%d", &pid); err != nil || pid <= 0 {
+			continue
+		}
+		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil {
+			continue
+		}
+		r := bytes.LastIndexByte(b, ')')
+		if r < 0 || len(b) <= r+4 {
+			continue
+		}
+		var state byte
+		var parent int
+		if _, err := fmt.Sscanf(string(b[r+2:]), "%c %d", &state, &parent); err == nil && parent == ppid {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
+func waitDirectChildPID(t *testing.T, ppid int) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if kids := childPIDsOf(ppid); len(kids) > 0 {
+			return kids[0]
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("no direct child found for pid %d", ppid)
+	return 0
+}
+
+func waitDescendantCommandPID(t *testing.T, rootPID int, wantComm string) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		queue := []int{rootPID}
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			for _, kid := range childPIDsOf(cur) {
+				if _, comm, ok := procStateAndComm(kid); ok && comm == wantComm {
+					return kid
+				}
+				queue = append(queue, kid)
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("no descendant %q found under pid %d", wantComm, rootPID)
+	return 0
+}
+
+func waitProcessDeadOrZombie(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		state, _, ok := procStateAndComm(pid)
+		if !ok || state == 'Z' || state == 'X' {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("pid %d did not exit", pid)
+}
+
+func waitProcessStopped(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if state, _, ok := procStateAndComm(pid); ok && (state == 'T' || state == 't') {
+			return
 		}
 		time.Sleep(time.Millisecond)
 	}

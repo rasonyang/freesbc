@@ -89,7 +89,10 @@ At a hidden password prompt (`hash-password` or interactive `init`), SIGINT,
 SIGTERM, SIGHUP and SIGQUIT restore terminal echo before ending the command
 with the signal's default action (killed by SIGINT, SIGTERM or SIGHUP; Go's
 runtime quit exit on SIGQUIT), with nothing written. A signal inherited as
-ignored (such as `nohup`'s SIGHUP) stays ignored.
+ignored (such as `nohup`'s SIGHUP) stays ignored. On macOS, `kill %1` does not
+end a suspended prompt in the background (Go's runtime does not receive
+`SIGTERM` sent while stopped); resume it with `fg` and interrupt with `Ctrl-C`,
+or use `kill -9 %1`.
 
 ### Error codes
 
