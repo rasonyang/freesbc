@@ -604,6 +604,9 @@ func (c *streamConn) Read(p []byte) (int, error) {
 			c.arm()
 			if f, ok := c.fr.(*wsFramer); ok && f.state != wsHTTP {
 				n, err = c.readWS(f, p)
+				if n == 0 && err == nil {
+					continue // a ping or a pong, kept from sipgo
+				}
 			} else {
 				n, err = c.Conn.Read(p)
 			}
@@ -628,7 +631,8 @@ func (c *streamConn) Read(p []byte) (int, error) {
 
 // readWS stops at each frame boundary. sipgo v1.6.0's WSConnection.Read
 // discards binary frames. Pass them as text (RFC 7118 §4.2), changing only
-// the opcode of a complete frame, even when its first byte arrives alone.
+// the opcode of a complete frame, even when its first byte arrives alone. A
+// ping or a pong never reaches sipgo: readWS returns 0 and no error for one.
 func (c *streamConn) readWS(f *wsFramer, p []byte) (int, error) {
 	if f.state == wsPayload {
 		return f.wire.Read(p[:min(int64(len(p)), f.left)])
@@ -640,9 +644,46 @@ func (c *streamConn) readWS(f *wsFramer, p []byte) (int, error) {
 			p[0] = 0x81
 		case 0x01, 0x02: // first fragment of a text or binary message
 			return c.readFragments(f, p, n)
+		case 0x89, 0x8A: // ping, pong
+			return 0, c.readControl(f, p[:n])
 		}
 	}
 	return n, err
+}
+
+// readControl reads the rest of a ping or a pong whose first header bytes are
+// in head, and answers a ping. sipgo v1.6.0 does neither: it skips the header
+// only, so a payload puts its reader out of step. A frame that breaks RFC 6455
+// ends the connection with the error sipgo's own reader gives for it.
+func (c *streamConn) readControl(f *wsFramer, head []byte) error {
+	_ = c.Conn.SetReadDeadline(time.Now().Add(c.lim.message))
+	var frame bytes.Buffer
+	r := io.TeeReader(io.MultiReader(bytes.NewReader(head), f.wire), &frame)
+	h, err := ws.ReadHeader(r)
+	if err == nil {
+		err = ws.CheckHeader(h, ws.StateServerSide)
+	}
+	var payload []byte
+	if err == nil {
+		payload = make([]byte, h.Length) // at most 125 bytes, CheckHeader
+		_, err = io.ReadFull(r, payload)
+	}
+	if err != nil {
+		if isTimeout(err) {
+			c.closeFor(closeSlow)
+			return io.EOF
+		}
+		return err
+	}
+	// The idle, ban and rate checks come first: a refused ping gets no pong.
+	if !c.observe(frame.Bytes()) {
+		return io.EOF
+	}
+	if h.OpCode == ws.OpPing {
+		ws.Cipher(payload, h.Mask, 0)
+		return c.answerPing(payload)
+	}
+	return nil
 }
 
 // sipgo drops continuation payloads and appends the next message to the
@@ -652,15 +693,23 @@ func (c *streamConn) readFragments(f *wsFramer, p []byte, n int) (int, error) {
 	_ = c.Conn.SetReadDeadline(time.Now().Add(c.lim.message))
 	r := wsutil.NewServerSideReader(io.MultiReader(bytes.NewReader(p[:n]), f.wire))
 	r.MaxMessageSize = f.max
-	charge := func(h ws.Header, _ io.Reader) error {
+	charge := func(h ws.Header, payload io.Reader) error {
 		if !c.charge(1) {
 			return net.ErrClosed
 		}
-		if h.OpCode == ws.OpClose {
+		switch h.OpCode {
+		case ws.OpClose:
 			return net.ErrClosed
-		}
-		if h.OpCode == ws.OpPong && f.pongs != nil {
-			f.pongs.Add(1)
+		case ws.OpPong:
+			if f.pongs != nil {
+				f.pongs.Add(1)
+			}
+		case ws.OpPing:
+			data := make([]byte, h.Length)
+			if _, err := io.ReadFull(payload, data); err != nil {
+				return err
+			}
+			return c.answerPing(data)
 		}
 		return nil
 	}

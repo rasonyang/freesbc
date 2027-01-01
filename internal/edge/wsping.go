@@ -34,12 +34,15 @@ import (
 //     with the write gate, until its payload comes, writes both at once, and
 //     the ping takes the same gate: one frame on the wire at a time.
 //   - WSConnection.Read skips a control frame's header but not its payload,
-//     so a pong carrying data would put sipgo's reader out of step. A pong
-//     echoes its ping's data (RFC 6455 §5.5.3), so the ping carries none.
+//     and answers no ping. streamConn.readControl therefore keeps pings and
+//     pongs from it, and answers a client's ping with a pong that echoes its
+//     payload (RFC 6455 §5.5.3). streamConn.readFragments does the same for
+//     one between two fragments. The pong takes the same gate.
 //
-// wsFramer counts the pongs sipgo reads, and streamConn.readFragments
-// counts pongs between fragments. Both update wsOut.pongs. Any pong read
-// after a ping answers it. Each pong costs a rate token like every control frame.
+// wsFramer counts the pongs streamConn.readControl reads, and
+// streamConn.readFragments counts pongs between fragments. Both update
+// wsOut.pongs. Any pong read after a ping answers it. Each ping or pong costs
+// a rate token like every control frame.
 //
 // A browser's script sees none of this, so it may send the RFC 5626 keep-alive
 // instead: a double CRLF, which sipgo answers on tcp and tls but only discards
@@ -238,16 +241,27 @@ func (s *Server) answerCRLFPing(network string, raddr net.Addr) {
 	_, _ = conn.TryClose()
 	if wsc, ok := conn.(*sip.WSConnection); ok {
 		if c, ok := wsc.Conn.(*streamConn); ok && c.out != nil {
-			c.writeCRLFPong()
+			c.writePong(wsCRLFPong)
 		}
 	}
 }
 
-// writeCRLFPong writes the pong, and closes the connection when it cannot:
-// part of the frame may be on the wire.
-func (c *streamConn) writeCRLFPong() {
-	if err := c.writeFrame(wsCRLFPong); err != nil {
-		c.l.s.log.Debug("CRLF pong not written; connection closed",
+// answerPing sends the pong for a client's WebSocket ping. Like
+// answerCRLFPing it runs on the connection's own read loop.
+func (c *streamConn) answerPing(payload []byte) error {
+	frame, err := ws.CompileFrame(ws.NewPongFrame(payload))
+	if err != nil {
+		return err
+	}
+	c.writePong(frame)
+	return nil
+}
+
+// writePong writes the answer to a client's ping, and closes the connection
+// when it cannot: part of the frame may be on the wire.
+func (c *streamConn) writePong(frame []byte) {
+	if err := c.writeFrame(frame); err != nil {
+		c.l.s.log.Debug("pong not written; connection closed",
 			"transport", c.l.transport, "public_remote", c.remote, "err", err)
 		_ = c.Close()
 	}
