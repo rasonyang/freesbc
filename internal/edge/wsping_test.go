@@ -3,6 +3,7 @@ package edge
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -34,6 +35,7 @@ type wsPeer struct {
 	answer atomic.Bool
 	pings  atomic.Int64
 	msgs   chan string   // text frame payloads
+	pongs  chan string   // pong frame payloads
 	closed chan struct{} // the read loop ended: the connection is gone
 }
 
@@ -48,7 +50,7 @@ func dialWSPeerOver(t *testing.T, h *harness, transport string) *wsPeer {
 	c := dialConn(t, h, transport, true)
 	wsUpgrade(t, c)
 	_ = c.SetReadDeadline(time.Time{})
-	p := &wsPeer{c: c, msgs: make(chan string, 256), closed: make(chan struct{})}
+	p := &wsPeer{c: c, msgs: make(chan string, 256), pongs: make(chan string, 256), closed: make(chan struct{})}
 	p.answer.Store(true)
 	go p.read()
 	return p
@@ -71,6 +73,8 @@ func (p *wsPeer) read() {
 			if p.answer.Load() {
 				_ = p.send(ws.OpPong, payload)
 			}
+		case ws.OpPong:
+			p.pongs <- string(payload)
 		case ws.OpText:
 			p.msgs <- string(payload)
 		}
@@ -484,8 +488,8 @@ func (r *recWriteConn) RemoteAddr() net.Addr { return recWriteAddr }
 // The frame gate rests on two behaviours of sipgo's WSConnection (sipgo
 // sip/transport_ws.go): Write makes a frame as a header Write then a payload
 // Write, the header that of a final, unmasked text frame (wsFrameHeader
-// relies on the FIN bit), and Read steps over an empty control frame to the
-// next data frame. If a sipgo upgrade changes either, revisit wsping.go.
+// relies on the FIN bit). readControl rests on a third: Read does not skip a
+// control frame's payload. If a sipgo upgrade changes one, revisit wsping.go.
 func TestSipgoWSFrameContract(t *testing.T) {
 	msg := []byte("SIP/2.0 200 OK\r\nContent-Length: 0\r\n\r\n")
 	rec := &recWriteConn{}
@@ -503,16 +507,11 @@ func TestSipgoWSFrameContract(t *testing.T) {
 	srv, cli := net.Pipe()
 	defer srv.Close()
 	defer cli.Close()
-	go func() {
-		pong, _ := ws.CompileFrame(ws.MaskFrame(ws.NewPongFrame(nil)))
-		text, _ := ws.CompileFrame(ws.MaskFrame(ws.NewTextFrame(msg)))
-		_, _ = cli.Write(append(pong, text...))
-	}()
+	go func() { _, _ = cli.Write(append(wsFrame(true, 0xA, "pong"), wsFrame(true, 0x1, string(msg))...)) }()
 	_ = srv.SetReadDeadline(time.Now().Add(3 * time.Second))
 	buf := make([]byte, 1024)
-	n, err := (&sip.WSConnection{Conn: srv}).Read(buf)
-	if err != nil || !bytes.Equal(buf[:n], msg) {
-		t.Fatalf("sipgo read %q, %v after an empty pong; want the next message", buf[:n], err)
+	if n, err := (&sip.WSConnection{Conn: srv}).Read(buf); err == nil {
+		t.Fatalf("sipgo read %q after a pong with a payload; want its reader out of step", buf[:n])
 	}
 }
 
@@ -741,11 +740,14 @@ func TestWSNonSIPFrames(t *testing.T) {
 	for name, tc := range map[string]struct {
 		op      ws.OpCode
 		payload string
-		pongs   int
+		pongs   int // CRLF pongs
+		wsPongs int
 	}{
-		"binary CRLF": {ws.OpBinary, crlfPing, 4},
-		"binary NUL":  {ws.OpBinary, "\x00\x00", 0},
-		"text NUL":    {ws.OpText, "\x00\x00", 0},
+		"binary CRLF": {ws.OpBinary, crlfPing, 4, 0},
+		"binary NUL":  {ws.OpBinary, "\x00\x00", 0, 0},
+		"text NUL":    {ws.OpText, "\x00\x00", 0, 0},
+		"ping":        {ws.OpPing, "data", 0, 4},
+		"pong":        {ws.OpPong, "data", 0, 0},
 	} {
 		t.Run(name+"/rate", func(t *testing.T) {
 			overWSAndWSS(t, streamOpts{}, func(t *testing.T, h *harness, tr string) {
@@ -764,6 +766,12 @@ func TestWSNonSIPFrames(t *testing.T) {
 					t.Fatal(err)
 				}
 				waitFor(t, 3*time.Second, "a rate drop", func() bool { return h.rateDrops() == 1 })
+				if tc.op.IsControl() {
+					p.waitClosed(t)
+				}
+				if got := len(p.pongs); got != tc.wsPongs {
+					t.Errorf("WebSocket pongs = %d, want %d", got, tc.wsPongs)
+				}
 			})
 		})
 		t.Run(name+"/idle", func(t *testing.T) {
@@ -788,12 +796,8 @@ func TestWSNonSIPFrames(t *testing.T) {
 				if err := p.send(tc.op, []byte(tc.payload)); err != nil {
 					t.Fatal(err)
 				}
-				select {
-				case <-p.closed:
-				case <-time.After(3 * time.Second):
-					t.Fatal("a banned source kept its connection")
-				}
-				if len(p.msgs) != 0 || h.srv.ShieldStats().DropsByReason["banned"] != 1 {
+				p.waitClosed(t)
+				if len(p.msgs) != 0 || len(p.pongs) != 0 || h.srv.ShieldStats().DropsByReason["banned"] != 1 {
 					t.Fatal("expected a silent ban drop")
 				}
 			})
@@ -1025,11 +1029,265 @@ func TestWSCRLFPongUnwritable(t *testing.T) {
 		c, cli := pipeWSConn(t, h, lim)
 		c.out.state = wsOutFrames
 		go func() { _, _ = io.ReadFull(cli, make([]byte, 1)) }()
-		c.writeCRLFPong()
+		if err := c.writePong(wsCRLFPong); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("writePong: %v, want net.ErrClosed", err)
+		}
 		select {
 		case <-c.out.done:
 		default:
 			t.Fatal("the connection is still open after half a frame")
 		}
 	})
+}
+
+func (p *wsPeer) waitClosed(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the connection is still open")
+	}
+}
+
+func (p *wsPeer) expectWSPong(t *testing.T, payload string) {
+	t.Helper()
+	select {
+	case got := <-p.pongs:
+		if got != payload {
+			t.Fatalf("pong payload = %q, want %q", got, payload)
+		}
+	case <-p.closed:
+		t.Fatalf("the connection closed on a ping with payload %q", payload)
+	case <-time.After(3 * time.Second):
+		t.Fatalf("no pong for a ping with payload %q", payload)
+	}
+}
+
+// A client's ping gets its payload back in one pong, a client's pong gets
+// nothing, and neither costs the client its connection or its binding.
+func TestWSClientPingPong(t *testing.T) {
+	overWSAndWSS(t, streamOpts{}, func(t *testing.T, h *harness, tr string) {
+		p := dialWSPeerOver(t, h, tr)
+		p.registerOver(t, h, tr)
+		for i, payload := range []string{"", "ping", strings.Repeat("x", ws.MaxControlFramePayloadSize)} {
+			if err := p.send(ws.OpPong, []byte(payload)); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.send(ws.OpPing, []byte(payload)); err != nil {
+				t.Fatal(err)
+			}
+			p.expectWSPong(t, payload)
+			if st := p.request(t, ws.OpText, probeMsg(tr, i, 0)); !strings.Contains(st, "481") {
+				t.Fatalf("probe after %d bytes of payload: %q, want 481", len(payload), st)
+			}
+		}
+		if n := len(p.pongs); n != 0 {
+			t.Errorf("%d pongs too many", n)
+		}
+		if h.srv.loc.Count() != 1 || h.srv.streams.open() != 1 {
+			t.Errorf("%d bindings and %d connections, want 1 and 1", h.srv.loc.Count(), h.srv.streams.open())
+		}
+	})
+}
+
+// A ping between two fragments is answered before the message is complete,
+// and is no part of it.
+func TestWSPingBetweenFragments(t *testing.T) {
+	overWSAndWSS(t, streamOpts{}, func(t *testing.T, h *harness, tr string) {
+		p := dialWSPeerOver(t, h, tr)
+		msg := rawRegister(tr)
+		if _, err := p.c.Write(clientFrame(ws.OpText, false, msg[:9])); err != nil {
+			t.Fatal(err)
+		}
+		for _, payload := range []string{"", "ping"} {
+			if err := p.send(ws.OpPing, []byte(payload)); err != nil {
+				t.Fatal(err)
+			}
+			p.expectWSPong(t, payload)
+		}
+		if _, err := p.c.Write(clientFrame(ws.OpContinuation, true, msg[9:])); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, 3*time.Second, "the REGISTER to bind", func() bool { return h.srv.loc.Count() == 1 })
+	})
+}
+
+// A ping is read and answered whole wherever the reads cut it, with the SIP
+// messages around it intact.
+func TestWSPingCutAnywhere(t *testing.T) {
+	h := startStreamHarness(t, streamOpts{ws: true})
+	lim := h.srv.streamLim
+	lim.ping = time.Hour
+	c, cli := pipeWSConn(t, h, lim)
+	c.fr.(*wsFramer).feed([]byte("GET / HTTP/1.1\r\n\r\n"))
+	c.out.state = wsOutFrames
+	go func() {
+		in := append(clientFrame(ws.OpText, true, "one"), clientFrame(ws.OpPing, true, "ping")...)
+		for _, b := range append(in, clientFrame(ws.OpText, true, "two")...) {
+			_, _ = cli.Write([]byte{b})
+		}
+	}()
+	pong := make(chan string, 1)
+	go func() {
+		f, _ := ws.ReadFrame(cli)
+		pong <- fmt.Sprintf("%v %q", f.Header.OpCode == ws.OpPong && !f.Header.Masked, f.Payload)
+	}()
+	reader := &sip.WSConnection{Conn: c}
+	buf := make([]byte, 64)
+	for _, want := range []string{"one", "two"} {
+		if n, err := reader.Read(buf); err != nil || string(buf[:n]) != want {
+			t.Fatalf("read %q, %v; want %q", buf[:n], err, want)
+		}
+	}
+	if got := <-pong; got != `true "ping"` {
+		t.Errorf("the answer to the ping: %s", got)
+	}
+}
+
+// A client that pings and does not read stalls its own connection until the
+// write timeout closes it, and no other.
+func TestWSPingUnreadStallsOnlyItself(t *testing.T) {
+	overWSAndWSS(t, streamOpts{tune: func(l *streamLimits) { l.write = time.Second }}, func(t *testing.T, h *harness, tr string) {
+		p, other := dialWSPeerOver(t, h, tr), dialWSPeerOver(t, h, tr)
+		p.registerOver(t, h, tr)
+		_, c := serverConn(t, h, tr, p)
+		c.out.gate <- struct{}{} // another frame is stuck on its way out
+		if err := p.send(ws.OpPing, []byte("ping")); err != nil {
+			t.Fatal(err)
+		}
+		if err := other.send(ws.OpPing, []byte("other")); err != nil {
+			t.Fatal(err)
+		}
+		other.expectWSPong(t, "other")
+		select {
+		case <-p.closed:
+			t.Error("closed before the other connection was served")
+		default:
+		}
+		p.waitClosed(t)
+		waitFor(t, 3*time.Second, "its binding to go", func() bool { return h.srv.loc.Count() == 0 })
+		if st := other.request(t, ws.OpText, probeMsg(tr, 1, 0)); !strings.Contains(st, "481") {
+			t.Errorf("probe on the other connection: %q, want 481", st)
+		}
+	})
+}
+
+// A control frame that breaks RFC 6455 or never ends closes the connection,
+// without a pong.
+func TestWSBadControlFrame(t *testing.T) {
+	unmasked := ws.MustCompileFrame(ws.NewPingFrame([]byte("ping")))
+	for name, tc := range map[string]struct {
+		in  []byte
+		why string
+	}{
+		"payload over 125 bytes": {clientFrame(ws.OpPing, true, strings.Repeat("x", 126)), ""},
+		"unmasked":               {unmasked, ""},
+		"fragmented":             {clientFrame(ws.OpPing, false, "ping"), ""},
+		"unfinished header":      {clientFrame(ws.OpPing, true, "ping")[:1], "slow"},
+		"unfinished payload":     {clientFrame(ws.OpPing, true, "ping")[:8], "slow"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := startStreamHarness(t, streamOpts{ws: true, tune: func(l *streamLimits) { l.message = 250 * time.Millisecond }})
+			p := dialWSPeer(t, h)
+			if _, err := p.c.Write(tc.in); err != nil {
+				t.Fatal(err)
+			}
+			p.waitClosed(t)
+			if n := len(p.pongs); n != 0 {
+				t.Errorf("%d pongs, want 0", n)
+			}
+			if got := h.srv.metrics.Snapshot().StreamClosed["slow"]; (got == 1) != (tc.why == "slow") {
+				t.Errorf("slow closes = %d", got)
+			}
+		})
+	}
+}
+
+// A connection that ends anywhere inside a ping between two fragments ends
+// with an error: the part of the message it had is never passed on.
+func TestWSFragmentsCutInPing(t *testing.T) {
+	h := startStreamHarness(t, streamOpts{ws: true})
+	lim := h.srv.streamLim
+	lim.ping = time.Hour
+	ping := clientFrame(ws.OpPing, true, "ping")
+	for cut := range len(ping) + 1 {
+		c, cli := pipeWSConn(t, h, lim)
+		c.fr.(*wsFramer).feed([]byte("GET / HTTP/1.1\r\n\r\n"))
+		c.out.state = wsOutFrames
+		go func() { _, _ = io.Copy(io.Discard, cli) }() // the pong, if any
+		go func() {
+			_, _ = cli.Write(append(clientFrame(ws.OpText, false, "partial"), ping[:cut]...))
+			_ = cli.Close()
+		}()
+		buf := make([]byte, 64)
+		if n, err := c.Read(buf); n != 0 || err == nil {
+			t.Errorf("cut after %d of %d bytes of the ping: read %x, %v; want an error", cut, len(ping), buf[:n], err)
+		}
+	}
+}
+
+// Once a pong could not be written, nothing more is read from the connection,
+// though all the client sent is already buffered, as in one TLS record.
+func TestWSNothingReadAfterFailedPong(t *testing.T) {
+	h := startStreamHarness(t, streamOpts{ws: true})
+	lim := h.srv.streamLim
+	lim.ping, lim.write = time.Hour, 50*time.Millisecond
+	ping := clientFrame(ws.OpPing, true, "ping")
+	for name, frames := range map[string][][]byte{
+		"ping":                   {ping},
+		"ping between fragments": {clientFrame(ws.OpText, false, "la"), ping, clientFrame(ws.OpContinuation, true, "te")},
+		"double CRLF":            {clientFrame(ws.OpText, true, crlfPing)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := pipeWSConn(t, h, lim)
+			f := c.fr.(*wsFramer)
+			f.feed([]byte("GET / HTTP/1.1\r\n\r\n"))
+			f.wire = bytes.NewReader(bytes.Join(append(frames, clientFrame(ws.OpText, true, "late")), nil))
+			c.out.state = wsOutFrames
+			c.out.gate <- struct{}{} // another frame is stuck on its way out
+			buf := make([]byte, 64)
+			if name == "double CRLF" {
+				// sipgo reads it as a message, and the read filter answers it.
+				if _, err := (&sip.WSConnection{Conn: c}).Read(buf); err != nil {
+					t.Fatal(err)
+				}
+				_ = c.writePong(wsCRLFPong)
+			}
+			if n, err := c.Read(buf); n != 0 || !errors.Is(err, net.ErrClosed) {
+				t.Errorf("read %x, %v; want net.ErrClosed", buf[:n], err)
+			}
+		})
+	}
+}
+
+// A REGISTER sent right behind a ping whose pong cannot be written leaves no
+// binding: the close has already dropped the connection's bindings, once.
+func TestWSFailedPongLeavesNoBinding(t *testing.T) {
+	for name, ping := range map[string][]byte{
+		"ping":        clientFrame(ws.OpPing, true, "ping"),
+		"double CRLF": clientFrame(ws.OpText, true, crlfPing),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := startStreamHarness(t, streamOpts{wss: true, tune: func(l *streamLimits) { l.write = 200 * time.Millisecond }})
+			p := dialWSPeerOver(t, h, "wss")
+			if st := p.request(t, ws.OpText, probeMsg("wss", 1000, 0)); !strings.Contains(st, "481") {
+				t.Fatalf("probe: %q, want 481", st)
+			}
+			_, c := serverConn(t, h, "wss", p)
+			c.out.gate <- struct{}{} // another frame is stuck on its way out
+			in := append(ping, clientFrame(ws.OpText, true, rawRegister("wss"))...)
+			for i := range 30 {
+				in = append(in, clientFrame(ws.OpText, true, probeMsg("wss", i, 0))...)
+			}
+			if _, err := p.c.Write(in); err != nil {
+				t.Fatal(err)
+			}
+			p.waitClosed(t)
+			waitFor(t, 3*time.Second, "the slot to go", func() bool { return h.srv.streams.open() == 0 })
+			time.Sleep(200 * time.Millisecond) // time for the REGISTER to reach the switch
+			if r, b := len(h.fs.received(sip.REGISTER)), h.srv.loc.Count(); r != 0 || b != 0 {
+				t.Errorf("%d REGISTERs at the switch and %d bindings, want none", r, b)
+			}
+		})
+	}
 }

@@ -92,6 +92,7 @@ sipgo is upgraded or downgraded:
 - `provTable` (`internal/edge/prov.go`): replays INVITE provisionals sipgo drops when a final overtakes them (§7.7).
 - `listener.Serve` (`internal/edge/edge.go`): listeners bypass sipgo's `ListenAndServe*` helpers and are served through its `Serve*` methods (§4.3).
 - `streamConn.readWS` and `streamConn.readFragments` (`internal/edge/stream.go`) present each binary or fragmented message as one text frame. sipgo's `WSConnection.Read` discards binary frames and can join a first fragment to the next message. `wsFramer.feed` accounts for empty and all-NUL reads that `TransportWS.readConnection` skips before the filter (§7.1a).
+- `streamConn.readControl` (`internal/edge/stream.go`) keeps WebSocket pings and pongs from sipgo, whose `WSConnection.Read` takes a control frame's payload for the next frame header, and answers pings, which sipgo does not (§7.1a).
 - `streamConn.writeWS` (`internal/edge/wsping.go`): gates WS frame writes, because sipgo writes a frame's header and payload as two unlocked writes (§7.1a).
 - `Server.answerCRLFPing` (`internal/edge/wsping.go`): answers a double CRLF on ws and wss, which sipgo only discards there (on tcp and tls it sends the CRLF itself), and finds the connection in sipgo's pool, as a `sip.WSConnection` around the `streamConn` (§7.1a).
 - `sipgoHandler` (`internal/edge/sipgolog.go`): rewrites or drops sipgo log records that a remote peer can trigger or that carry its bytes (§7.1).
@@ -788,6 +789,18 @@ Every timeout is in §15.2, every refuse and close reason in §13.1.
   continuation under one size limit and one deadline. It hands sipgo one
   masked text frame containing the combined payload. The next message stays
   separate. FreeSBC still sends text.
+- **WebSocket control frames.** `streamConn.readControl` reads a client's ping
+  or pong whole, under one deadline, and sipgo never sees it. Once
+  `streamConn.observe` has let the frame through, a ping is answered with a pong
+  that echoes its payload (`streamConn.answerPing`), so a banned source or an
+  empty bucket gets none. `streamConn.readFragments` answers a ping between two
+  fragments the same way, before the message is complete. The pong takes the
+  write gate and runs on the connection's read loop, so a client that pings and
+  does not read stalls only itself. A pong that cannot be written closes the
+  connection, logged at Debug, with no close reason. `streamConn.Read` returns
+  nothing more from a closed ws or wss connection, even what is already
+  buffered: a REGISTER behind the ping would bind a dead connection. A control
+  frame that breaks RFC 6455 (a payload over 125 bytes, no mask) closes it too.
 - **WebSocket accounting.** The read filter checks the ban and charges one
   token per message, including a CRLF keep-alive. `streamConn.charge` covers
   each continuation and control frame, including controls between fragments,
@@ -809,15 +822,12 @@ Every timeout is in §15.2, every refuse and close reason in §13.1.
   switch would keep ringing a dead agent. Every accepted ws and wss connection
   is therefore pinged every `wsPingInterval` and closed when no pong is read
   within `wsPongTimeout`, whatever it carries; the close drops its bindings, so
-  the switch's next INVITE gets a 404 at once. Two sipgo behaviours shape the
-  write side (`TestSipgoWSFrameContract` guards both):
-  - `WSConnection.Write` writes each frame as two unlocked `Write` calls, header
-    then payload, so a ping or another transaction's frame could land between
-    them. `streamConn.writeWS` holds a lone frame header (`wsFrameHeader`)
-    behind a write gate until its payload arrives and writes both at once;
-    `streamConn.writePing` takes the same gate.
-  - `WSConnection.Read` steps over a control frame's header but not its payload,
-    and a pong echoes its ping's data, so the ping is empty.
+  the switch's next INVITE gets a 404 at once. sipgo's `WSConnection.Write`
+  writes each frame as two unlocked `Write` calls, header then payload
+  (`TestSipgoWSFrameContract`), so a ping or another transaction's frame could
+  land between them. `streamConn.writeWS` holds a lone frame header
+  (`wsFrameHeader`) behind a write gate until its payload arrives and writes both
+  at once; `streamConn.writePing` takes the same gate.
 - **CRLF keep-alive on ws and wss** (`wsping.go`). A browser's script cannot see
   those pings, so its own check that the edge is there is a message of exactly a
   double CRLF, answered with a single CRLF in a text frame of its own, whether
