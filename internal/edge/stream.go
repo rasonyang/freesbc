@@ -592,6 +592,15 @@ func (c *streamConn) arm() {
 // Error).
 func (c *streamConn) Read(p []byte) (int, error) {
 	for {
+		if c.out != nil {
+			select {
+			case <-c.out.done:
+				// Closed, its bindings dropped: what is still buffered, such
+				// as the rest of a TLS record, must not make new ones.
+				return 0, net.ErrClosed
+			default:
+			}
+		}
 		var n int
 		var err error
 		if len(c.pending) > 0 {
@@ -707,6 +716,9 @@ func (c *streamConn) readFragments(f *wsFramer, p []byte, n int) (int, error) {
 		case ws.OpPing:
 			data := make([]byte, h.Length)
 			if _, err := io.ReadFull(payload, data); err != nil {
+				if err == io.EOF {
+					err = io.ErrUnexpectedEOF // io.ReadAll takes io.EOF for the end of the message
+				}
 				return err
 			}
 			return c.answerPing(data)

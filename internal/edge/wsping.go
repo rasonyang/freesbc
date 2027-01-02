@@ -241,7 +241,7 @@ func (s *Server) answerCRLFPing(network string, raddr net.Addr) {
 	_, _ = conn.TryClose()
 	if wsc, ok := conn.(*sip.WSConnection); ok {
 		if c, ok := wsc.Conn.(*streamConn); ok && c.out != nil {
-			c.writePong(wsCRLFPong)
+			_ = c.writePong(wsCRLFPong) // the next Read sees the close
 		}
 	}
 }
@@ -253,18 +253,20 @@ func (c *streamConn) answerPing(payload []byte) error {
 	if err != nil {
 		return err
 	}
-	c.writePong(frame)
-	return nil
+	return c.writePong(frame)
 }
 
 // writePong writes the answer to a client's ping, and closes the connection
-// when it cannot: part of the frame may be on the wire.
-func (c *streamConn) writePong(frame []byte) {
+// when it cannot: part of the frame may be on the wire. It then returns
+// net.ErrClosed, which ends the read loop.
+func (c *streamConn) writePong(frame []byte) error {
 	if err := c.writeFrame(frame); err != nil {
 		c.l.s.log.Debug("pong not written; connection closed",
 			"transport", c.l.transport, "public_remote", c.remote, "err", err)
 		_ = c.Close()
+		return net.ErrClosed
 	}
+	return nil
 }
 
 // keepalive pings the client every lim.ping and closes the connection when

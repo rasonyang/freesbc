@@ -3,6 +3,7 @@ package edge
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1028,7 +1029,9 @@ func TestWSCRLFPongUnwritable(t *testing.T) {
 		c, cli := pipeWSConn(t, h, lim)
 		c.out.state = wsOutFrames
 		go func() { _, _ = io.ReadFull(cli, make([]byte, 1)) }()
-		c.writePong(wsCRLFPong)
+		if err := c.writePong(wsCRLFPong); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("writePong: %v, want net.ErrClosed", err)
+		}
 		select {
 		case <-c.out.done:
 		default:
@@ -1195,6 +1198,95 @@ func TestWSBadControlFrame(t *testing.T) {
 			}
 			if got := h.srv.metrics.Snapshot().StreamClosed["slow"]; (got == 1) != (tc.why == "slow") {
 				t.Errorf("slow closes = %d", got)
+			}
+		})
+	}
+}
+
+// A connection that ends anywhere inside a ping between two fragments ends
+// with an error: the part of the message it had is never passed on.
+func TestWSFragmentsCutInPing(t *testing.T) {
+	h := startStreamHarness(t, streamOpts{ws: true})
+	lim := h.srv.streamLim
+	lim.ping = time.Hour
+	ping := clientFrame(ws.OpPing, true, "ping")
+	for cut := range len(ping) + 1 {
+		c, cli := pipeWSConn(t, h, lim)
+		c.fr.(*wsFramer).feed([]byte("GET / HTTP/1.1\r\n\r\n"))
+		c.out.state = wsOutFrames
+		go func() { _, _ = io.Copy(io.Discard, cli) }() // the pong, if any
+		go func() {
+			_, _ = cli.Write(append(clientFrame(ws.OpText, false, "partial"), ping[:cut]...))
+			_ = cli.Close()
+		}()
+		buf := make([]byte, 64)
+		if n, err := c.Read(buf); n != 0 || err == nil {
+			t.Errorf("cut after %d of %d bytes of the ping: read %x, %v; want an error", cut, len(ping), buf[:n], err)
+		}
+	}
+}
+
+// Once a pong could not be written, nothing more is read from the connection,
+// though all the client sent is already buffered, as in one TLS record.
+func TestWSNothingReadAfterFailedPong(t *testing.T) {
+	h := startStreamHarness(t, streamOpts{ws: true})
+	lim := h.srv.streamLim
+	lim.ping, lim.write = time.Hour, 50*time.Millisecond
+	ping := clientFrame(ws.OpPing, true, "ping")
+	for name, frames := range map[string][][]byte{
+		"ping":                   {ping},
+		"ping between fragments": {clientFrame(ws.OpText, false, "la"), ping, clientFrame(ws.OpContinuation, true, "te")},
+		"double CRLF":            {clientFrame(ws.OpText, true, crlfPing)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := pipeWSConn(t, h, lim)
+			f := c.fr.(*wsFramer)
+			f.feed([]byte("GET / HTTP/1.1\r\n\r\n"))
+			f.wire = bytes.NewReader(bytes.Join(append(frames, clientFrame(ws.OpText, true, "late")), nil))
+			c.out.state = wsOutFrames
+			c.out.gate <- struct{}{} // another frame is stuck on its way out
+			buf := make([]byte, 64)
+			if name == "double CRLF" {
+				// sipgo reads it as a message, and the read filter answers it.
+				if _, err := (&sip.WSConnection{Conn: c}).Read(buf); err != nil {
+					t.Fatal(err)
+				}
+				_ = c.writePong(wsCRLFPong)
+			}
+			if n, err := c.Read(buf); n != 0 || !errors.Is(err, net.ErrClosed) {
+				t.Errorf("read %x, %v; want net.ErrClosed", buf[:n], err)
+			}
+		})
+	}
+}
+
+// A REGISTER sent right behind a ping whose pong cannot be written leaves no
+// binding: the close has already dropped the connection's bindings, once.
+func TestWSFailedPongLeavesNoBinding(t *testing.T) {
+	for name, ping := range map[string][]byte{
+		"ping":        clientFrame(ws.OpPing, true, "ping"),
+		"double CRLF": clientFrame(ws.OpText, true, crlfPing),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := startStreamHarness(t, streamOpts{wss: true, tune: func(l *streamLimits) { l.write = 200 * time.Millisecond }})
+			p := dialWSPeerOver(t, h, "wss")
+			if st := p.request(t, ws.OpText, probeMsg("wss", 1000, 0)); !strings.Contains(st, "481") {
+				t.Fatalf("probe: %q, want 481", st)
+			}
+			_, c := serverConn(t, h, "wss", p)
+			c.out.gate <- struct{}{} // another frame is stuck on its way out
+			in := append(ping, clientFrame(ws.OpText, true, rawRegister("wss"))...)
+			for i := range 30 {
+				in = append(in, clientFrame(ws.OpText, true, probeMsg("wss", i, 0))...)
+			}
+			if _, err := p.c.Write(in); err != nil {
+				t.Fatal(err)
+			}
+			p.waitClosed(t)
+			waitFor(t, 3*time.Second, "the slot to go", func() bool { return h.srv.streams.open() == 0 })
+			time.Sleep(200 * time.Millisecond) // time for the REGISTER to reach the switch
+			if r, b := len(h.fs.received(sip.REGISTER)), h.srv.loc.Count(); r != 0 || b != 0 {
+				t.Errorf("%d REGISTERs at the switch and %d bindings, want none", r, b)
 			}
 		})
 	}

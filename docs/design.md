@@ -797,8 +797,10 @@ Every timeout is in §15.2, every refuse and close reason in §13.1.
   fragments the same way, before the message is complete. The pong takes the
   write gate and runs on the connection's read loop, so a client that pings and
   does not read stalls only itself. A pong that cannot be written closes the
-  connection, logged at Debug, with no close reason. A control frame that breaks
-  RFC 6455 (a payload over 125 bytes, no mask) closes it too.
+  connection, logged at Debug, with no close reason. `streamConn.Read` returns
+  nothing more from a closed ws or wss connection, even what is already
+  buffered: a REGISTER behind the ping would bind a dead connection. A control
+  frame that breaks RFC 6455 (a payload over 125 bytes, no mask) closes it too.
 - **WebSocket accounting.** The read filter checks the ban and charges one
   token per message, including a CRLF keep-alive. `streamConn.charge` covers
   each continuation and control frame, including controls between fragments,
