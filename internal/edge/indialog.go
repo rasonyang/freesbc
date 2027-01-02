@@ -32,6 +32,20 @@ func (s *Server) onReInvite(req *sip.Request, tx sip.ServerTransaction, onPrivat
 		s.reject(req, tx, 481, "Call/Transaction Does Not Exist")
 		return
 	}
+	// On stream transports sipgo terminates the server transaction as soon as
+	// this handler returns. Record any non-2xx outcome before returning so a
+	// late hop-by-hop ACK (RFC 3261 §17.1.1.3) that misses the transaction is
+	// absorbed in onAck instead of being forwarded to the far end.
+	if sip.NetworkToLower(req.Transport()) != "udp" {
+		cseq := fsip.CSeqNumber(req)
+		branch := topViaBranch(req)
+		defer func() {
+			ft, _ := tx.(*finalTracker)
+			if ft == nil || ft.status() < 200 || ft.status() >= 300 {
+				d.noteRefusedReInvite(from.plane, cseq, branch)
+			}
+		}()
+	}
 	d.noteCSeq(req)
 	body := req.Body()
 	offerless := len(body) == 0
@@ -497,6 +511,15 @@ func signalledMedia(body *sdp.Session) (remote, rtcp netip.AddrPort) {
 	return netip.AddrPortFrom(a.Address, uint16(a.Port)), rtcp
 }
 
+func topViaBranch(req *sip.Request) string {
+	if v := req.Via(); v != nil && v.Params != nil {
+		if b, ok := v.Params.Get("branch"); ok {
+			return b
+		}
+	}
+	return ""
+}
+
 // onAck forwards an ACK. A 2xx ACK is a separate end-to-end transaction
 // (RFC 3261 §13.2.2.4) and must be sent statelessly; sipgo refuses an ACK in
 // TransactionRequest.
@@ -505,6 +528,12 @@ func (s *Server) onAck(req *sip.Request, tx sip.ServerTransaction, in inbound) {
 	from, to, dest, d, ok := s.directionFor(snap, req, in.private())
 	if !ok {
 		return // nothing to forward it to; an ACK gets no response
+	}
+	if d != nil && sip.NetworkToLower(req.Transport()) != "udp" &&
+		d.isRefusedReInviteAck(from.plane, fsip.CSeqNumber(req), topViaBranch(req)) {
+		s.log.Debug("late ACK to a non-2xx re-INVITE absorbed",
+			"sip_call_id", fsip.CallID(req), "cseq", fsip.CSeqNumber(req))
+		return
 	}
 	hide, _ := s.hideLeg(snap, req, d, from, to)
 	out, err := s.prepareForwardFor(req, from, to, dest, false, hide)

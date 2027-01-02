@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net"
@@ -732,4 +733,82 @@ func TestEndedDialogNotRetainedByReInviteCancelHook(t *testing.T) {
 	if wp.Value() != nil {
 		t.Error("the ended dialog is still reachable while the re-INVITE's transaction lingers")
 	}
+}
+
+// Issue #566: on TCP, sipgo ends the INVITE server transaction as soon as the
+// handler returns. A late hop-by-hop ACK to a 487 (CANCEL) or to a local
+// refusal (488) arrives with no matching transaction and reaches onAck; it must
+// still be absorbed rather than forwarded to the far end.
+func TestReInviteLateAckNon2xxTCP(t *testing.T) {
+	t.Run("late ACK after CANCEL 487", func(t *testing.T) {
+		c := tcpPhoneToSwitchCancelRig(t)
+		c.onFar(c.ringUntilCancelled)
+		before := c.mediaState()
+		re := c.request(movingOffer(t))
+		fwd := c.sendAndCancel(t, re)
+		c.checkCancel(t, fwd)
+
+		// Wait until the offer slot is free (onReInvite has returned and
+		// sipgo has terminated the TCP server transaction).
+		waitFor(t, 3*time.Second, "re-INVITE offer slot free", func() bool {
+			c.d.tab.mu.Lock()
+			defer c.d.tab.mu.Unlock()
+			return c.d.reInviteOffers == 0
+		})
+
+		// Send a late hop-by-hop ACK carrying the re-INVITE's Via branch.
+		ack := sip.NewRequest(sip.ACK, re.Recipient)
+		if via := re.Via(); via != nil {
+			ack.AppendHeader(via.Clone())
+		}
+		sip.CopyHeaders("From", re, ack)
+		sip.CopyHeaders("To", re, ack)
+		sip.CopyHeaders("Call-ID", re, ack)
+		ack.AppendHeader(&sip.CSeqHeader{SeqNo: fsip.CSeqNumber(re), MethodName: sip.ACK})
+		mf := sip.MaxForwardsHeader(70)
+		ack.AppendHeader(&mf)
+		ack.SetTransport("TCP")
+		ack.SetDestination(re.Destination())
+		if err := c.cli.WriteRequest(ack); err != nil {
+			t.Fatalf("send late ACK: %v", err)
+		}
+
+		// Sync via a subsequent UPDATE so the late ACK has definitely been
+		// processed on the TCP connection before checking the switch.
+		if code := c.update(3); code != 200 {
+			t.Fatalf("UPDATE after late ACK: got %d, want 200", code)
+		}
+		c.checkGoesOn(t, before, 0)
+	})
+
+	t.Run("ACK after local 488 refusal", func(t *testing.T) {
+		c := tcpPhoneToSwitchCancelRig(t)
+		before := c.mediaState()
+		re := c.request("not SDP")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		tx, err := c.cli.TransactionRequest(ctx, re)
+		if err != nil {
+			t.Fatalf("re-INVITE: %v", err)
+		}
+		defer tx.Terminate()
+		var final *sip.Response
+		for res := range tx.Responses() {
+			if res.StatusCode >= 200 {
+				final = res
+				break
+			}
+		}
+		if final == nil || final.StatusCode != 488 {
+			t.Fatalf("re-INVITE refusal: got %v, want 488", final)
+		}
+		// Sync via an UPDATE so the requester's ACK to 488 has been processed.
+		if code := c.update(3); code != 200 {
+			t.Fatalf("UPDATE after 488: got %d, want 200", code)
+		}
+		if n := len(c.got(sip.INVITE, 2)); n != 0 {
+			t.Errorf("switch saw %d refused re-INVITE(s), want 0", n)
+		}
+		c.checkGoesOn(t, before, 0)
+	})
 }

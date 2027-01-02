@@ -297,6 +297,10 @@ type dialog struct {
 	owed *owedAnswer
 	// ack is the 2xx ACK still owed (ack.go); nil once it arrived.
 	ack *ackOwed
+	// refusedReInvites remembers recent non-2xx re-INVITE transactions on
+	// stream transports so a hop-by-hop ACK that arrives after sipgo ends
+	// the server transaction is absorbed in onAck rather than forwarded.
+	refusedReInvites []non2xxAck
 	// lastAck is the answer the last owed answer was rebuilt into, kept so
 	// that a retransmitted ACK (the first never reached the callee, which
 	// retransmits its 2xx) is restated rather than stripped. It is cleared
