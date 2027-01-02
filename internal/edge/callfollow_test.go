@@ -357,26 +357,13 @@ func mustBinding(t *testing.T, h *harness, callID string) Binding {
 }
 
 // Without a new registration nothing moves: an in-dialog request from a new
-// connection does not move the call, the BYE is lost as before, and the old
+// connection does not move the call, the BYE is lost as before, and the stale
 // address is not dialed.
 func TestCallStaysWithoutRegistration(t *testing.T) {
 	h := startHarness(t, true)
 	r := callingRig(t, h)
 	source := r.d.routeSnapshot().publicRemote
 	r.drop(t, r.phone)
-
-	trap, err := net.Listen("tcp", source)
-	if err != nil {
-		t.Fatalf("listen on the client's old address: %v", err)
-	}
-	dialed := make(chan struct{}, 1)
-	go func() {
-		if c, err := trap.Accept(); err == nil {
-			_ = c.Close()
-			dialed <- struct{}{}
-		}
-	}()
-	defer trap.Close()
 
 	fresh := r.another(t)
 	invite := h.fs.received(sip.INVITE)[0]
@@ -400,6 +387,24 @@ func TestCallStaysWithoutRegistration(t *testing.T) {
 	if got := r.d.routeSnapshot().publicRemote; got != source {
 		t.Errorf("an in-dialog request moved the call to %s", got)
 	}
+
+	// Put a listener behind the call's stale address. Linux does not let it
+	// bind the client's own old port, so the call is pointed at the listener.
+	trap, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer trap.Close()
+	dialed := make(chan struct{}, 1)
+	go func() {
+		if c, err := trap.Accept(); err == nil {
+			_ = c.Close()
+			dialed <- struct{}{}
+		}
+	}()
+	h.srv.dialogs.mu.Lock()
+	r.d.route.publicRemote = trap.Addr().String()
+	h.srv.dialogs.mu.Unlock()
 
 	if res := r.bye(t); res.StatusCode != 200 {
 		t.Errorf("BYE: the switch got %d, want FreeSBC's own 200", res.StatusCode)
