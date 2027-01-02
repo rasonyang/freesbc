@@ -111,7 +111,11 @@ type latch struct {
 	signalled netip.AddrPort
 	// sigSource is the IP the side's SIP signalling came from, when the
 	// signaling plane knows it (setSignallingSource); zero otherwise.
+	// prevSig is the earlier signalling IP kept vouched for while a pinned
+	// side remains latched at it after a move; cleared once the latch moves
+	// to another IP or relatch re-arms it.
 	sigSource netip.Addr
+	prevSig   netip.Addr
 	// dst is the PROVISIONAL send-to address seeded from SDP (invalid when
 	// none). It carries the reverse direction until an inbound packet
 	// latches — and, while learning is delayed, until LearnDelay has
@@ -173,22 +177,32 @@ func (l *latch) clock() time.Time {
 func (l *latch) setSignallingSource(ip netip.Addr) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	prev := l.sigSource
 	l.sigSource = ip.Unmap()
 	if !l.pinSeed {
 		return
 	}
 	switch {
 	case l.rank == rankNone:
+		l.prevSig = netip.Addr{}
 		// A pinned side whose SDP is already known (an earlier fork's
 		// phone, a seed that came before its source, a client that moved)
 		// follows the new source until a packet latches.
 		l.dst = l.pinnedDst()
-	case l.rank == rankAny && hostOf(l.remote) == l.sigSource:
-		// The client's media moved before its signalling. Its source is
-		// vouched for now, so it can only be replaced once it is silent,
-		// and media no longer waits at the SDP address (LearnDelay).
-		l.rank = rankSignalled
-		l.dst = l.pinnedDst()
+	case hostOf(l.remote) == l.sigSource:
+		l.prevSig = netip.Addr{}
+		if l.rank == rankAny {
+			// The client's media moved before its signalling. Its source is
+			// vouched for now, so it can only be replaced once it is silent,
+			// and media no longer waits at the SDP address (LearnDelay).
+			l.rank = rankSignalled
+			l.dst = l.pinnedDst()
+		}
+	case prev.IsValid() && hostOf(l.remote) == prev:
+		// The stream stays latched at the IP signalling just left: keep
+		// vouching for it so a port change on that IP still heals until
+		// the latch moves elsewhere or relatch re-arms it.
+		l.prevSig = prev
 	}
 }
 
@@ -205,6 +219,9 @@ func (l *latch) pinnedDst() netip.AddrPort {
 func (l *latch) setPinSeed(on bool) {
 	l.mu.Lock()
 	l.pinSeed = on
+	if !on {
+		l.prevSig = netip.Addr{}
+	}
 	l.mu.Unlock()
 }
 
@@ -231,6 +248,7 @@ func (l *latch) relatch(addr netip.AddrPort) {
 	l.dst = netip.AddrPort{}
 	l.remote = netip.AddrPort{}
 	l.rank = rankNone
+	l.prevSig = netip.Addr{}
 	l.exactLost = false
 	l.cand = candidate{}
 	l.mu.Unlock()
@@ -330,7 +348,8 @@ func (l *latch) rankOf(src netip.AddrPort) latchRank {
 	case l.signalled.IsValid() && ip == l.signalled.Addr() && src.Port() == l.signalled.Port():
 		return rankExact
 	case l.expected.IsValid() && ip == l.expected.Unmap(),
-		l.sigSource.IsValid() && ip == l.sigSource:
+		l.sigSource.IsValid() && ip == l.sigSource,
+		l.prevSig.IsValid() && ip == l.prevSig:
 		return rankSignalled
 	}
 	return rankAny
@@ -470,6 +489,9 @@ func (l *latch) decide(src netip.AddrPort, pkt []byte, now time.Time, proven boo
 		// learned about its SDP address belongs to the IP it left.
 		l.exactLost = false
 		l.dst = l.pinnedDst()
+	}
+	if l.prevSig.IsValid() && hostOf(src) != l.prevSig {
+		l.prevSig = netip.Addr{}
 	}
 	l.remote = netip.AddrPortFrom(src.Addr().Unmap(), src.Port())
 	l.rank = r
@@ -702,11 +724,13 @@ func (s *Session) RTPPort(side Side) int { return s.pairs[side].RTPPort() }
 //
 // It may change during the call, when a pinned side's client has moved. A
 // side with nothing latched then sends to the new IP at once. A latched
-// stream stays as it is, its destination too, until its source has been
-// silent for LatchFallback and a packet comes from the new IP: that packet
-// takes the latch, and media goes to where it came from, also when the SDP
-// names the old IP. The old IP is no longer vouched for, unless the SDP
-// names it.
+// stream stays as it is, its destination too, and keeps vouching for the
+// old IP while it remains latched there (so a port change on the old IP
+// still heals after LatchFallback) until the latch moves to another IP or
+// Relatch re-arms it. Once the latched source has been silent for
+// LatchFallback, a packet from the new IP takes the latch, media goes to
+// where it came from (also when the SDP names the old IP), and the old IP
+// is no longer vouched for unless the SDP names it.
 func (s *Session) SetSignallingSource(side Side, ip netip.Addr) {
 	s.rtp[side].setSignallingSource(ip)
 	s.rtcp[side].setSignallingSource(ip)
