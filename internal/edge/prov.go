@@ -32,6 +32,9 @@ import (
 // Not covered: provisionals on in-dialog (re-INVITE) transactions and
 // forked 2xx after the first (watch2xx), which are not relayed through
 // pumpInvite.
+//
+// It also notes that any response at all was read, a 100 included, for an
+// INVITE whose connection closes (answered).
 type provTable struct {
 	mu   sync.Mutex // leaf: held for a map lookup and a short append only
 	recs map[string]*provRec
@@ -41,8 +44,9 @@ type provTable struct {
 const provCap = 32
 
 type provRec struct {
-	seq  uint64
-	resp []provEntry
+	seq      uint64
+	resp     []provEntry
+	answered bool // a response was read, a 100 included
 }
 
 type provEntry struct {
@@ -75,7 +79,7 @@ func (t *provTable) register(out *sip.Request) (release func()) {
 // must never block.
 func (t *provTable) observe(m sip.Message) {
 	res, ok := m.(*sip.Response)
-	if !ok || res.StatusCode == 100 {
+	if !ok {
 		return
 	}
 	if cs := res.CSeq(); cs == nil || cs.MethodName != sip.INVITE {
@@ -94,12 +98,28 @@ func (t *provTable) observe(m sip.Message) {
 	if rec == nil {
 		return
 	}
+	rec.answered = true
+	if res.StatusCode == 100 {
+		return // hop-by-hop, never relayed
+	}
 	rec.seq++
 	if len(rec.resp) >= provCap {
 		copy(rec.resp, rec.resp[1:])
 		rec.resp = rec.resp[:len(rec.resp)-1]
 	}
 	rec.resp = append(rec.resp, provEntry{seq: rec.seq, res: res})
+}
+
+// answered reports whether any response to out has been read.
+func (t *provTable) answered(out *sip.Request) bool {
+	key, err := sip.ClientTxKeyMake(out)
+	if err != nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rec := t.recs[key]
+	return rec != nil && rec.answered
 }
 
 // before returns the provisional responses recorded for out's transaction

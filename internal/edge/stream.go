@@ -78,11 +78,13 @@ const (
 	// streamUpgradeMax bounds a WebSocket upgrade request.
 	streamUpgradeMax = 8 << 10
 	// wsPingInterval is how often a ws or wss connection is pinged, from the
-	// end of its upgrade.
+	// end of its upgrade. An INVITE sent over it causes a ping in between
+	// (streamConn.pingNow).
 	wsPingInterval = 30 * time.Second
 	// wsPongTimeout is how long a ping waits for a pong before the
-	// connection is closed, whatever it carries. It is shorter than
-	// wsPingInterval, so one ping is outstanding at a time.
+	// connection is closed, whatever it carries. No other ping is sent while
+	// one is unanswered (streamConn.keepalive). It bounds how long an INVITE
+	// waits for a client that has vanished.
 	wsPongTimeout = 10 * time.Second
 )
 
@@ -515,6 +517,9 @@ type streamConn struct {
 	// out is the write side of a ws or wss connection (wsping.go); nil on
 	// tcp, tls and dialed connections.
 	out *wsOut
+	// handing is whether the read loop holds out.reading. Only the reading
+	// goroutine touches it.
+	handing bool
 
 	// pending holds the WebSocket upgrade request or a reassembled frame
 	// that sipgo has yet to read.
@@ -591,16 +596,18 @@ func (c *streamConn) arm() {
 // sipgo logs at Debug as an ordinary close (a timeout error would be logged at
 // Error).
 func (c *streamConn) Read(p []byte) (int, error) {
+	if c.handing {
+		c.handing = false
+		c.out.reading.Unlock()
+	}
+	f, _ := c.fr.(*wsFramer)
 	for {
-		if c.out != nil {
-			select {
-			case <-c.out.done:
-				// Closed, its bindings dropped: what is still buffered, such
-				// as the rest of a TLS record, must not make new ones.
-				return 0, net.ErrClosed
-			default:
-			}
+		if c.out != nil && c.out.closed() {
+			// Closed, its bindings dropped: what is still buffered, such
+			// as the rest of a TLS record, must not make new ones.
+			return 0, net.ErrClosed
 		}
+		inPayload := f != nil && f.state == wsPayload
 		var n int
 		var err error
 		if len(c.pending) > 0 {
@@ -611,7 +618,7 @@ func (c *streamConn) Read(p []byte) (int, error) {
 			}
 		} else {
 			c.arm()
-			if f, ok := c.fr.(*wsFramer); ok && f.state != wsHTTP {
+			if f != nil && f.state != wsHTTP {
 				n, err = c.readWS(f, p)
 				if n == 0 && err == nil {
 					continue // a ping or a pong, kept from sipgo
@@ -622,6 +629,16 @@ func (c *streamConn) Read(p []byte) (int, error) {
 		}
 		if n > 0 && !c.observe(p[:n]) {
 			return 0, io.EOF
+		}
+		// The end of a payload. sipgo reads one only of a frame it accepts,
+		// and always reads again after it, which a header does not promise.
+		if inPayload && f.state == wsHead && c.out != nil {
+			c.out.reading.Lock()
+			if c.out.closed() {
+				c.out.reading.Unlock()
+				return 0, net.ErrClosed
+			}
+			c.handing = true
 		}
 		if err == nil || !isTimeout(err) || n > 0 {
 			return n, err
@@ -837,9 +854,11 @@ func (c *streamConn) writeRaw(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// Close releases the connection's slot and drops the registration bindings
-// made over it. sipgo's pool may close a connection more than once, and the
-// hook must not run again after the address has been reused.
+// Close releases the connection's slot, drops the registration bindings made
+// over it and, on ws and wss, ends the INVITEs sent over it that have drawn no
+// response: they wait on out.done (pumpInvite). sipgo's pool may close a
+// connection more than once, and the hook must not run again after the address
+// has been reused. It can run with that pool locked, so it must not use it.
 //
 // A stream registration is only reachable through its own connection: there
 // is no address to dial (RFC 5626 flow semantics). Keeping the binding would
@@ -849,24 +868,25 @@ func (c *streamConn) Close() error {
 	c.closeOnce.Do(func() {
 		s := c.l.s
 		if c.out != nil {
-			close(c.out.done) // ends the keep-alive and any wait for the write gate
+			close(c.out.done)
 		}
 		// Before the socket closes: once it has, the proxy may reuse the
-		// port for a new connection, whose entry this must not remove.
+		// port for a new connection, whose entries this must not remove, and
+		// which must not be taken for this one (wsFlow).
 		if c.forwarded {
 			s.fwd.del(c.l.transport, c.ap)
 		}
-		err = c.Conn.Close()
-		if c.unroute != nil {
-			c.unroute()
-		}
-		s.streams.release(c.slotIP, c.carrier)
-		s.metrics.StreamConnClosed(c.l.transport)
 		if n := s.loc.RemoveBySource(c.l.transport, c.ap); n > 0 {
 			s.metrics.SetRegistrations(s.loc.Count())
 			s.log.Debug("stream connection closed; dropped its registration bindings",
 				"transport", c.l.transport, "public_remote", c.remote, "count", n)
 		}
+		err = c.Conn.Close()
+		if c.unroute != nil {
+			c.unroute()
+		}
+		s.metrics.StreamConnClosed(c.l.transport)
+		s.streams.release(c.slotIP, c.carrier)
 	})
 	return err
 }
