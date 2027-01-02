@@ -85,8 +85,14 @@ with `--apply` exit `5`; only `status`, `reload`, `drain` and such an edit exit
 `6`. `diag` reports the same codes
 as [findings](#freesbc-diag) and exits `0`.
 
-At a hidden password prompt (`hash-password` or interactive `init`), SIGINT
-and SIGTERM restore terminal echo and exit `130` or `143`.
+At a hidden password prompt (`hash-password` or interactive `init`), SIGINT,
+SIGTERM, SIGHUP and SIGQUIT restore terminal echo before ending the command
+with the signal's default action (killed by SIGINT, SIGTERM or SIGHUP; Go's
+runtime quit exit on SIGQUIT), with nothing written. A signal inherited as
+ignored (such as `nohup`'s SIGHUP) stays ignored. On macOS, `kill %1` does not
+end a suspended prompt in the background (Go's runtime does not receive
+`SIGTERM` sent while stopped); resume it with `fg` and interrupt with `Ctrl-C`,
+or use `kill -9 %1`.
 
 ### Error codes
 

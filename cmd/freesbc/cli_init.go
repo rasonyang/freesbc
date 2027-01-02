@@ -7,8 +7,6 @@ import (
 	"os"
 	"strconv"
 
-	"golang.org/x/term"
-
 	"github.com/freesbc/freesbc/internal/app"
 	"github.com/freesbc/freesbc/internal/config"
 )
@@ -77,7 +75,7 @@ func initCmd(ctx *cliCtx) int {
 		if f, ok := ctx.Stdin.(*os.File); ok {
 			fd := int(f.Fd())
 			initOpts.ReadPassword = func() (string, error) {
-				b, err := readHiddenPassword(fd, func() ([]byte, error) { return term.ReadPassword(fd) })
+				b, err := readHiddenPassword(fd)
 				return string(b), err
 			}
 		}
