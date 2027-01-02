@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -135,7 +136,8 @@ type inviteAttempt struct {
 // The remotes are transport source addresses (or, for the callee, the
 // address the call was finally connected to), never a Contact host: a
 // client behind NAT, and a browser, whose Contact host is a fiction, can
-// only be reached at the address its packets came from.
+// only be reached at the address its packets came from. publicRemote changes
+// when the client registers again from another source (followLocked).
 //
 // The contacts are the two endpoints' own Contact URIs. Each side was given
 // FreeSBC's Contact as the dialog's remote target, so an in-dialog request
@@ -239,6 +241,10 @@ type dialog struct {
 	// either direction (edge.carriers name, or "unknown"); empty for every
 	// other call. Set once right after the record is created.
 	carrier string
+	// client is the registered client at the public end, whose registration a
+	// confirmed call follows (followLocked); zero for a carrier call. Set once
+	// right after the record is created.
+	client clientKey
 	// srtp is the SDES policy of the call's public leg (sdes.go).
 	srtp srtpPolicy
 
@@ -338,6 +344,12 @@ type dialog struct {
 type dialogTable struct {
 	mu       sync.Mutex
 	byCallID map[string][]*dialog
+	// byClient holds the confirmed calls of each registered client.
+	byClient map[clientKey][]*dialog
+	// sourceOf is Location.SourceOf. It is called with mu held, so that two
+	// registrations of one client handled at once cannot leave its calls on
+	// the older source. Set once, before any call exists.
+	sourceOf func(clientKey) (netip.AddrPort, bool)
 
 	// closed is set when shutdown begins: from then on no dialog is opened
 	// and no media is attached, so an INVITE still in flight can neither
@@ -365,7 +377,7 @@ type dialogTable struct {
 }
 
 func newDialogTable(m *Metrics, log *slog.Logger) *dialogTable {
-	return &dialogTable{byCallID: map[string][]*dialog{}, mediaWait: mediaWatchWait, metrics: m, log: log}
+	return &dialogTable{byCallID: map[string][]*dialog{}, byClient: map[clientKey][]*dialog{}, mediaWait: mediaWatchWait, metrics: m, log: log}
 }
 
 type beginResult int
@@ -540,6 +552,41 @@ func (t *dialogTable) usesRemote(transport, remote string) bool {
 	return false
 }
 
+// followClient moves the confirmed calls of client k to the source it is
+// registered from now. recordBinding calls it after every accepted REGISTER.
+func (t *dialogTable) followClient(k clientKey) {
+	type move struct{ callID, from, to string }
+	var moves []move
+	t.mu.Lock()
+	for _, d := range t.byClient[k] {
+		if from := t.followLocked(d); from != "" {
+			moves = append(moves, move{d.callID, from, d.route.publicRemote})
+		}
+	}
+	t.mu.Unlock()
+	for _, m := range moves {
+		t.log.Info("call follows its client to a new source", "sip_call_id", m.callID,
+			"transport", k.transport, "public_remote", m.to, "previous_remote", m.from)
+	}
+}
+
+// followLocked points a confirmed call at the source its client's live binding
+// has now, and returns the one it had, or "" when nothing moved. Without a live
+// binding the call stays where it is. Only a registration moves a call, since
+// the switch has authenticated it, while an in-dialog request only has to name
+// the dialog. The caller holds t.mu.
+func (t *dialogTable) followLocked(d *dialog) (from string) {
+	if d.client == (clientKey{}) || t.sourceOf == nil {
+		return ""
+	}
+	src, ok := t.sourceOf(d.client)
+	if !ok || src.String() == d.route.publicRemote {
+		return ""
+	}
+	from, d.route.publicRemote = d.route.publicRemote, src.String()
+	return from
+}
+
 func (d *dialog) setEarlyRemote(remote, transport, private string) {
 	d.tab.mu.Lock()
 	d.earlyRemote, d.earlyTransport, d.earlyPrivate = remote, transport, private
@@ -685,6 +732,11 @@ func (t *dialogTable) closeAll() {
 
 // removeLocked drops d from the table. The caller holds t.mu.
 func (t *dialogTable) removeLocked(d *dialog) {
+	if cs := slices.DeleteFunc(t.byClient[d.client], func(o *dialog) bool { return o == d }); len(cs) > 0 {
+		t.byClient[d.client] = cs
+	} else {
+		delete(t.byClient, d.client)
+	}
 	ds := t.byCallID[d.callID]
 	for i, o := range ds {
 		if o != d {
@@ -759,6 +811,12 @@ func (d *dialog) routeFor(req *sip.Request) dialogRoute {
 func (d *dialog) setCarrier(name string) {
 	d.tab.mu.Lock()
 	d.carrier = name
+	d.tab.mu.Unlock()
+}
+
+func (d *dialog) setClient(k clientKey) {
+	d.tab.mu.Lock()
+	d.client = k
 	d.tab.mu.Unlock()
 }
 
@@ -1195,6 +1253,11 @@ func (d *dialog) confirm(calleeTag string, r dialogRoute) bool {
 	d.calleeTag = calleeTag
 	d.confirmedAt = time.Now()
 	d.route = r
+	if d.client != (clientKey{}) {
+		// The client may have registered from another source while it rang.
+		t.byClient[d.client] = append(t.byClient[d.client], d)
+		t.followLocked(d)
+	}
 	if f := d.forks[calleeTag]; f != nil && f.answer != nil {
 		// The caller has seen this fork's bodies, so its o= identity is the
 		// caller leg's from now on.

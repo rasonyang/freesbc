@@ -1329,6 +1329,36 @@ carries the same top-Via branch, and the cancel function of the whole
 **series**, never of one attempt. The stale entry deliberately survives between
 two attempts, so a CANCEL arriving in that window still ends the series.
 
+**A confirmed call follows its registered client.** The record of a call with a
+registered client at its public end holds that client's `clientKey`
+(`location.go`): AoR, REGISTER Call-ID and transport. For a called client it is
+that of the binding the INVITE was routed by, for a calling one that of the
+binding at its source (`Location.SourceBinding`). A source can hold several live
+bindings, since over udp one that a client left behind stays until it expires:
+those whose user equals the From user come first, and of several the one stored
+last is taken, which is the client at that address now. When `recordBinding` has
+stored a binding, `followClient` (`dialog.go`) sets `publicRemote` of that
+client's confirmed calls to the binding's source. Every reader of the route then
+agrees: in-dialog requests, the relaxed NOTIFY (§7.8), `byeBothEnds`, and
+`usesRemote`, which keeps the new connection open and no longer the old one
+(§7.1a).
+
+- The live binding wins whenever its source differs, also while the old
+  connection looks open: a request written to a connection the client has left
+  is lost without an error.
+- The binding's token is not used. A connection that closes takes its binding
+  along, so the next REGISTER gets a new token.
+- The Contact is not used. Two phones of one account behind different NATs can
+  send the same one.
+- Only a registration moves a call, since the switch has authenticated it; an
+  in-dialog request only has to name the dialog.
+- A ringing call stays as it is. `confirm` looks at the binding once more, so a
+  client that moved while it rang is followed from the 2xx on.
+- Media, a transaction already under way, the client's Contact and a carrier
+  call (zero `clientKey`) are not touched. Without a live binding nothing moves,
+  and a request for a stream client whose connection is gone fails
+  (`requireFlow`).
+
 **There is no SIP-level dialog expiry timer.** Without a BYE, a confirmed dialog
 is reclaimed only when its media session ends (§8.5, §8.7); an early one is
 bounded by `inviteTimeout` (5 min). When media ends the dialog, `byeBothEnds`
@@ -1587,7 +1617,8 @@ plane only; every other request keeps exact tag matching.
 
 - A request whose Call-ID and tags name a confirmed dialog is routed by that
   record, **provided it arrived on the plane of the endpoint its tags say sent
-  it**.
+  it**. Toward a registered client that is where the client registered from
+  last (§7.7).
 - Otherwise, from the switch: by the binding token in its Request-URI; no
   binding → **481**.
 - Otherwise, from a public source: hashed to a switch node, a carrier's request
@@ -1614,7 +1645,8 @@ carried.
   registration. A carrier source gets **405**; anyone else is dropped silently
   (`subscribe_not_admitted`). It goes to the node its From user hashes to. The
   subscription is charged to the binding at that source whose user equals the
-  From user, else to the first live one.
+  From user, else to any live one; of several, the one stored last
+  (`Location.SourceBinding`).
 - From the switch with no To-tag it is classified by Request-URI (§6.1).
 - No `Event` header → **489**.
 - With a To-tag it is a refresh or an unsubscribe and must match a record, else
@@ -2591,7 +2623,7 @@ Only the locks with an ordering rule or a scope wider than their own struct.
 | Lock | Rule |
 |---|---|
 | `edge.Location.mu` | also covers every binding its indexes point to. The removal hook runs after it is released, so it is never held when `subTable.mu` is taken |
-| `edge.dialogTable.mu` | covers the map, the session-slot count behind `shield.max_sessions` **and every mutable field of every dialog** except `staged` |
+| `edge.dialogTable.mu` | covers the map, the session-slot count behind `shield.max_sessions` **and every mutable field of every dialog** except `staged`. Held while `Location.mu` is read-locked (`followLocked`), so that the last of two racing REGISTERs decides; never the other way round |
 | `edge.dialog.moveMu` | covers `dialog.staged` and orders the media moves of a dialog (§7.9). Taken before `dialogTable.mu`, never held across a `Respond` |
 | `edge.subTable.mu` | covers every field of every subscription record. A leaf lock: only the atomic gauge is touched under it |
 | `edge.carrierDirectory.mu` | serialises a refresh's outcomes with a reload's `swap`; never held across a lookup |

@@ -3,6 +3,7 @@ package edge
 import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -53,6 +54,14 @@ type Binding struct {
 	DigestUser string
 }
 
+// clientKey names one registered client over one transport: the pair Put takes
+// for the same client, and the transport it is reached over. The Contact is
+// not part of it, because two phones of one account can send the same one. The
+// zero key names nobody.
+type clientKey struct{ aor, callID, transport string }
+
+func (b *Binding) client() clientKey { return clientKey{b.AOR, b.CallID, b.Transport} }
+
 // ClientIP is the address the per-source protections count the binding's
 // source by: Client when a proxy reported one, else Source's address.
 func (b *Binding) ClientIP() netip.Addr {
@@ -78,7 +87,8 @@ type Location struct {
 	byToken map[string]*Binding
 	byAOR   map[string][]*Binding
 	// bySource indexes bindings by Binding.Source. One source may hold
-	// several bindings (a phone registering several lines over one socket).
+	// several bindings (a phone registering several lines over one socket), in
+	// the order they were last stored.
 	bySource map[netip.AddrPort][]*Binding
 	// byIP counts the bindings per source IP (HasIP).
 	byIP     map[netip.Addr]int
@@ -253,28 +263,32 @@ func (l *Location) HasIP(ip netip.Addr) bool {
 }
 
 // SourceBinding returns a live binding registered over transport from
-// exactly src: the one whose User equals user (case-insensitively), else
-// the first live one. ok is false when the source holds none.
+// exactly src. When the source holds several, it is one whose User equals user
+// (case-insensitively) if there is any, and of those the one stored last: a
+// client that has left a udp address keeps its binding there until it expires,
+// and the last REGISTER says who is at the address now. ok is false when the
+// source holds none.
 func (l *Location) SourceBinding(transport string, src netip.AddrPort, user string) (Binding, bool) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	now := time.Now()
-	var first *Binding
-	for _, b := range l.bySource[src] {
+	var latest *Binding
+	// Put appends on every refresh, so the last entry was stored last.
+	for _, b := range slices.Backward(l.bySource[src]) {
 		if !strings.EqualFold(b.Transport, transport) || b.Expired(now) {
 			continue
 		}
 		if user != "" && strings.EqualFold(b.User, user) {
 			return *b, true
 		}
-		if first == nil {
-			first = b
+		if latest == nil {
+			latest = b
 		}
 	}
-	if first == nil {
+	if latest == nil {
 		return Binding{}, false
 	}
-	return *first, true
+	return *latest, true
 }
 
 // indexSourceLocked adds b to the source index. Caller holds the lock.
@@ -356,6 +370,20 @@ func (l *Location) ByToken(token string) (Binding, bool) {
 		return Binding{}, false
 	}
 	return *b, true
+}
+
+// SourceOf is the source of the live binding of client k. ok is false when it
+// holds none, or none over k's transport.
+func (l *Location) SourceOf(k clientKey) (src netip.AddrPort, ok bool) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	now := time.Now()
+	for _, b := range l.byAOR[k.aor] {
+		if b.client() == k && !b.Expired(now) {
+			return b.Source, true
+		}
+	}
+	return netip.AddrPort{}, false
 }
 
 // ByAOR returns every live binding for an address-of-record.

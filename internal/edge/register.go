@@ -391,6 +391,7 @@ func (s *Server) recordBinding(res *sip.Response, in bindingInput) int {
 		s.metrics.RegistrationFailed()
 		return int(granted / time.Second)
 	}
+	s.dialogs.followClient(b.client())
 	s.metrics.Registered()
 	s.metrics.SetRegistrations(s.loc.Count())
 	return int(granted / time.Second)

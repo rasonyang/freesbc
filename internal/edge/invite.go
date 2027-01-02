@@ -323,6 +323,8 @@ func (s *Server) inviteToUpstream(req *sip.Request, tx sip.ServerTransaction, sr
 	}
 	if carrier != "" {
 		d.setCarrier(carrier)
+	} else if b, ok := s.loc.SourceBinding(from.transport, src, d.callerURI.User); ok {
+		d.setClient(b.client())
 	}
 	d.setSRTP(s.legSRTPPolicy(snap, carrier, from.transport))
 
@@ -576,6 +578,7 @@ func (s *Server) inviteToClient(req *sip.Request, tx sip.ServerTransaction) {
 	if !ok {
 		return
 	}
+	d.setClient(binding.client())
 	d.setSRTP(s.legSRTPPolicy(nil, "", binding.Transport))
 
 	// An offerless INVITE is forwarded as it is; the offer is the
