@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"fmt"
 	"net"
 	"net/netip"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/emiago/sipgo/sip"
 
+	"github.com/freesbc/freesbc/internal/media"
 	fsip "github.com/freesbc/freesbc/internal/sip"
 )
 
@@ -505,6 +507,162 @@ func TestRingingCallMovesWhenAnswered(t *testing.T) {
 	}
 	expectInbound(t, moved, sip.BYE)
 	waitForRelease(t, h)
+}
+
+// Issue #590: the media of a call follows its client to another public IP. The
+// client is at 127.0.0.1 when the call begins and moves to movedIP; strangerIP
+// is a third address.
+const movedIP, strangerIP = "127.0.0.2", "127.0.0.3"
+
+// mediaRig is a call to a registered udp phone with the media sockets open.
+type mediaRig struct {
+	*followRig
+	fsRTP, oldRTP *net.UDPConn // the switch's, and the phone's first
+	public        *net.UDPAddr // FreeSBC's RTP port toward the phone
+	private       *net.UDPAddr // and toward the switch
+}
+
+// startMediaRig calls a phone whose SDP names sdpIP. meanwhile, when not nil,
+// runs while the phone rings.
+func startMediaRig(t *testing.T, sdpIP string, meanwhile func(r *mediaRig)) *mediaRig {
+	t.Helper()
+	requireLoopbackAlias(t, movedIP)
+	h := startHarnessStrict(t, false, false)
+	r := &mediaRig{followRig: &followRig{h: h, phone: newUDPClient(t), dest: h.publicUDP}}
+	ruri := auditRegisterPhone(t, h, r.phone, "1001")
+	r.fsRTP, r.oldRTP = listenRTP(t, h.fs.rtpPort), listenRTP(t, freePort(t))
+	r.answer = func([]byte) string { return natOfferSDP(udpPort(r.oldRTP), sdpIP) }
+	ringing, answer := make(chan struct{}), make(chan struct{})
+	auditPhoneAnswers(r.phone, 0, func(*sip.Request) string {
+		close(ringing)
+		<-answer
+		return r.answer(nil)
+	})
+	_, final := h.fs.callAsync(t, ruri, h.privateSIP, phoneOfferSDP(h.fs.rtpPort))
+	<-ringing
+	if meanwhile != nil {
+		meanwhile(r)
+	}
+	close(answer)
+	if r.stray = <-final; r.stray == nil || r.stray.StatusCode != 200 {
+		t.Fatalf("INVITE: %v, want 200", r.stray)
+	}
+	h.fs.sendAckTo2xx(t, r.stray)
+	r.d = waitForDialog(t, h, fsip.CallID(r.stray))
+	public, private := r.d.session().addrs()
+	r.public, r.private = loopback(public.port), loopback(private.port)
+	return r
+}
+
+// move registers the phone again from movedIP.
+func (r *mediaRig) move(t *testing.T) *client {
+	t.Helper()
+	fresh := newUDPClientOn(t, movedIP)
+	waitFor(t, 3*time.Second, "the phone to listen", func() bool {
+		_, err := fresh.srv.TransportLayer().GetConnection("udp", fresh.local)
+		return err == nil
+	})
+	fresh.laddr = sip.Addr{IP: net.ParseIP(movedIP), Port: portOf(fresh.local)}
+	r.serve(fresh)
+	r.register(t, fresh, "")
+	if b, ok := r.h.binding("1001@example.com"); !ok || b.Source.String() != fresh.local {
+		t.Errorf("binding = %+v ok=%v, want it at %s", b, ok, fresh.local)
+	}
+	return fresh
+}
+
+func (r *mediaRig) hangUp(t *testing.T) {
+	t.Helper()
+	if res := r.h.fs.uacBye(t, r.stray); res.StatusCode != 200 {
+		t.Errorf("BYE: the switch got %d", res.StatusCode)
+	}
+	waitForRelease(t, r.h)
+}
+
+func addrOf(c *net.UDPConn) netip.AddrPort { return c.LocalAddr().(*net.UDPAddr).AddrPort() }
+
+// Without a re-INVITE: the registration leaves the latched stream alone, a
+// third IP cannot take it, and the phone's RTP from the new IP does.
+func TestMediaFollowsClientToNewIP(t *testing.T) {
+	requireLoopbackAlias(t, strangerIP)
+	for name, sdpIP := range map[string]string{"private SDP": "10.77.0.10", "old public IP in the SDP": "127.0.0.1"} {
+		t.Run(name, func(t *testing.T) {
+			r := startMediaRig(t, sdpIP, nil)
+			if !relayReaches(t, r.oldRTP, r.public, r.fsRTP, rtpPacket(0, 500, 160)) {
+				t.Fatal("no audio from the phone before the move")
+			}
+			awaitTarget(t, r.d, addrOf(r.oldRTP))
+
+			r.move(t)
+			if got := r.d.session().rtp.SendTarget(media.SideA); got != addrOf(r.oldRTP) {
+				t.Errorf("the registration alone sends the audio to %v, want %v", got, addrOf(r.oldRTP))
+			}
+			if !relayReaches(t, r.oldRTP, r.public, r.fsRTP, rtpPacket(0, 501, 160)) {
+				t.Error("the registration alone dropped the latched stream")
+			}
+
+			time.Sleep(media.LatchFallback) // the old source goes silent
+			stranger := listenRTPOn(t, strangerIP, 0)
+			if !relayBlocked(stranger, r.public, r.fsRTP, 600) {
+				t.Error("a third IP took the stream after the move")
+			}
+			newRTP := listenRTPOn(t, movedIP, 0)
+			if !relayReaches(t, newRTP, r.public, r.fsRTP, rtpPacket(0, 502, 160)) {
+				t.Fatal("no audio from the phone at its new IP")
+			}
+			if got := r.d.session().rtp.SendTarget(media.SideA); got != addrOf(newRTP) {
+				t.Errorf("the audio goes to %v, want %v", got, addrOf(newRTP))
+			}
+			if !relayReaches(t, r.fsRTP, r.private, newRTP, rtpPacket(0, 503, 160)) {
+				t.Error("no audio to the phone at its new IP")
+			}
+			if !relayBlocked(stranger, r.public, r.fsRTP, 610) {
+				t.Error("a third IP took the stream from the new IP")
+			}
+			r.hangUp(t)
+		})
+	}
+}
+
+// A phone that only receives gets its audio at the new IP at once: after the
+// registration when nothing was latched, and after the switch's re-INVITE, which
+// it answers with a new media address, when something was.
+func TestMediaReachesSilentClientAtNewIP(t *testing.T) {
+	for _, latched := range []bool{false, true} {
+		t.Run(fmt.Sprintf("latched before=%v", latched), func(t *testing.T) {
+			r := startMediaRig(t, "10.77.0.10", nil)
+			if latched && !relayReaches(t, r.oldRTP, r.public, r.fsRTP, rtpPacket(0, 510, 160)) {
+				t.Fatal("no audio from the phone before the move")
+			}
+			newRTP := listenRTPOn(t, movedIP, udpPort(r.oldRTP))
+			fresh := r.move(t)
+			if latched {
+				newRTP = listenRTPOn(t, movedIP, 0)
+				r.answer = func([]byte) string { return natOfferSDP(udpPort(newRTP), "10.88.0.10") }
+				r.serve(fresh)
+				if res := fsUacReInvite(t, r.h.fs, r.stray, phoneOfferSDP(r.h.fs.rtpPort)); res.StatusCode != 200 {
+					t.Fatalf("re-INVITE: the switch got %d", res.StatusCode)
+				}
+			}
+			awaitTarget(t, r.d, addrOf(newRTP))
+			if !relayReaches(t, r.fsRTP, r.private, newRTP, rtpPacket(0, 511, 160)) {
+				t.Error("no audio to the phone at its new IP")
+			}
+			r.hangUp(t)
+		})
+	}
+}
+
+// A phone that registers from another IP while it rings: its media is there from
+// the answer on, although the INVITE went to the old IP.
+func TestMediaOfRingingCallMovesWhenAnswered(t *testing.T) {
+	r := startMediaRig(t, "10.77.0.10", func(r *mediaRig) { r.move(t) })
+	newRTP := listenRTPOn(t, movedIP, udpPort(r.oldRTP))
+	awaitTarget(t, r.d, addrOf(newRTP))
+	if !relayReaches(t, r.fsRTP, r.private, newRTP, rtpPacket(0, 520, 160)) {
+		t.Error("no audio to the phone at its new IP")
+	}
+	r.hangUp(t)
 }
 
 func TestLocationSourceOf(t *testing.T) {

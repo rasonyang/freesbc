@@ -571,7 +571,9 @@ func (t *dialogTable) followClient(k clientKey) {
 }
 
 // followLocked points a confirmed call at the source its client's live binding
-// has now, and returns the one it had, or "" when nothing moved. Without a live
+// has now, and returns the one it had, or "" when nothing moved. Plain RTP and
+// SDES media moves with it: its signalling source changes under t.mu too, so that
+// of two racing REGISTERs the same one decides for both. Without a live
 // binding the call stays where it is. Only a registration moves a call, since
 // the switch has authenticated it, while an in-dialog request only has to name
 // the dialog. The caller holds t.mu.
@@ -584,6 +586,9 @@ func (t *dialogTable) followLocked(d *dialog) (from string) {
 		return ""
 	}
 	from, d.route.publicRemote = d.route.publicRemote, src.String()
+	if d.media != nil && d.media.rtp != nil {
+		d.media.rtp.SetSignallingSource(media.SideA, src.Addr())
+	}
 	return from
 }
 

@@ -1354,8 +1354,11 @@ agrees: in-dialog requests, the relaxed NOTIFY (§7.8), `byeBothEnds`, and
   in-dialog request only has to name the dialog.
 - A ringing call stays as it is. `confirm` looks at the binding once more, so a
   client that moved while it rang is followed from the 2xx on.
-- Media, a transaction already under way, the client's Contact and a carrier
-  call (zero `clientKey`) are not touched. Without a live binding nothing moves,
+- The signalling source of plain RTP and SDES media moves with the route, in
+  `followLocked` and under the same lock. §8.4 says what that does to a stream.
+  The session and its ports stay. Media on a browser leg follows ICE (§8.7).
+- A transaction already under way, the client's Contact and a carrier call (zero
+  `clientKey`) are not touched. Without a live binding nothing moves,
   and a request for a stream client whose connection is gone fails
   (`requireFlow`).
 
@@ -2078,6 +2081,24 @@ the peer, so `latch.dest` keeps sending to it until `relatch` or a seed of a
 different address. That stops a peer that echoes from the SDP address from making
 the two sources alternate.
 
+**A client that moves.** The signalling IP of a registered client's side is set
+with its first SDP, and changes during a call only when the call follows the
+client to another source (`followLocked`, §7.7): at a registration, or at the
+answer for a client that registered elsewhere while it rang. An in-dialog request
+never changes it. What the change does depends on the latch:
+
+- **Nothing latched**: media goes to the new IP at once, at the port of the SDP,
+  so a phone that only receives need not send first. A later re-INVITE that moves
+  the media address is pinned to the new IP too.
+- **A stream latched**: it keeps the latch and its destination while it arrives.
+  Once it has been silent for `LatchFallback`, the first packet from the new IP,
+  now a *signalled* source, takes the latch, and media goes to where that packet
+  came from. That holds also when the SDP names the old IP: `latch.decide` then
+  drops what it had learned about the SDP address.
+
+The old IP is no longer vouched for, unless the SDP still names it. For every
+other IP nothing changes.
+
 **Delayed learning** (`LearnDelay` = 3 s, `latch.dest`): when the SDP address **is**
 the IP the side's SIP came from, there is no NAT between them and the endpoint
 should be sending from it. A below-exact latch then becomes the destination only
@@ -2623,7 +2644,7 @@ Only the locks with an ordering rule or a scope wider than their own struct.
 | Lock | Rule |
 |---|---|
 | `edge.Location.mu` | also covers every binding its indexes point to. The removal hook runs after it is released, so it is never held when `subTable.mu` is taken |
-| `edge.dialogTable.mu` | covers the map, the session-slot count behind `shield.max_sessions` **and every mutable field of every dialog** except `staged`. Held while `Location.mu` is read-locked (`followLocked`), so that the last of two racing REGISTERs decides; never the other way round |
+| `edge.dialogTable.mu` | covers the map, the session-slot count behind `shield.max_sessions` **and every mutable field of every dialog** except `staged`. Held while `Location.mu` is read-locked (`followLocked`), so that the last of two racing REGISTERs decides; never the other way round. `followLocked` also takes each public `media.latch.mu` under it, and `media` never calls back into the edge with one held |
 | `edge.dialog.moveMu` | covers `dialog.staged` and orders the media moves of a dialog (§7.9). Taken before `dialogTable.mu`, never held across a `Respond` |
 | `edge.subTable.mu` | covers every field of every subscription record. A leaf lock: only the atomic gauge is touched under it |
 | `edge.carrierDirectory.mu` | serialises a refresh's outcomes with a reload's `swap`; never held across a lookup |
