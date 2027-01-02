@@ -183,6 +183,11 @@ const (
 	// browser call whose ICE checks still answer.
 	rtpSilenceTimeout = 5 * time.Minute
 
+	// clientOptionsTimeout is how long a phone has to answer an OPTIONS the
+	// switch sends it: room for several retransmissions over udp, and over
+	// before the next ping of a switch that pings every 30 s.
+	clientOptionsTimeout = 10 * time.Second
+
 	// switchCooldown is how long a switch node that answered nothing is
 	// skipped in favour of its alternatives (passive; see cooldown.go).
 	switchCooldown = 30 * time.Second
@@ -1572,8 +1577,10 @@ type handler func(*sip.Request, sip.ServerTransaction, inbound)
 
 // onOptions answers a keepalive locally: forwarding every phone's keepalive
 // upstream would multiply load on the switch for no information gain. Only one
-// from the switch to a carrier is proxied. Admission is decided before drain, so
-// a stranger gets silence while draining too.
+// from the switch is proxied, to a carrier or to a udp, tcp or tls client. A ws
+// or wss client's is answered here: FreeSBC pings that connection itself and
+// drops the binding with it. Admission is decided before drain, so a stranger
+// gets silence while draining too.
 func (s *Server) onOptions(req *sip.Request, tx sip.ServerTransaction, in inbound) {
 	outOfDialog := fsip.ToTag(req) == ""
 	draining := outOfDialog && s.drain.on()
@@ -1594,8 +1601,13 @@ func (s *Server) onOptions(req *sip.Request, tx sip.ServerTransaction, in inboun
 			s.reject(req, tx, 404, "Not Found")
 			return
 		case targetClient:
-			if _, ok := s.bindingForRequest(req); !ok {
+			b, ok := s.bindingForRequest(req)
+			if !ok {
 				s.reject(req, tx, 404, "Not Found")
+				return
+			}
+			if b.Transport != "ws" && b.Transport != "wss" {
+				s.optionsToClient(req, tx, b)
 				return
 			}
 		case targetSelf:
@@ -1613,6 +1625,52 @@ func (s *Server) onOptions(req *sip.Request, tx sip.ServerTransaction, in inboun
 	res := sip.NewResponseFromRequest(req, 200, "OK", nil)
 	res.AppendHeader(sip.NewHeader("Allow", strings.Join(allowedMethods, ", ")))
 	s.respond(req, tx, res)
+}
+
+// optionsToClient proxies an OPTIONS the switch sends to a udp, tcp or tls
+// client (a reachability ping) and relays the client's final status as it is.
+// Whatever the outcome the binding stays: one lost OPTIONS can be plain packet
+// loss, and what it means is the switch's decision.
+func (s *Server) optionsToClient(req *sip.Request, tx sip.ServerTransaction, b Binding) {
+	to, ok := s.topo.publicSide(b.Transport)
+	if !ok {
+		s.reject(req, tx, 480, "Temporarily Unavailable")
+		return
+	}
+	out, err := s.prepareForwardFor(req, s.topo.private, to, b.Source.String(), false, hideClient)
+	if err != nil {
+		s.reject(req, tx, 483, "Too Many Hops")
+		return
+	}
+	// The Request-URI the switch used names FreeSBC's own contact.
+	out.Recipient = clientRequestURI(b)
+	// No body crosses either way: an SDP names its sender's media address, also
+	// inside a multipart, and a ping needs none.
+	stripBody(out)
+	ctx, cancel := context.WithTimeout(context.Background(), clientOptionsTimeout)
+	defer cancel()
+	_, err = s.forwardAndRelay(ctx, req, tx, out, respToSwitch, func(res *sip.Response) error {
+		if hasHeader(res, "Contact") {
+			fsip.SetContact(res, s.topo.private.uri())
+		}
+		stripBody(res)
+		return nil
+	})
+	if err == nil {
+		return
+	}
+	s.log.Debug("forward client OPTIONS", "err", err, "sip_call_id", fsip.CallID(req),
+		"aor", b.AOR, "transport", b.Transport)
+	switch {
+	case errors.Is(err, errNoFlow):
+		// The binding goes with its connection, so this is what the next
+		// OPTIONS gets.
+		s.reject(req, tx, 404, "Not Found")
+	case ctx.Err() != nil:
+		s.reject(req, tx, 408, "Request Timeout")
+	default:
+		s.reject(req, tx, 480, "Temporarily Unavailable")
+	}
 }
 
 func (s *Server) rejectOptionsDraining(req *sip.Request, tx sip.ServerTransaction) {

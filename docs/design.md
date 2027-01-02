@@ -477,7 +477,7 @@ A request that arrives on the private socket without a To tag is classified by i
 |---|---|---|---|---|
 | INVITE | `inviteToClient` | `inviteToCarrier` | 404 | 404 |
 | REGISTER | 404 | `registerToCarrier` | 404 | 404 |
-| OPTIONS | 200 locally (unknown token → 404) | `optionsToCarrier`; 503 while draining | 200 locally; 503 while draining | 404 |
+| OPTIONS | udp, tcp, tls: `optionsToClient`; ws, wss: 200 locally; unknown token → 404; the same while draining | `optionsToCarrier`; 503 while draining | 200 locally; 503 while draining | 404 |
 | SUBSCRIBE | `subscribeToClient` (unknown token → 404) | 405 | 404 | 404 |
 | BYE, INFO, NOTIFY, MESSAGE | `directionFor` by token (no binding → 481; a MESSAGE → 404) | 405 | 404 | 404 |
 | REFER | 481 (no To tag) | 405 | 404 | 404 |
@@ -486,6 +486,16 @@ A request that arrives on the private socket without a To tag is classified by i
 A switch request that has a To tag takes the in-dialog path (§6.7), where the
 dialog record, not the Request-URI, decides the direction; an OPTIONS with one
 is answered 200 locally.
+
+**OPTIONS to a client** (`optionsToClient`, `edge.go`) goes to the binding's
+address or over its connection, hidden as in §6.6, and the client's final status
+is relayed as it is, whatever it is. No body crosses in either direction. No
+answer within `clientOptionsTimeout` is **408**, and a later answer is not
+relayed. With no connection to a tcp or tls client it is **404**, and nothing is
+dialed; any other failure to send is **480**. The binding stays in every case:
+what a lost ping means is the switch's decision. A ws or wss client is answered
+for by FreeSBC, which pings that connection itself and drops the binding with it
+(`wsPingInterval`, §15.2).
 
 ### 6.2 Inbound path: carrier to switch
 
@@ -551,7 +561,7 @@ No public party, carrier or client, sees `private.ip`, an `edge.switch` address 
 | Every other header (clients only) | Removed unless it is in `clientHeaderAllowlist`: the RFC 3261 core and the headers a client acts on. Server, User-Agent, Warning, Organization, every `X-` header and every other `P-` header are dropped. |
 | X-FreeSBC-* | Removed (§6.3). |
 | Call-ID | Untouched: its host, if any, is the switch's business (`docs/edge.md`). |
-| SDP body | Rebuilt from scratch. Other bodies pass unchanged (`docs/edge.md`). |
+| SDP body | Rebuilt from scratch. Other bodies pass unchanged (`docs/edge.md`), except that an OPTIONS to a client carries none (§6.1). |
 
 **Response to the switch** (`respToSwitch`, `hideResponse`): FreeSBC's public Via is popped, then the switch's original Vias are restored from the request the relay loop still holds, so its transaction matches; From and To addresses are restored to the originals. For an INVITE's or SUBSCRIBE's response that opens a dialog, FreeSBC's private Record-Route is inserted right after the public one the far end echoed, or at the end if it dropped it (`addPrivateRecordRoute`). The switch, as UAC, reverses the list, so its route set starts at the private socket and its in-dialog requests reach it.
 
@@ -1802,7 +1812,7 @@ delayed offers.
 dialog FreeSBC holds, in the early state too, else **481**; there is no hashing
 fallback. The request then takes `onInDialog`, routed by the fork's route while
 early. A body FreeSBC did not rebuild never crosses: SDP in a response to a
-PRACK, UPDATE, INFO, NOTIFY, BYE or a carrier OPTIONS is removed, except the 2xx
+PRACK, UPDATE, INFO, NOTIFY, BYE or an OPTIONS is removed, except the 2xx
 answer to an UPDATE with SDP, which is rebuilt. A reliable 18x needs no special
 handling.
 
@@ -3401,6 +3411,7 @@ Rows marked (config) are config keys; every other timer is a code constant.
 |---|---|---|
 | `rtpSilenceTimeout` (`edge.go`) | 5 min | media silence on a confirmed call (§8.5) |
 | `mediaWatchWait` (`mediawatch.go`) | 10 s | a public leg that should be sending and has sent nothing is reported (§7.7) |
+| `clientOptionsTimeout` (`edge.go`) | 10 s | a udp, tcp or tls client's answer to the switch's OPTIONS, then 408 (§6.1) |
 | `switchCooldown` (`edge.go`) | 30 s | a switch node that answered nothing is tried last (§7.6) |
 | `switchRetireGrace` (`switchreload.go`) | 5 min | the least time a switch node a reload removed stays retiring (§7.6) |
 | `ack2xxDrainWait` (`edge.go`) | 8 s | how long `drainAcks` reads an INVITE server transaction's ACKs after a 2xx final (§7.8); a non-2xx keeps it to the transaction's end |
@@ -3484,7 +3495,7 @@ See also [edge.md, "Non-goals"](edge.md#non-goals) and
 - **No video.** Every non-audio section is declined at port 0.
 - **No session-timer handling.** The edge never reads or inserts
   `Session-Expires`; refreshes pass through as re-INVITE or UPDATE.
-- **No active qualification.** There is no outbound OPTIONS keepalive;
+- **No active qualification.** FreeSBC sends no OPTIONS of its own;
   switch-node health is entirely passive.
 - **No Via-based loop detection** (RFC 3261 §16.3); the only loop protection
   is Max-Forwards plus `stripOwnRoutes`.
