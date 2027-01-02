@@ -531,12 +531,15 @@ func startMediaRig(t *testing.T, sdpIP string, meanwhile func(r *mediaRig)) *med
 	r := &mediaRig{followRig: &followRig{h: h, phone: newUDPClient(t), dest: h.publicUDP}}
 	ruri := auditRegisterPhone(t, h, r.phone, "1001")
 	r.fsRTP, r.oldRTP = listenRTP(t, h.fs.rtpPort), listenRTP(t, freePort(t))
-	r.answer = func([]byte) string { return natOfferSDP(udpPort(r.oldRTP), sdpIP) }
+	// The first phone answers with body, not r.answer: a test may replace that
+	// for the phone that moved.
+	body := natOfferSDP(udpPort(r.oldRTP), sdpIP)
+	r.answer = func([]byte) string { return body }
 	ringing, answer := make(chan struct{}), make(chan struct{})
 	auditPhoneAnswers(r.phone, 0, func(*sip.Request) string {
 		close(ringing)
 		<-answer
-		return r.answer(nil)
+		return body
 	})
 	_, final := h.fs.callAsync(t, ruri, h.privateSIP, phoneOfferSDP(h.fs.rtpPort))
 	<-ringing

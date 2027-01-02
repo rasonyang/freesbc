@@ -185,8 +185,10 @@ func (l *latch) setSignallingSource(ip netip.Addr) {
 		l.dst = l.pinnedDst()
 	case l.rank == rankAny && hostOf(l.remote) == l.sigSource:
 		// The client's media moved before its signalling. Its source is
-		// vouched for now, so it can only be replaced once it is silent.
+		// vouched for now, so it can only be replaced once it is silent,
+		// and media no longer waits at the SDP address (LearnDelay).
 		l.rank = rankSignalled
+		l.dst = l.pinnedDst()
 	}
 }
 

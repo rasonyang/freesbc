@@ -2095,6 +2095,8 @@ never changes it. What the change does depends on the latch:
   now a *signalled* source, takes the latch, and media goes to where that packet
   came from. That holds also when the SDP names the old IP: `latch.decide` then
   drops what it had learned about the SDP address.
+- **Latched at the new IP already**, when the phone's RTP came before its
+  REGISTER: the source becomes a *signalled* one, and media goes to it at once.
 
 The old IP is no longer vouched for, unless the SDP still names it. For every
 other IP nothing changes.

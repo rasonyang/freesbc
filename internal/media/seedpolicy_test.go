@@ -259,6 +259,25 @@ func TestSignallingSourceMoveLatchState(t *testing.T) {
 	if l.acceptFrom(fbAddr("192.0.2.44:52002")) {
 		t.Fatal("another port of the new IP took the live stream")
 	}
+
+	// The same with the old public IP in the SDP: nothing goes there any more,
+	// neither after the registration nor after a port change at the new IP.
+	l = movedLatches(sdp, &now)["rtp"]
+	if !l.earnFrom(fresh) {
+		t.Fatal("the new IP must earn an empty latch")
+	}
+	l.setSignallingSource(newIP)
+	if got := l.dest(); got != fresh {
+		t.Fatalf("media before the SIP: after the registration media goes to %v, want %v", got, fresh)
+	}
+	now = now.Add(LatchFallback)
+	remapped := fbAddr("192.0.2.44:52002")
+	if !l.acceptFrom(remapped) {
+		t.Fatal("media before the SIP: the new port was not accepted")
+	}
+	if got := l.dest(); got != remapped {
+		t.Fatalf("media before the SIP: after a port change media goes to %v, want %v", got, remapped)
+	}
 }
 
 func TestCarrierDestPolicy(t *testing.T) {
