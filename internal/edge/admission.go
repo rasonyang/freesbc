@@ -114,7 +114,7 @@ const (
 // or SUBSCRIBE that arrived on a public listener: only a registered client may
 // send one. Like admitPublicInvite it keys on the transport source alone and
 // a live registration wins over a carrier source. The Binding returned is the
-// one whose user equals the From user, else the first live one at that source.
+// one SourceBinding picks for the From user.
 func (s *Server) admitPublicOutOfDialog(req *sip.Request, src netip.AddrPort, reason dropReason) (Binding, outOfDialogVerdict) {
 	user := ""
 	if f := req.From(); f != nil {

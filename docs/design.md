@@ -1333,7 +1333,10 @@ two attempts, so a CANCEL arriving in that window still ends the series.
 registered client at its public end holds that client's `clientKey`
 (`location.go`): AoR, REGISTER Call-ID and transport. For a called client it is
 that of the binding the INVITE was routed by, for a calling one that of the
-binding at its source (`Location.SourceBinding`). When `recordBinding` has
+binding at its source (`Location.SourceBinding`). A source can hold several live
+bindings, since over udp one that a client left behind stays until it expires:
+those whose user equals the From user come first, and of several the one stored
+last is taken, which is the client at that address now. When `recordBinding` has
 stored a binding, `followClient` (`dialog.go`) sets `publicRemote` of that
 client's confirmed calls to the binding's source. Every reader of the route then
 agrees: in-dialog requests, the relaxed NOTIFY (§7.8), `byeBothEnds`, and
@@ -1642,7 +1645,8 @@ carried.
   registration. A carrier source gets **405**; anyone else is dropped silently
   (`subscribe_not_admitted`). It goes to the node its From user hashes to. The
   subscription is charged to the binding at that source whose user equals the
-  From user, else to the first live one.
+  From user, else to any live one; of several, the one stored last
+  (`Location.SourceBinding`).
 - From the switch with no To-tag it is classified by Request-URI (§6.1).
 - No `Event` header → **489**.
 - With a To-tag it is a refresh or an unsubscribe and must match a record, else

@@ -531,3 +531,65 @@ func TestLocationSourceOf(t *testing.T) {
 		}
 	}
 }
+
+// A source can hold several live udp bindings: one that a phone left behind
+// stays until it expires. The call belongs to the client that registered there
+// last, not to the one that left.
+func TestCallFollowsLatestClientAtSource(t *testing.T) {
+	type reg struct{ user, callID string }
+	register := func(t *testing.T, h *harness, c *client, r reg) {
+		t.Helper()
+		req := c.buildRegister(r.user, "example.com", 600, "")
+		*req.CallID() = sip.CallIDHeader(r.callID)
+		if res := c.do(t, req, h.publicUDP); res.StatusCode != 200 {
+			t.Fatalf("REGISTER %v: got %d", r, res.StatusCode)
+		}
+	}
+	for _, tc := range []struct {
+		name         string
+		stale, owner reg
+		from         string
+		moves        reg // registers from a new source during the call
+		follows      bool
+	}{
+		{"another phone had the address", reg{"1001", "phone-A"}, reg{"1002", "phone-B"}, "anonymous", reg{"1001", "phone-A"}, false},
+		{"the phone restarted", reg{"1001", "boot-1"}, reg{"1001", "boot-2"}, "1001", reg{"1001", "boot-2"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startHarness(t, false)
+			h.fs.mu.Lock()
+			h.fs.challenge = false
+			h.fs.mu.Unlock()
+			tags := make(chan string, 1)
+			h.fs.setInviteHook(auditTaggedAnswerHook(h.fs, tags, nil))
+			phone := newUDPClient(t)
+			register(t, h, phone, tc.stale)
+			register(t, h, phone, tc.owner)
+			invite := phone.buildInvite(tc.from, "2002", "example.com", phoneOfferSDP(30404))
+			res := phone.do(t, invite, h.publicUDP)
+			if res.StatusCode != 200 {
+				t.Fatalf("INVITE: got %d, want 200", res.StatusCode)
+			}
+			sendAck(t, phone, invite, res, h.publicUDP)
+			waitForDialog(t, h, fsip.CallID(invite))
+
+			other := newUDPClient(t)
+			register(t, h, other, tc.moves)
+			want, not := phone, other
+			if tc.follows {
+				want, not = other, phone
+			}
+			up := h.fs.received(sip.INVITE)[0]
+			if r := sendFS(t, h.fs, auditInDialogRequest(t, h.fs, sip.BYE, up, <-tags, 2, "")); r.StatusCode != 200 {
+				t.Errorf("BYE: the switch got %d", r.StatusCode)
+			}
+			if waitInbound(want, sip.BYE, 3*time.Second) == nil {
+				t.Error("the BYE did not reach the client of the call")
+			}
+			if waitInbound(not, sip.BYE, 300*time.Millisecond) != nil {
+				t.Error("the BYE went to the wrong address")
+			}
+			waitForRelease(t, h)
+		})
+	}
+}

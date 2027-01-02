@@ -3,6 +3,7 @@ package edge
 import (
 	fsip "github.com/freesbc/freesbc/internal/sip"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -86,7 +87,8 @@ type Location struct {
 	byToken map[string]*Binding
 	byAOR   map[string][]*Binding
 	// bySource indexes bindings by Binding.Source. One source may hold
-	// several bindings (a phone registering several lines over one socket).
+	// several bindings (a phone registering several lines over one socket), in
+	// the order they were last stored.
 	bySource map[netip.AddrPort][]*Binding
 	// byIP counts the bindings per source IP (HasIP).
 	byIP     map[netip.Addr]int
@@ -261,28 +263,32 @@ func (l *Location) HasIP(ip netip.Addr) bool {
 }
 
 // SourceBinding returns a live binding registered over transport from
-// exactly src: the one whose User equals user (case-insensitively), else
-// the first live one. ok is false when the source holds none.
+// exactly src. When the source holds several, it is one whose User equals user
+// (case-insensitively) if there is any, and of those the one stored last: a
+// client that has left a udp address keeps its binding there until it expires,
+// and the last REGISTER says who is at the address now. ok is false when the
+// source holds none.
 func (l *Location) SourceBinding(transport string, src netip.AddrPort, user string) (Binding, bool) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	now := time.Now()
-	var first *Binding
-	for _, b := range l.bySource[src] {
+	var latest *Binding
+	// Put appends on every refresh, so the last entry was stored last.
+	for _, b := range slices.Backward(l.bySource[src]) {
 		if !strings.EqualFold(b.Transport, transport) || b.Expired(now) {
 			continue
 		}
 		if user != "" && strings.EqualFold(b.User, user) {
 			return *b, true
 		}
-		if first == nil {
-			first = b
+		if latest == nil {
+			latest = b
 		}
 	}
-	if first == nil {
+	if latest == nil {
 		return Binding{}, false
 	}
-	return *first, true
+	return *latest, true
 }
 
 // indexSourceLocked adds b to the source index. Caller holds the lock.
