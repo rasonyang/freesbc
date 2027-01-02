@@ -896,6 +896,378 @@ func TestPasswordPromptSuspendedHangupEndsPrompt(t *testing.T) {
 	}
 }
 
+// When the parent script subshell dies while freesbc is waiting at a prompt,
+// freesbc's process group becomes orphaned in the background. Pressing Enter
+// must end the prompt with an EIO error instead of stopping forever in state T.
+func TestPasswordPromptSuspendedOrphanedScriptExits(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	bin := freesbcTestBinary(t)
+
+	for _, killSig := range []struct {
+		name string
+		sig  syscall.Signal
+	}{
+		{"SIGTERM", syscall.SIGTERM},
+		{"SIGKILL", syscall.SIGKILL},
+	} {
+		t.Run(killSig.name, func(t *testing.T) {
+			master, slave := openTestPTY(t)
+			cmd := exec.Command(bashPath, "--norc", "--noprofile", "-i")
+			cmd.Stdin = slave
+			cmd.Stdout = slave
+			cmd.Stderr = slave
+			cmd.Env = append(os.Environ(), "PS1=PROMPT> ")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			})
+
+			ptyOut := &syncBuffer{}
+			go func() {
+				buf := make([]byte, 1024)
+				for {
+					n, rerr := master.Read(buf)
+					if n > 0 {
+						_, _ = ptyOut.Write(buf[:n])
+					}
+					if rerr != nil {
+						return
+					}
+				}
+			}()
+
+			waitForText(t, ptyOut, "PROMPT> ")
+			scriptLine := fmt.Sprintf("%q --norc --noprofile -c '%q hash-password; echo END'\n", bashPath, bin)
+			if _, err := master.Write([]byte(scriptLine)); err != nil {
+				t.Fatal(err)
+			}
+			waitForText(t, ptyOut, "Password: ")
+			waitPTYEchoOff(t, slave)
+
+			subshellPID := waitDirectChildPID(t, cmd.Process.Pid)
+			freesbcPID := waitDescendantCommandPID(t, cmd.Process.Pid, "freesbc")
+			t.Cleanup(func() {
+				_ = syscall.Kill(freesbcPID, syscall.SIGKILL)
+			})
+
+			beforeKill := len(ptyOut.String())
+			if err := syscall.Kill(subshellPID, killSig.sig); err != nil {
+				t.Fatal(err)
+			}
+			waitProcessDeadOrZombie(t, subshellPID)
+			waitForTextAfter(t, ptyOut, beforeKill, "PROMPT> ")
+
+			// Press Enter on the terminal: the orphaned background prompt must
+			// exit with an error instead of stopping in state T.
+			if _, err := master.Write([]byte("\n")); err != nil {
+				t.Fatal(err)
+			}
+
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				state, _, ok := procStateAndComm(freesbcPID)
+				if !ok || state == 'Z' || state == 'X' {
+					break
+				}
+				if state == 'T' || state == 't' {
+					t.Fatalf("orphaned freesbc (pid %d) entered stopped state %q instead of exiting", freesbcPID, state)
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+			if state, _, ok := procStateAndComm(freesbcPID); ok && state != 'Z' && state != 'X' {
+				t.Fatalf("orphaned freesbc (pid %d) still alive in state %q; output=%q", freesbcPID, state, ptyOut.String()[beforeKill:])
+			}
+			waitForTextAfter(t, ptyOut, beforeKill, "read password: input/output error")
+			if strings.Contains(ptyOut.String()[beforeKill:], "END") {
+				t.Fatalf("killed subshell unexpectedly ran END: %q", ptyOut.String()[beforeKill:])
+			}
+
+			if _, err := master.Write([]byte("exit\n")); err != nil {
+				t.Fatal(err)
+			}
+			waitPTYWaitStatus(t, cmd)
+		})
+	}
+}
+
+func procSigIgnMask(t *testing.T, pid int) uint64 {
+	t.Helper()
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		t.Fatalf("read /proc/%d/status: %v", pid, err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "SigIgn:") {
+			fields := strings.Fields(line)
+			if len(fields) == 2 {
+				var mask uint64
+				if _, err := fmt.Sscanf(fields[1], "%x", &mask); err == nil {
+					return mask
+				}
+			}
+		}
+	}
+	t.Fatalf("SigIgn not found in /proc/%d/status", pid)
+	return 0
+}
+
+// SIGTTIN and SIGTTOU must not remain ignored at or after the confirm prompt,
+// and a prompt that starts in the background (either directly or after Ctrl-Z
+// + bg right after Enter at the first prompt) must never overwrite the
+// foreground shell's line-editing termios.
+func TestPasswordPromptSuspendedJobSignalsAndBackgroundStart(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	bin := freesbcTestBinary(t)
+	const jobSigBits = (uint64(1) << (syscall.SIGTTIN - 1)) | (uint64(1) << (syscall.SIGTTOU - 1))
+
+	t.Run("sigign-zero-at-confirm-prompt", func(t *testing.T) {
+		cmd, master, slave, _, stderr := startPTYProcess(t, bin, []string{"hash-password"})
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+		waitForText(t, stderr, "Password: ")
+		waitPTYEchoOff(t, slave)
+
+		if _, err := master.Write([]byte("secret-pw\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitForText(t, stderr, "Confirm password: ")
+		waitPTYEchoOff(t, slave)
+
+		sigIgn := procSigIgnMask(t, cmd.Process.Pid)
+		if sigIgn&jobSigBits != 0 {
+			t.Fatalf("SIGTTIN/SIGTTOU ignored at Confirm password: SigIgn=%016x (jobSigBits=%016x)", sigIgn, jobSigBits)
+		}
+
+		if _, err := master.Write([]byte("secret-pw\n")); err != nil {
+			t.Fatal(err)
+		}
+		ws := waitPTYWaitStatus(t, cmd)
+		if ws.ExitStatus() != 0 {
+			t.Fatalf("hash-password exited %d: %q", ws.ExitStatus(), stderr.String())
+		}
+	})
+
+	t.Run("inherited-ignored-job-signals-preserved", func(t *testing.T) {
+		master, slave := openTestPTY(t)
+		cmd := exec.Command("/bin/sh", "-c", `trap '' TTOU; exec "$1" hash-password`, "sh", bin)
+		cmd.Stdin = slave
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+		stdout := &syncBuffer{}
+		stderr := &syncBuffer{}
+		cmd.Stdout = stdout
+		cmd.Stderr = stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+		waitForText(t, stderr, "Password: ")
+		waitPTYEchoOff(t, slave)
+
+		const ttouBit = uint64(1) << (syscall.SIGTTOU - 1)
+		const ttinBit = uint64(1) << (syscall.SIGTTIN - 1)
+
+		if _, err := master.Write([]byte("secret-pw\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitForText(t, stderr, "Confirm password: ")
+		waitPTYEchoOff(t, slave)
+
+		sigIgn := procSigIgnMask(t, cmd.Process.Pid)
+		if sigIgn&ttouBit == 0 || sigIgn&ttinBit != 0 {
+			t.Fatalf("expected SIGTTOU ignored and SIGTTIN default at Confirm password, got SigIgn=%016x", sigIgn)
+		}
+
+		if _, err := master.Write([]byte("secret-pw\n")); err != nil {
+			t.Fatal(err)
+		}
+		ws := waitPTYWaitStatus(t, cmd)
+		if ws.ExitStatus() != 0 {
+			t.Fatalf("hash-password exited %d: %q", ws.ExitStatus(), stderr.String())
+		}
+	})
+
+	t.Run("ctrl-z-after-first-enter-then-bg-preserves-readline", func(t *testing.T) {
+		for _, delay := range []time.Duration{
+			0,
+			300 * time.Microsecond,
+			600 * time.Microsecond,
+			1000 * time.Microsecond,
+		} {
+			master, slave := openTestPTY(t)
+			cmd := exec.Command(bashPath, "--norc", "--noprofile", "-i")
+			cmd.Stdin = slave
+			cmd.Stdout = slave
+			cmd.Stderr = slave
+			cmd.Env = append(os.Environ(), "PS1=PROMPT> ", "TERM=xterm")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+
+			ptyOut := &syncBuffer{}
+			go func() {
+				buf := make([]byte, 1024)
+				for {
+					n, rerr := master.Read(buf)
+					if n > 0 {
+						_, _ = ptyOut.Write(buf[:n])
+					}
+					if rerr != nil {
+						return
+					}
+				}
+			}()
+
+			waitForText(t, ptyOut, "PROMPT> ")
+			if _, err := fmt.Fprintf(master, "%q hash-password\n", bin); err != nil {
+				t.Fatal(err)
+			}
+			waitForText(t, ptyOut, "Password: ")
+			waitPTYEchoOff(t, slave)
+			freesbcPID := waitDescendantCommandPID(t, cmd.Process.Pid, "freesbc")
+
+			// Press Enter at the first prompt, then send Ctrl-Z 0..1ms later
+			// to hit the transition into the second prompt before running bg.
+			if _, err := master.Write([]byte("first-secret\n")); err != nil {
+				t.Fatal(err)
+			}
+			if delay > 0 {
+				time.Sleep(delay)
+			}
+			beforeCtrlZ := len(ptyOut.String())
+			if _, err := master.Write([]byte{0x1a}); err != nil {
+				t.Fatal(err)
+			}
+			waitProcessStopped(t, freesbcPID)
+			waitForTextAfter(t, ptyOut, beforeCtrlZ, "PROMPT> ")
+
+			beforeBg := len(ptyOut.String())
+			if _, err := master.Write([]byte("bg\n")); err != nil {
+				t.Fatal(err)
+			}
+			waitForTextAfter(t, ptyOut, beforeBg, "PROMPT> ")
+			waitProcessStopped(t, freesbcPID)
+
+			// Let bash settle at its readline prompt and verify readline's
+			// non-canonical mode (ICANON off) was not overwritten by the
+			// backgrounded confirm prompt.
+			time.Sleep(25 * time.Millisecond)
+			cur, gerr := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)
+			if gerr != nil {
+				t.Fatal(gerr)
+			}
+			if cur.Lflag&unix.ICANON != 0 {
+				_ = syscall.Kill(freesbcPID, syscall.SIGKILL)
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				t.Fatalf("delay %v: background confirm prompt clobbered bash readline termios (Lflag=%#x has ICANON set)", delay, cur.Lflag)
+			}
+
+			_ = syscall.Kill(freesbcPID, syscall.SIGKILL)
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			_ = master.Close()
+			_ = slave.Close()
+		}
+	})
+
+	t.Run("direct-background-start-preserves-readline-and-fg-resumes", func(t *testing.T) {
+		master, slave := openTestPTY(t)
+		cmd := exec.Command(bashPath, "--norc", "--noprofile", "-i")
+		cmd.Stdin = slave
+		cmd.Stdout = slave
+		cmd.Stderr = slave
+		cmd.Env = append(os.Environ(), "PS1=PROMPT> ", "TERM=xterm")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+
+		ptyOut := &syncBuffer{}
+		go func() {
+			buf := make([]byte, 1024)
+			for {
+				n, rerr := master.Read(buf)
+				if n > 0 {
+					_, _ = ptyOut.Write(buf[:n])
+				}
+				if rerr != nil {
+					return
+				}
+			}
+		}()
+
+		waitForText(t, ptyOut, "PROMPT> ")
+		beforeStart := len(ptyOut.String())
+		if _, err := fmt.Fprintf(master, "%q hash-password &\n", bin); err != nil {
+			t.Fatal(err)
+		}
+		freesbcPID := waitDescendantCommandPID(t, cmd.Process.Pid, "freesbc")
+		waitProcessStopped(t, freesbcPID)
+		waitForTextAfter(t, ptyOut, beforeStart, "PROMPT> ")
+
+		time.Sleep(25 * time.Millisecond)
+		cur, gerr := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		if cur.Lflag&unix.ICANON != 0 {
+			t.Fatalf("background start clobbered bash readline termios (Lflag=%#x has ICANON set)", cur.Lflag)
+		}
+
+		// Bring the stopped background job to the foreground and complete both
+		// prompts; verify password is not echoed and terminal echo is restored.
+		beforeFg := len(ptyOut.String())
+		if _, err := master.Write([]byte("fg\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitProcessInForeground(t, freesbcPID)
+		waitPTYEchoOff(t, slave)
+
+		const pw = "bg-start-fg-secret"
+		if _, err := master.Write([]byte(pw + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitForTextAfter(t, ptyOut, beforeFg, "Confirm password: ")
+		waitPTYEchoOff(t, slave)
+		if _, err := master.Write([]byte(pw + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitForTextAfter(t, ptyOut, beforeFg, "PROMPT> ")
+		afterFg := ptyOut.String()[beforeFg:]
+		if strings.Contains(afterFg, pw) {
+			t.Errorf("typed password was echoed after fg: %q", afterFg)
+		}
+		if !strings.Contains(afterFg, "$2") {
+			t.Errorf("missing bcrypt hash output after fg: %q", afterFg)
+		}
+
+		if _, err := master.Write([]byte("exit\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitPTYWaitStatus(t, cmd)
+	})
+}
+
 func waitForTextAfter(t *testing.T, buf *syncBuffer, offset int, want string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

@@ -7,8 +7,10 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -26,29 +28,17 @@ func inBackgroundPgrp(fd int) bool {
 	return err == nil && fg > 0 && fg != unix.Getpgrp()
 }
 
-// ttyHungUpOrNotControlling reports whether fd has hung up or is not an active
-// controlling terminal, distinguishing a real terminal hangup EIO from an EIO
-// caused by reading in a background process group while SIGTTIN is ignored.
-func ttyHungUpOrNotControlling(fd int) bool {
-	pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	if _, err := unix.Poll(pfd, 0); err != nil {
-		if !errors.Is(err, syscall.EINTR) {
-			return true
-		}
-	} else if pfd[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
-		return true
-	}
-	fg, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP)
-	return err != nil || fg <= 0
-}
-
-// restoreTerminalIfNeeded restores orig on fd unless another foreground
-// process group now owns the terminal and has already modified termios away
-// from the exact noEcho state this prompt set (for example bash readline's
-// non-canonical no-echo mode). Shells such as dash that leave the terminal in
-// noEcho after Ctrl-Z still get orig restored.
+// restoreTerminalIfNeeded restores orig on fd unless we are in a background
+// process group where SIGTTOU is active or where another foreground process
+// group has already modified termios away from the exact noEcho state this
+// prompt set (for example bash readline's non-canonical no-echo mode). Shells
+// such as dash that leave the terminal in noEcho after Ctrl-Z still get orig
+// restored when dieOnSignal ignores SIGTTOU right before terminating.
 func restoreTerminalIfNeeded(fd int, orig *unix.Termios, noEcho unix.Termios) {
 	if inBackgroundPgrp(fd) {
+		if !signal.Ignored(syscall.SIGTTOU) {
+			return
+		}
 		cur, err := unix.IoctlGetTermios(fd, ioctlReadTermios)
 		if err != nil || *cur != noEcho {
 			return
@@ -74,7 +64,32 @@ func terminateWithSignal(sig os.Signal) {
 	os.Exit(1)
 }
 
-func readPasswordLineFromFD(fd int, stop <-chan struct{}, reapplyNoEcho chan<- chan struct{}) ([]byte, error) {
+func waitBeforeBackgroundRetry(fd int, stop <-chan struct{}, notifyForeground func() bool) bool {
+	for i := 0; i < 50; i++ {
+		select {
+		case <-stop:
+			return false
+		case <-time.After(time.Millisecond):
+		}
+		if !inBackgroundPgrp(fd) {
+			return notifyForeground()
+		}
+	}
+	select {
+	case <-stop:
+		return false
+	default:
+		return true
+	}
+}
+
+func readPasswordLineFromFD(
+	fd int,
+	stop <-chan struct{},
+	wakeR int,
+	contSeq *atomic.Uint64,
+	reapplyNoEcho chan<- chan struct{},
+) ([]byte, error) {
 	notifyForeground := func() bool {
 		ack := make(chan struct{})
 		select {
@@ -89,10 +104,98 @@ func readPasswordLineFromFD(fd int, stop <-chan struct{}, reapplyNoEcho chan<- c
 			}
 		}
 	}
+	drainWake := func() {
+		if wakeR < 0 {
+			return
+		}
+		var tmp [16]byte
+		for {
+			if _, err := unix.Read(wakeR, tmp[:]); err != nil {
+				return
+			}
+		}
+	}
 
+	const fdSetCap = int(unsafe.Sizeof(unix.FdSet{}.Bits)) * 8
 	var buf [1]byte
 	var ret []byte
 	for {
+		select {
+		case <-stop:
+			return nil, syscall.EINTR
+		default:
+		}
+
+		if inBackgroundPgrp(fd) {
+			if !waitBeforeBackgroundRetry(fd, stop, notifyForeground) {
+				return nil, syscall.EINTR
+			}
+			if inBackgroundPgrp(fd) {
+				if signal.Ignored(syscall.SIGTTIN) {
+					return ret, syscall.EIO
+				}
+				seqBefore := contSeq.Load()
+				_ = syscall.Kill(0, syscall.SIGTTIN)
+				resumed := false
+				for i := 0; i < 20; i++ {
+					select {
+					case <-stop:
+						return nil, syscall.EINTR
+					default:
+					}
+					if !inBackgroundPgrp(fd) {
+						if !notifyForeground() {
+							return nil, syscall.EINTR
+						}
+						resumed = true
+						break
+					}
+					if contSeq.Load() != seqBefore {
+						resumed = true
+						break
+					}
+					time.Sleep(time.Millisecond)
+				}
+				if !resumed && contSeq.Load() == seqBefore && inBackgroundPgrp(fd) {
+					// The kernel discarded SIGTTIN without stopping us because
+					// our process group is orphaned.
+					return ret, syscall.EIO
+				}
+				continue
+			}
+		}
+
+		// Wait in select(2) before calling unix.Read so a prompt suspended with
+		// Ctrl-Z is not blocked inside kernel tty read (where Go's SA_RESTART on
+		// SIGCONT would otherwise re-trigger SIGTTIN before a pending SIGTERM is
+		// handled in userspace).
+		if fd >= 0 && fd < fdSetCap && wakeR >= 0 && wakeR < fdSetCap {
+			var rfds unix.FdSet
+			rfds.Zero()
+			rfds.Set(fd)
+			rfds.Set(wakeR)
+			maxFD := fd
+			if wakeR > maxFD {
+				maxFD = wakeR
+			}
+			tv := unix.NsecToTimeval((20 * time.Millisecond).Nanoseconds())
+			_, serr := unix.Select(maxFD+1, &rfds, nil, nil, &tv)
+			if rfds.IsSet(wakeR) {
+				drainWake()
+			}
+			select {
+			case <-stop:
+				return nil, syscall.EINTR
+			default:
+			}
+			if serr != nil || !rfds.IsSet(fd) {
+				continue
+			}
+			if inBackgroundPgrp(fd) {
+				continue
+			}
+		}
+
 		n, err := unix.Read(fd, buf[:])
 		if n > 0 {
 			switch buf[0] {
@@ -109,45 +212,11 @@ func readPasswordLineFromFD(fd int, stop <-chan struct{}, reapplyNoEcho chan<- c
 			continue
 		}
 		if errors.Is(err, syscall.EINTR) {
-			continue
-		}
-		if errors.Is(err, syscall.EIO) && !ttyHungUpOrNotControlling(fd) {
-			if !inBackgroundPgrp(fd) {
-				// Stale background EIO: fg moved our process group back to the
-				// foreground between unix.Read returning EIO and now. Ensure
-				// echo is off before reading again (fg on an already-running
-				// backgrounded job does not send a second SIGCONT).
-				if !notifyForeground() {
-					return nil, err
-				}
-				continue
-			}
-			// Woken in a background process group (e.g. kill %1 or bg after
-			// Ctrl-Z): give a pending termination signal time to reach the main
-			// goroutine before stopping the whole job process group.
-			select {
-			case <-stop:
-				return nil, err
-			case <-time.After(50 * time.Millisecond):
-			}
 			select {
 			case <-stop:
 				return nil, err
 			default:
 			}
-			if ttyHungUpOrNotControlling(fd) {
-				return ret, err
-			}
-			if !inBackgroundPgrp(fd) {
-				if !notifyForeground() {
-					return nil, err
-				}
-				continue
-			}
-			// Stop the entire job process group (0), just as default SIGTTIN
-			// stops the whole process group, so parent script subshells in the
-			// job also stop and `fg` sees a stopped job.
-			_ = syscall.Kill(0, syscall.SIGSTOP)
 			continue
 		}
 		if err != nil {
@@ -165,10 +234,10 @@ func readPasswordLineFromFD(fd int, stop <-chan struct{}, reapplyNoEcho chan<- c
 
 // readHiddenPassword reads a password without echo and restores the terminal
 // state before re-raising SIGINT, SIGTERM, SIGQUIT or SIGHUP with its default
-// action. Any of those signals inherited as ignored stays ignored.
+// action. Any of those signals inherited as ignored stays ignored, and SIGTTIN
+// and SIGTTOU keep their caller dispositions across prompts.
 func readHiddenPassword(fd int) ([]byte, error) {
-	orig, err := unix.IoctlGetTermios(fd, ioctlReadTermios)
-	if err != nil {
+	if _, err := unix.IoctlGetTermios(fd, ioctlReadTermios); err != nil {
 		return term.ReadPassword(fd)
 	}
 
@@ -179,31 +248,127 @@ func readHiddenPassword(fd int) ([]byte, error) {
 			signal.Notify(signals, sig)
 		}
 	}
-	contSignals := make(chan os.Signal, 1)
+	contSignals := make(chan os.Signal, 4)
 	signal.Notify(contSignals, syscall.SIGCONT)
+
+	cleanupSignals := func() {
+		signal.Stop(signals)
+		signal.Stop(contSignals)
+	}
+	dieBeforeTermios := func(sig os.Signal) {
+		cleanupSignals()
+		terminateWithSignal(sig)
+	}
+
+	// If the prompt starts in a background process group, do not capture a
+	// foreground shell's line-editing termios into orig and do not modify the
+	// terminal from the background. Wait briefly for a foreground handoff or
+	// termination signal, otherwise trigger default job-control stop (or return
+	// EIO if the process group is orphaned or job-control signals are ignored).
+	var orig *unix.Termios
+	for {
+		if !inBackgroundPgrp(fd) {
+			cur, err := unix.IoctlGetTermios(fd, ioctlReadTermios)
+			if err != nil {
+				cleanupSignals()
+				return nil, err
+			}
+			if !inBackgroundPgrp(fd) {
+				orig = cur
+				break
+			}
+		}
+
+		for i := 0; i < 50; i++ {
+			select {
+			case sig := <-signals:
+				dieBeforeTermios(sig)
+				return nil, nil
+			case <-time.After(time.Millisecond):
+			}
+			if !inBackgroundPgrp(fd) {
+				break
+			}
+		}
+		if !inBackgroundPgrp(fd) {
+			continue
+		}
+		select {
+		case sig := <-signals:
+			dieBeforeTermios(sig)
+			return nil, nil
+		default:
+		}
+
+		var stopSig syscall.Signal
+		switch {
+		case !signal.Ignored(syscall.SIGTTOU):
+			stopSig = syscall.SIGTTOU
+		case !signal.Ignored(syscall.SIGTTIN):
+			stopSig = syscall.SIGTTIN
+		default:
+			cleanupSignals()
+			return nil, syscall.EIO
+		}
+
+		for len(contSignals) > 0 {
+			select {
+			case <-contSignals:
+			default:
+			}
+		}
+		_ = syscall.Kill(0, stopSig)
+
+		resumed := false
+		for i := 0; i < 20; i++ {
+			select {
+			case sig := <-signals:
+				dieBeforeTermios(sig)
+				return nil, nil
+			case <-contSignals:
+				resumed = true
+			default:
+			}
+			if resumed || !inBackgroundPgrp(fd) {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if !resumed && inBackgroundPgrp(fd) {
+			cleanupSignals()
+			return nil, syscall.EIO
+		}
+	}
 
 	// Disable echo synchronously on this goroutine after signal.Notify and
 	// before starting the reader goroutine, so no concurrent goroutine ever
 	// touches termios and a signal at any moment leaves echo on.
 	noEcho := makeNoEchoTermios(*orig)
 	if err := unix.IoctlSetTermios(fd, ioctlWriteTermios, &noEcho); err != nil {
-		signal.Stop(signals)
-		signal.Stop(contSignals)
+		cleanupSignals()
 		return nil, err
 	}
 
-	// Ignore SIGTTIN and SIGTTOU while the prompt is active so a suspended
-	// prompt moved to the background by Ctrl-Z does not stop again when
-	// woken by SIGTERM+SIGCONT (kill %1).
-	ttinWasIgnored := signal.Ignored(syscall.SIGTTIN)
-	ttouWasIgnored := signal.Ignored(syscall.SIGTTOU)
-	signal.Ignore(syscall.SIGTTIN, syscall.SIGTTOU)
-	restoreJobSignals := func() {
-		if !ttinWasIgnored {
-			signal.Reset(syscall.SIGTTIN)
+	wakePipe := [2]int{-1, -1}
+	if err := unix.Pipe(wakePipe[:]); err == nil {
+		unix.CloseOnExec(wakePipe[0])
+		unix.CloseOnExec(wakePipe[1])
+		_ = unix.SetNonblock(wakePipe[0], true)
+		_ = unix.SetNonblock(wakePipe[1], true)
+	}
+	pulseWake := func() {
+		if wakePipe[1] >= 0 {
+			_, _ = unix.Write(wakePipe[1], []byte{1})
 		}
-		if !ttouWasIgnored {
-			signal.Reset(syscall.SIGTTOU)
+	}
+	closeWakePipe := func() {
+		if wakePipe[0] >= 0 {
+			_ = unix.Close(wakePipe[0])
+			wakePipe[0] = -1
+		}
+		if wakePipe[1] >= 0 {
+			_ = unix.Close(wakePipe[1])
+			wakePipe[1] = -1
 		}
 	}
 
@@ -217,6 +382,7 @@ func readHiddenPassword(fd int) ([]byte, error) {
 	}
 
 	stopRead := make(chan struct{})
+	var contSeq atomic.Uint64
 	var fgPoll *time.Ticker
 	var fgPollC <-chan time.Time
 	fgPollLeft := 0
@@ -232,9 +398,13 @@ func readHiddenPassword(fd int) ([]byte, error) {
 	dieOnSignal := func(sig os.Signal) {
 		stopFgPoll()
 		close(stopRead)
+		pulseWake()
+		// Ignore SIGTTOU/SIGTTIN only now while the process is terminating so
+		// restoring echo for a non-restoring shell (e.g. dash) from a
+		// backgrounded job cannot stop the dying process.
+		signal.Ignore(syscall.SIGTTIN, syscall.SIGTTOU)
 		restoreTerminalIfNeeded(fd, orig, noEcho)
-		signal.Stop(signals)
-		signal.Stop(contSignals)
+		cleanupSignals()
 		terminateWithSignal(sig)
 	}
 
@@ -247,7 +417,7 @@ func readHiddenPassword(fd int) ([]byte, error) {
 	reapplyNoEcho := make(chan chan struct{})
 	result := make(chan passwordReadResult, 1)
 	go func() {
-		password, rerr := readPasswordLineFromFD(fd, stopRead, reapplyNoEcho)
+		password, rerr := readPasswordLineFromFD(fd, stopRead, wakePipe[0], &contSeq, reapplyNoEcho)
 		result <- passwordReadResult{password: password, err: rerr}
 	}()
 
@@ -261,6 +431,8 @@ func readHiddenPassword(fd int) ([]byte, error) {
 			applyForegroundNoEcho()
 			close(ack)
 		case <-contSignals:
+			contSeq.Add(1)
+			pulseWake()
 			select {
 			case sig := <-signals:
 				dieOnSignal(sig)
@@ -291,9 +463,9 @@ func readHiddenPassword(fd int) ([]byte, error) {
 			}
 		case res := <-result:
 			stopFgPoll()
+			closeWakePipe()
 			restoreTerminalIfNeeded(fd, orig, noEcho)
-			signal.Stop(signals)
-			signal.Stop(contSignals)
+			cleanupSignals()
 			// A signal delivered just before Stop is still buffered. It was caught
 			// while the prompt was active, so it must end the command before the
 			// caller has a chance to print a hash or write a config file.
@@ -302,7 +474,6 @@ func readHiddenPassword(fd int) ([]byte, error) {
 				terminateWithSignal(sig)
 			default:
 			}
-			restoreJobSignals()
 			return res.password, res.err
 		}
 	}
