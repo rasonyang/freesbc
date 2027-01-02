@@ -47,7 +47,12 @@ func dialWSPeer(t *testing.T, h *harness) *wsPeer {
 // dialWSPeerOver is dialWSPeer over ws or wss.
 func dialWSPeerOver(t *testing.T, h *harness, transport string) *wsPeer {
 	t.Helper()
-	c := dialConn(t, h, transport, true)
+	return newWSPeer(t, dialConn(t, h, transport, true))
+}
+
+// newWSPeer upgrades c and starts its read loop.
+func newWSPeer(t *testing.T, c *rawConn) *wsPeer {
+	t.Helper()
 	wsUpgrade(t, c)
 	_ = c.SetReadDeadline(time.Time{})
 	p := &wsPeer{c: c, msgs: make(chan string, 256), pongs: make(chan string, 256), closed: make(chan struct{})}

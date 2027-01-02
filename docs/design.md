@@ -95,6 +95,8 @@ sipgo is upgraded or downgraded:
 - `streamConn.readControl` (`internal/edge/stream.go`) keeps WebSocket pings and pongs from sipgo, whose `WSConnection.Read` takes a control frame's payload for the next frame header, and answers pings, which sipgo does not (§7.1a).
 - `streamConn.writeWS` (`internal/edge/wsping.go`): gates WS frame writes, because sipgo writes a frame's header and payload as two unlocked writes (§7.1a).
 - `Server.answerCRLFPing` (`internal/edge/wsping.go`): answers a double CRLF on ws and wss, which sipgo only discards there (on tcp and tls it sends the CRLF itself), and finds the connection in sipgo's pool, as a `sip.WSConnection` around the `streamConn` (§7.1a).
+- `Server.inviteOver` (`internal/edge/wsping.go`): sends an INVITE to a ws or wss client through `TransactionLayer.NewClientTransaction` and `ClientTx.Init` instead of `TransactionRequest`, to have the connection before the write, and with a context that has ended, which makes sipgo fail where it would dial (§7.1a).
+- `streamConn.Read` (`internal/edge/stream.go`): `wsOut.awaitReader` relies on sipgo reading a ws connection again after each payload, once the message handlers have run (§7.1a).
 - `sipgoHandler` (`internal/edge/sipgolog.go`): rewrites or drops sipgo log records that a remote peer can trigger or that carry its bytes (§7.1).
 - Contract tests that fail if sipgo's behaviour changes: every `TestSipgo*Contract*` (log records §7.1, WS frames §7.1a, the malformed-read scan §14.1), `TestSipgoPeerErrorHandlerUnit` (`internal/edge/sipgoerrors_test.go`; §7.1), `TestProvTableSeesTransactionResponsePointers` (`internal/edge/prov_test.go`; §7.7), `TestServerTxDoesNotParkGoroutines` (`internal/edge/txlinger_test.go`; §7.3), `TestReInviteCancelBeatsRelayedFinal` and `TestReInviteCancelAfterRelayed2xx` (`internal/edge/reinvite_cancel_test.go`; the `OnCancel` hook runs only while no final has gone out, and has run once a losing `Respond` returns, §7.9), `TestReInviteCancelKeeps487` (same file; a losing response replaces the one sipgo resends, and a 487 handed over after it is stored without being sent, §7.9), `TestUpgradeRefusedMatchesSipgo` (`internal/edge/connstrike_test.go`; §7.1a).
 
@@ -832,7 +834,14 @@ Every timeout is in §15.2, every refuse and close reason in §13.1.
   switch would keep ringing a dead agent. Every accepted ws and wss connection
   is therefore pinged every `wsPingInterval` and closed when no pong is read
   within `wsPongTimeout`, whatever it carries; the close drops its bindings, so
-  the switch's next INVITE gets a 404 at once. sipgo's `WSConnection.Write`
+  the switch's next INVITE gets a 404 at once. An INVITE to the client causes a
+  ping as well, right after it is written (`streamConn.pingNow`), so a client
+  that has vanished is found within `wsPongTimeout` of the call and not at the
+  next tick. The INVITE waits neither for that ping's write nor for its pong. At
+  most one ping is unanswered: `streamConn.keepalive` sends none, for a tick or
+  for an INVITE, while another is, and the deadline of the first decides. An
+  answered ping holds back nothing, though its deadline still runs. Each pong
+  costs the client a rate token, so an INVITE can cost it one. sipgo's `WSConnection.Write`
   writes each frame as two unlocked `Write` calls, header then payload
   (`TestSipgoWSFrameContract`), so a ping or another transaction's frame could
   land between them. `streamConn.writeWS` holds a lone frame header
@@ -848,9 +857,29 @@ Every timeout is in §15.2, every refuse and close reason in §13.1.
   connection's read loop: a client that pings and does not read stalls only
   itself. A pong that cannot be written closes the connection, logged at Debug,
   with no close reason. The ping is not an answer to a WebSocket ping.
-- **Close.** `streamConn.Close` runs once: it frees the slot and calls
-  `Location.RemoveBySource`, which drops the bindings made over the connection
-  (§7.4) and, through the removal hook, their subscriptions.
+- **Close.** `streamConn.Close` runs once: it calls `Location.RemoveBySource`,
+  which drops the bindings made over the connection (§7.4) and, through the
+  removal hook, their subscriptions, then closes the socket and frees the slot.
+  The bindings go first, because a proxy in front may reuse the port at once.
+- **INVITEs under way on a ws or wss connection that closes.** No answer can
+  come any more, so each that has drawn no response ends with the **404** the
+  next INVITE would get. There is no table of them: each holds the connection it
+  was written to (`inviteLeg.flow`) and waits on its `wsOut.done`, which `Close`
+  closes first. A closed channel stays closed, so it makes no difference whether
+  the close comes before, during or after the send.
+  - *Which connection.* `inviteToClient` takes it with the binding
+    (`Server.wsFlow`), and `Server.inviteOver` sends over that one or not at all:
+    a connection that is gone, one that cannot be written, and a later one from
+    the same IP and port all give the 404, and sipgo never dials.
+  - *A response read before the close* spares the INVITE, a `100` included: the
+    client was there, and the switch's ring timeout applies. `provTable.observe`
+    notes it in the read goroutine, in wire order. The close can come from
+    another goroutine while the read loop is handling a response, so
+    `pumpInvite` first waits for that message (`wsOut.awaitReader`), and
+    `streamConn.Read` hands out none after the close.
+  - *Nothing is left.* The client transaction is terminated, and with it Timer
+    B. A cancelled INVITE that waits for its final (`lingerForFinal`, §7.8) stops
+    waiting when the connection closes.
 
 sipgo's pool also keys an accepted connection by the listener's own address, so
 a policy close followed by sipgo's own close logs sipgo's `TCP ref went
@@ -1101,7 +1130,8 @@ connection key for a stream transport. A browser's own Contact typically names a
 connection (RFC 5626 flow semantics), so closing the connection removes it:
 keeping the binding would make FreeSBC accept calls it cannot deliver. A
 REGISTER over a new connection from the same device re-indexes the binding under
-the new source, so the old connection closing afterwards removes nothing.
+the new source, so the old connection closing afterwards removes nothing. An
+INVITE already under way on a ws or wss connection that closes ends too (§7.1a).
 ### 7.5 INVITE classification
 
 `onInvite` (`internal/edge/invite.go`) dispatches on the **arrival**
@@ -1306,7 +1336,9 @@ goroutine per response, so a 180 or 183 read just before a 200 can reach the
 INVITE client transaction after it, which then drops the 1xx (RFC 6026 §7.2).
 `provTable.observe` (`prov.go`), the transport layer's `OnMessage` handler, runs
 in the read goroutine in wire order and records up to 32 responses per INVITE
-transaction, registered before its request is sent. When `pumpInvite`
+transaction, registered before its request is sent. It also notes that any
+response was read, a `100` included, for an INVITE whose connection closes
+(§7.1a). When `pumpInvite`
 (`invite_leg.go`) reads a final it first relays every recorded provisional that
 arrived before it and that the channel did not deliver, so a 183's fork answer
 is recorded before the 2xx. The observer runs after the transaction layer
@@ -1466,11 +1498,11 @@ in `freesbc_edge_invite_rejects_total{reason}`:
 | `loop_detected` | 482 | the INVITE merges with one still in progress: same Call-ID, From tag and CSeq number |
 | `no_public_side` | 488, 480, 503 | no listener for the INVITE's transport, or for the client's or carrier's leg |
 | `webrtc_disabled` | 488 | a call to a ws/wss client with no DTLS identity |
-| `no_target` | 404, 503 | a switch INVITE naming no client token or carrier, or from a retiring node (§7.6), a client with no binding, a carrier with no resolved address |
+| `no_target` | 404, 503 | a switch INVITE naming no client token or carrier, or from a retiring node (§7.6), a client with no binding or, on ws and wss, no connection, a carrier with no resolved address |
 | `too_many_hops` | 483 | Max-Forwards exhausted |
 | `media_failed` | 488 | no common codec, a renumbered answer, an unparsable or unanchorable body |
 | `port_exhausted` | 503 | `media.ErrPortsExhausted` |
-| `upstream_failed` | 503; 480 for a client; 408 for a client or carrier whose INVITE transaction timed out | no far end gave a final response |
+| `upstream_failed` | 503; 480 for a client, 404 when its ws or wss connection is gone; 408 for a client or carrier whose INVITE transaction timed out | no far end gave a final response |
 | `timeout` | 408 | the INVITE's own budget ran out |
 | `session_cap` | 503 + `Retry-After: 5` | `shield.max_sessions` calls already hold a slot (§7.1) |
 | `invite_rate` | 503 + `Retry-After` | `shield.invite_rate_limit` exhausted (§7.1) |
@@ -1576,7 +1608,8 @@ client transaction so the far end's final is still matched and ACKed (RFC 3261
 §17.1.1.3): the pump waits `cancelDrain` (300 ms) inline, then a goroutine
 (`lingerForFinal`) waits up to `cancelLinger` (32 s). A 2xx that crossed the
 CANCEL is thus still ACKed and BYEd. Past `maxCancelLingers` (4096) at once the
-transaction is terminated after the inline wait. A re-INVITE given up on uses the
+transaction is terminated after the inline wait, and so is one to a ws or wss
+client whose connection closes, which no final can come over (§7.1a). A re-INVITE given up on uses the
 same `sendCancel` and `lingerForFinal`, but its 2xx is only ACKed (§7.9).
 
 **FreeSBC's own ACK/BYE** (`ackThenBye`, `invite_leg.go`) are built with
@@ -1898,7 +1931,7 @@ the path's own status:
 | Path | No final response |
 |---|---|
 | `inviteToUpstream` (client or carrier → switch) | **503** |
-| `inviteToClient` (switch → client) | **408** when its INVITE timed out (Timer B), **480** when its transport failed |
+| `inviteToClient` (switch → client) | **408** when its INVITE timed out (Timer B), **404** when its ws or wss connection was gone or closed before any response (§7.1a), **480** when another transport failed |
 | `inviteToCarrier` (switch → carrier) | **408** when its INVITE timed out (Timer B), **503** otherwise |
 
 The pump's own **488**, for an answer it cannot anchor, is the caller's one final
@@ -2478,7 +2511,9 @@ sequenceDiagram
     Hc->>P: ACK
 ```
 
-A binding whose transport has no public listener yields **480**.
+A binding whose transport has no public listener yields **480**. A ws or wss
+client is pinged as soon as the INVITE is out, and when its connection closes
+before any response the switch gets **404** (§7.1a).
 
 ### 9.5 Inbound carrier call → switch
 
@@ -3421,7 +3456,7 @@ Rows marked (config) are config keys; every other timer is a code constant.
 | `streamIdleTimeout` | 60 s | a stream connection silent this long and in no use (no binding, dialog or carrier source) is closed |
 | `streamMessageTimeout` | 15 s from the message's first byte | one SIP or WebSocket message must arrive complete, including all fragments and the gaps between them (slow-loris guard) |
 | `streamWriteTimeout` | 10 s | one write to a stream client |
-| `wsPingInterval` / `wsPongTimeout` (`stream.go`) | 30 s / 10 s | a ws/wss connection is pinged and closed when no pong follows, whatever it carries |
+| `wsPingInterval` / `wsPongTimeout` (`stream.go`) | 30 s / 10 s | a ws/wss connection is pinged, also when an INVITE goes out over it, and closed when no pong follows, whatever it carries |
 | `streamMaxConnsPerIP` / `streamMaxConns` / `streamMaxCarrierConns` | 256 / 10000 / 1024 | open stream connections per source (an IPv6 /64), in all for public sources, and in all to and from carriers, which do not count against the 10000 |
 | `registerTimeout` (`edge/register.go`) | 32 s | one whole REGISTER series, client or carrier |
 | `ackTimeout` (`edge.go`) | 32 s (64·T1) | the wait for the ACK of a 2xx, and for an answer owed in it; then the call is ended with a BYE to both sides (§7.7, §7.9a) |

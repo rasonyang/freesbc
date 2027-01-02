@@ -569,6 +569,15 @@ func (s *Server) inviteToClient(req *sip.Request, tx sip.ServerTransaction) {
 		s.rejectInvite(fc, req, tx, 488, "Not Acceptable Here", rejectWebRTCDisabled)
 		return
 	}
+	// The connection the client registered on is the only way to it: the INVITE
+	// goes out over this one or not at all, and ends with it.
+	var flow *streamConn
+	if toBrowser {
+		if flow = s.wsFlow(binding); flow == nil {
+			s.rejectInvite(fc, req, tx, 404, "Not Found", rejectNoTarget)
+			return
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), s.inviteBudget())
 	defer cancel()
@@ -627,10 +636,17 @@ func (s *Server) inviteToClient(req *sip.Request, tx sip.ServerTransaction) {
 
 	releaseProv := s.prov.register(out)
 	defer releaseProv()
-	clTx, err := s.clientTx(ctx, out)
+	var clTx sip.ClientTransaction
+	code, reason := 480, "Temporarily Unavailable"
+	if flow != nil {
+		clTx, err = s.inviteOver(flow, out)
+		code, reason = 404, "Not Found" // as for the next INVITE
+	} else {
+		clTx, err = s.clientTx(ctx, out)
+	}
 	if err != nil {
 		s.log.Warn("forward INVITE to client", "err", err, "aor", binding.AOR)
-		s.giveUp(ctx, d, fc, req, tx, 480, "Temporarily Unavailable")
+		s.giveUp(ctx, d, fc, req, tx, code, reason)
 		return
 	}
 	fc.markSent()
@@ -638,15 +654,19 @@ func (s *Server) inviteToClient(req *sip.Request, tx sip.ServerTransaction) {
 		go s.sendCancel(a)
 	}
 
-	l := &inviteLeg{req: req, tx: tx, out: out, clTx: clTx, d: d, fc: fc, offer: offer, offerless: offerless,
+	l := &inviteLeg{req: req, tx: tx, out: out, clTx: clTx, flow: flow, d: d, fc: fc, offer: offer, offerless: offerless,
 		near: s.topo.private, far: to, callee: calleeClient,
 		calleeRemote: dest, transport: binding.Transport, fromPrivate: true, resp: respToSwitch}
 	if r := s.pumpInvite(ctx, l); !r.finalised {
 		// The client never gave a final response: its INVITE timed out
-		// (Timer B), its transport failed, or the backstop expired. The
-		// proxy owes FreeSWITCH a final either way (RFC 3261 §16.7 step 6).
-		code, reason := 480, "Temporarily Unavailable"
-		if errors.Is(clTx.Err(), sip.ErrTransactionTimeout) {
+		// (Timer B), its connection closed, its transport failed, or the
+		// backstop expired. The proxy owes FreeSWITCH a final either way
+		// (RFC 3261 §16.7 step 6).
+		code, reason = 480, "Temporarily Unavailable"
+		switch {
+		case r.gone:
+			code, reason = 404, "Not Found" // as for the next INVITE
+		case errors.Is(clTx.Err(), sip.ErrTransactionTimeout):
 			code, reason = 408, "Request Timeout"
 		}
 		s.giveUp(ctx, d, fc, req, tx, code, reason)

@@ -410,7 +410,7 @@ func (s *Server) refuseReInvite(req *sip.Request, tx sip.ServerTransaction, c *r
 // hook re-ACKs it too.
 func (s *Server) abandonReInvite(out *sip.Request, clTx sip.ClientTransaction, to side, acked func()) {
 	s.sendCancel(&inviteAttempt{req: out, cancel: func() {}})
-	s.lingerForFinal(clTx, func(res *sip.Response) {
+	s.lingerForFinal(clTx, nil, func(res *sip.Response) {
 		acked()
 		s.ack2xx(res, to)
 	})

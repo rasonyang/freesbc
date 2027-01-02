@@ -2,6 +2,8 @@ package edge
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"net"
 	"os"
 	"strings"
@@ -18,9 +20,11 @@ import (
 // A browser that vanishes leaves a half-open connection: nothing arrives, the
 // idle timeout spares a connection with a live binding, and TCP can hold the
 // socket for many minutes. The edge therefore pings every ws/wss connection
-// at wsPingInterval and closes it when no pong has arrived wsPongTimeout
-// later; streamConn.Close then drops its bindings, so the switch's next
-// INVITE for that client gets a 404 at once instead of waiting out a
+// at wsPingInterval, and when an INVITE to the client has gone out over it
+// (pingNow), and closes it when no pong has arrived wsPongTimeout later.
+// streamConn.Close then drops its bindings, so the switch's next INVITE for
+// that client gets a 404 at once, and ends the INVITEs under way on it that
+// have drawn no response (pumpInvite), instead of leaving them to wait out a
 // transaction on a dead connection.
 //
 // Writing a ping on a connection sipgo also writes needs care, because of how
@@ -68,9 +72,16 @@ const (
 type wsOut struct {
 	// gate is held by one frame on its way to the wire (capacity 1).
 	gate chan struct{}
-	// done is closed by streamConn.Close: the keep-alive ends, and a writer
-	// waiting for the gate gives up.
+	// done is closed by streamConn.Close: the keep-alive ends, a writer
+	// waiting for the gate gives up, and so does an INVITE sent over the
+	// connection that has drawn no response (pumpInvite).
 	done chan struct{}
+	// poke asks the keep-alive for a ping now (pingNow; capacity 1).
+	poke chan struct{}
+	// reading is held by the read loop from the moment streamConn.Read hands
+	// sipgo the end of a message until the next Read, by when every message
+	// handler has run (awaitReader).
+	reading sync.Mutex
 	// pongs counts pong frames read by wsFramer and streamConn.readFragments.
 	pongs atomic.Uint64
 
@@ -82,7 +93,25 @@ type wsOut struct {
 }
 
 func newWSOut() *wsOut {
-	return &wsOut{gate: make(chan struct{}, 1), done: make(chan struct{})}
+	return &wsOut{gate: make(chan struct{}, 1), done: make(chan struct{}), poke: make(chan struct{}, 1)}
+}
+
+func (o *wsOut) closed() bool {
+	select {
+	case <-o.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// awaitReader returns once the message the read loop is handling, if any, has
+// been through the transport layer's handlers (provTable.observe). Called
+// after done has closed, it leaves no message to come: Read hands out none
+// from then on.
+func (o *wsOut) awaitReader() {
+	o.reading.Lock()
+	defer o.reading.Unlock()
 }
 
 func (o *wsOut) release() { <-o.gate }
@@ -239,11 +268,68 @@ func (s *Server) answerCRLFPing(network string, raddr net.Addr) {
 	// GetConnection took a reference. Hand it back before the write, which
 	// may block: the read loop this runs on holds the connection.
 	_, _ = conn.TryClose()
+	if c := wsStream(conn); c != nil {
+		_ = c.writePong(wsCRLFPong) // the next Read sees the close
+	}
+}
+
+// wsStream is the accepted ws or wss connection under sipgo's conn, or nil.
+func wsStream(conn sip.Connection) *streamConn {
 	if wsc, ok := conn.(*sip.WSConnection); ok {
 		if c, ok := wsc.Conn.(*streamConn); ok && c.out != nil {
-			_ = c.writePong(wsCRLFPong) // the next Read sees the close
+			return c
 		}
 	}
+	return nil
+}
+
+// wsFlow is the connection the ws or wss client of b registered on, or nil
+// when it is gone.
+//
+// The binding is looked up again after the connection: Close drops a
+// connection's bindings before it frees the port, so while b still stands, the
+// connection found at its source is the one it was made on and not a later one
+// from the same IP and port.
+func (s *Server) wsFlow(b Binding) *streamConn {
+	conn, err := s.srv.TransportLayer().GetConnection(b.Transport, b.Source.String())
+	if err != nil {
+		return nil
+	}
+	_, _ = conn.TryClose() // GetConnection took a reference; hand it back
+	if cur, ok := s.loc.ByToken(b.Token); !ok || cur.Source != b.Source || cur.Transport != b.Transport {
+		return nil
+	}
+	return wsStream(conn)
+}
+
+// noDial is a context that has ended. Passed to sipgo's NewClientTransaction,
+// which uses it only to open a connection, it makes sipgo fail instead.
+var noDial = func() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}()
+
+// inviteOver starts the client transaction of an INVITE to a client over c,
+// the connection the client registered on, then has c pinged. It fails with
+// errNoFlow when c is gone or cannot be written. The INVITE never goes out on
+// another connection, and sipgo never dials one.
+func (s *Server) inviteOver(c *streamConn, out *sip.Request) (sip.ClientTransaction, error) {
+	tx, err := s.srv.TransactionLayer().NewClientTransaction(noDial, out)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errNoFlow, err)
+	}
+	if wsStream(tx.Connection()) != c {
+		tx.Terminate()
+		return nil, errNoFlow
+	}
+	if err := tx.Init(); err != nil {
+		tx.Terminate()
+		return nil, fmt.Errorf("%w: %w", errNoFlow, err)
+	}
+	// After the INVITE is written, so that it never waits for the ping.
+	c.pingNow()
+	return tx, nil
 }
 
 // answerPing sends the pong for a client's WebSocket ping. Like
@@ -269,37 +355,57 @@ func (c *streamConn) writePong(frame []byte) error {
 	return nil
 }
 
-// keepalive pings the client every lim.ping and closes the connection when
-// no pong has been read lim.pong after a ping, whatever it carries. It starts
-// once the 101 has been written and ends with the connection.
+// pingNow asks the keep-alive for a ping without waiting for the next tick. It
+// never blocks. While a ping is unanswered it causes none: that ping's
+// deadline decides.
+func (c *streamConn) pingNow() {
+	select {
+	case c.out.poke <- struct{}{}:
+	default: // one is already asked for
+	}
+}
+
+// keepalive pings the client every lim.ping, and when pingNow asks, and closes
+// the connection when no pong has been read lim.pong after a ping, whatever it
+// carries. At most one ping is unanswered at a time: none is sent while
+// another is. It starts once the 101 has been written and ends with the
+// connection.
 func (c *streamConn) keepalive() {
 	o, t := c.out, c.l.s.streams
 	t.pinging.Add(1)
 	defer t.pinging.Add(-1)
 	tick := time.NewTicker(c.lim.ping)
 	defer tick.Stop()
+	// deadline runs from the last ping, seen is the pong count before it. It
+	// is not stopped by the pong: it finds the count moved.
+	deadline := time.NewTimer(c.lim.pong)
+	deadline.Stop()
+	defer deadline.Stop()
+	var seen uint64
+	pinged := false
 	for {
 		select {
 		case <-o.done:
 			return
 		case <-tick.C:
+		case <-o.poke:
+		case <-deadline.C:
+			if o.pongs.Load() == seen {
+				c.l.s.log.Debug("websocket ping not answered; connection closed",
+					"transport", c.l.transport, "public_remote", c.remote, "timeout", c.lim.pong)
+				c.closeFor(closeNoPong)
+				return
+			}
+			continue
 		}
-		seen := o.pongs.Load()
-		wait := time.NewTimer(c.lim.pong)
+		pongs := o.pongs.Load()
+		if pinged && pongs == seen {
+			continue
+		}
+		pinged, seen = true, pongs
+		deadline.Reset(c.lim.pong)
 		// A ping that cannot be written gets no pong either; the deadline
-		// below closes the connection.
+		// closes the connection.
 		_ = c.writePing()
-		select {
-		case <-o.done:
-			wait.Stop()
-			return
-		case <-wait.C:
-		}
-		if o.pongs.Load() == seen {
-			c.l.s.log.Debug("websocket ping not answered; connection closed",
-				"transport", c.l.transport, "public_remote", c.remote, "timeout", c.lim.pong)
-			c.closeFor(closeNoPong)
-			return
-		}
 	}
 }
