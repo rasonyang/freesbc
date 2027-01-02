@@ -2141,8 +2141,14 @@ never changes it. What the change does depends on the latch:
 - **Latched at the new IP already**, when the phone's RTP came before its
   REGISTER: the source becomes a *signalled* one, and media goes to it at once.
 
-The old IP is no longer vouched for, unless the SDP still names it. For every
-other IP nothing changes.
+While a stream stays latched at the IP signalling just left, that IP stays
+vouched for as a *signalled* source (`latch.prevSig`), so a NAT port change on
+it still heals after `LatchFallback` while the new signalling IP can also take
+the silent latch. It stops being vouched for (unless the SDP still names it)
+once the latch moves to another IP or `latch.relatch` re-arms it; with nothing
+latched, or for an intermediate IP that never held the latch across two moves,
+only the current signalling IP is vouched for. RTP and RTCP each follow their
+own latch. For every other IP nothing changes.
 
 **Delayed learning** (`LearnDelay` = 3 s, `latch.dest`): when the SDP address **is**
 the IP the side's SIP came from, there is no NAT between them and the endpoint

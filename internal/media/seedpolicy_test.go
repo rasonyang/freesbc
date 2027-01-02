@@ -280,6 +280,193 @@ func TestSignallingSourceMoveLatchState(t *testing.T) {
 	}
 }
 
+// Issue #596: while a stream is latched at the IP the client's signalling has
+// left, that IP stays vouched for so a NAT port change on it heals after
+// LatchFallback. Moving the latch to the new IP drops the old IP's vouching,
+// and a third IP never takes the stream.
+func TestSignallingSourceKeepsLatchedOldIP(t *testing.T) {
+	sdp := fbAddr("192.168.1.20:4000")
+	oldPort1 := fbAddr("198.51.100.7:31000")
+	oldPort2 := fbAddr("198.51.100.7:31002")
+	oldPort3 := fbAddr("198.51.100.7:31004")
+	fresh := fbAddr("192.0.2.44:52000")
+	stranger := fbAddr("203.0.113.66:9999")
+
+	start := time.Unix(1000, 0)
+	now := start
+	for kind, l := range movedLatches(sdp, &now) {
+		t.Run(kind, func(t *testing.T) {
+			now = start
+			if !l.acceptFrom(oldPort1) {
+				t.Fatal("the client never latched")
+			}
+			// Before the move, a third IP cannot take the stream even after silence.
+			now = now.Add(LatchFallback)
+			if l.permitsFrom(stranger) || l.earnFrom(stranger) {
+				t.Fatal("a third IP took the stream before the move")
+			}
+			if !l.acceptFrom(oldPort1) {
+				t.Fatal("the latched source must stay accepted")
+			}
+
+			l.setSignallingSource(newIP)
+
+			// Before LatchFallback, neither another port on the old IP nor the
+			// new IP may pre-empt the live stream.
+			now = now.Add(LatchFallback - time.Millisecond)
+			if l.permitsFrom(oldPort2) || l.acceptFrom(oldPort2) {
+				t.Fatal("another port on the old IP took the latch before LatchFallback")
+			}
+			if l.permitsFrom(fresh) || l.acceptFrom(fresh) {
+				t.Fatal("the new IP took the latch before LatchFallback")
+			}
+			if got := l.dest(); got != oldPort1 {
+				t.Fatalf("dest before fallback = %v, want %v", got, oldPort1)
+			}
+
+			// After LatchFallback, a third IP is still refused, while another
+			// port on the old IP takes the latch and receives media at once.
+			now = now.Add(time.Millisecond)
+			if l.permitsFrom(stranger) || l.earnFrom(stranger) {
+				t.Fatal("a third IP took the stream after the move")
+			}
+			if !l.permitsFrom(oldPort2) || !l.acceptFrom(oldPort2) {
+				t.Fatal("another port on the old IP must take the silent latch")
+			}
+			if got := l.dest(); got != oldPort2 {
+				t.Fatalf("media goes to %v, want %v", got, oldPort2)
+			}
+
+			// Both IPs rank signalled, so the new IP waits for LatchFallback too.
+			now = now.Add(LatchFallback - time.Millisecond)
+			if l.permitsFrom(fresh) || l.acceptFrom(fresh) {
+				t.Fatal("the new IP took the live stream on the new old-IP port before LatchFallback")
+			}
+
+			// A second port change on the old IP still heals while latched there.
+			now = now.Add(time.Millisecond)
+			if !l.permitsFrom(oldPort3) || !l.acceptFrom(oldPort3) {
+				t.Fatal("a second port change on the old IP must heal while still latched there")
+			}
+			if got := l.dest(); got != oldPort3 {
+				t.Fatalf("media goes to %v, want %v", got, oldPort3)
+			}
+
+			// After silence, the new IP takes the stream, and the old IP is no
+			// longer vouched for.
+			now = now.Add(LatchFallback)
+			if !l.permitsFrom(fresh) || !l.acceptFrom(fresh) {
+				t.Fatal("the new IP must take the silent latch")
+			}
+			if got := l.dest(); got != fresh {
+				t.Fatalf("media goes to %v, want %v", got, fresh)
+			}
+			now = now.Add(LatchFallback)
+			if l.permitsFrom(stranger) || l.earnFrom(stranger) {
+				t.Fatal("a third IP took the stream after moving to the new IP")
+			}
+			if l.permitsFrom(oldPort1) || l.acceptFrom(oldPort1) || l.earnFrom(oldPort2) {
+				t.Fatal("the old IP must no longer be vouched for once latched at the new IP")
+			}
+		})
+	}
+}
+
+// Issue #596 boundaries: intermediate IPs across two moves, relatch clearing,
+// independent RTP/RTCP latches, and unchanged non-pinned (carrier) sides.
+func TestSignallingSourceOldIPBoundaries(t *testing.T) {
+	sdp := fbAddr("192.168.1.20:4000")
+	midIP := netip.MustParseAddr("198.51.100.99")
+	oldPort1 := fbAddr("198.51.100.7:31000")
+	oldPort2 := fbAddr("198.51.100.7:31002")
+	midPort := fbAddr("198.51.100.99:41000")
+	fresh := fbAddr("192.0.2.44:52000")
+
+	t.Run("two moves drop intermediate IP", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		l := movedLatches(sdp, &now)["rtp"]
+		if !l.acceptFrom(oldPort1) {
+			t.Fatal("the client never latched")
+		}
+		l.setSignallingSource(midIP)
+		l.setSignallingSource(newIP)
+		now = now.Add(LatchFallback)
+		if l.permitsFrom(midPort) || l.earnFrom(midPort) {
+			t.Fatal("an intermediate IP that never held the latch must not be vouched for")
+		}
+		if !l.permitsFrom(oldPort2) || !l.acceptFrom(oldPort2) || l.dest() != oldPort2 {
+			t.Fatalf("the latched old IP must still heal across two moves (dest=%v)", l.dest())
+		}
+		now = now.Add(LatchFallback)
+		if !l.acceptFrom(fresh) || l.dest() != fresh {
+			t.Fatalf("the latest signalling IP must take the silent latch (dest=%v)", l.dest())
+		}
+		now = now.Add(LatchFallback)
+		if l.permitsFrom(oldPort1) || l.permitsFrom(midPort) {
+			t.Fatal("neither old nor intermediate IP may remain vouched for after moving to newIP")
+		}
+	})
+
+	t.Run("relatch drops kept old IP", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		l := movedLatches(sdp, &now)["rtp"]
+		if !l.acceptFrom(oldPort1) {
+			t.Fatal("the client never latched")
+		}
+		l.setSignallingSource(newIP)
+		l.relatch(fbAddr("192.168.1.20:4002"))
+		if got, want := l.dest(), fbAddr("192.0.2.44:4002"); got != want {
+			t.Fatalf("dest after relatch = %v, want %v", got, want)
+		}
+		if l.acceptFrom(oldPort2) {
+			t.Fatal("the old IP must not stay vouched for after relatch")
+		}
+		if !l.acceptFrom(fresh) || l.dest() != fresh {
+			t.Fatalf("the new IP must latch on its first packet after relatch (dest=%v)", l.dest())
+		}
+	})
+
+	t.Run("rtp and rtcp follow their own latches", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		ls := movedLatches(sdp, &now)
+		rtpL, rtcpL := ls["rtp"], ls["rtcp"]
+		oldRTCP1 := fbAddr("198.51.100.7:31001")
+		oldRTCP2 := fbAddr("198.51.100.7:31003")
+		if !rtpL.acceptFrom(oldPort1) || !rtcpL.acceptFrom(oldRTCP1) {
+			t.Fatal("rtp and rtcp must latch at oldIP")
+		}
+		rtpL.setSignallingSource(newIP)
+		rtcpL.setSignallingSource(newIP)
+		now = now.Add(LatchFallback)
+		if !rtpL.acceptFrom(fresh) {
+			t.Fatal("rtp must move to newIP")
+		}
+		now = now.Add(LatchFallback)
+		if rtpL.permitsFrom(oldPort2) {
+			t.Fatal("rtp must stop vouching for oldIP once latched at newIP")
+		}
+		if !rtcpL.permitsFrom(oldRTCP2) || !rtcpL.acceptFrom(oldRTCP2) || rtcpL.dest() != oldRTCP2 {
+			t.Fatalf("rtcp still latched at oldIP must heal its own port change (dest=%v)", rtcpL.dest())
+		}
+	})
+
+	t.Run("non-pinned side unchanged", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		l, _ := newLatchPair(LatchLoose, false, DestPolicy{})
+		l.now = func() time.Time { return now }
+		l.setSignallingSource(oldIP)
+		l.seed(sdp)
+		if !l.acceptFrom(oldPort1) {
+			t.Fatal("non-pinned side must latch at signalling source")
+		}
+		l.setSignallingSource(newIP)
+		now = now.Add(LatchFallback)
+		if l.permitsFrom(oldPort2) || l.acceptFrom(oldPort2) {
+			t.Fatal("non-pinned side must not keep old signalling IP")
+		}
+	})
+}
+
 func TestCarrierDestPolicy(t *testing.T) {
 	own := []netip.Addr{netip.MustParseAddr("203.0.113.7"), netip.MustParseAddr("172.31.0.9"), netip.MustParseAddr("10.77.0.2")}
 	prod := DestPolicy{Restrict: true, Own: own}
