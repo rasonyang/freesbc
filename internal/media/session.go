@@ -126,7 +126,8 @@ type latch struct {
 	// lastSeen is when remote last had a packet accepted (the silence
 	// fallback). exactLost is set when the latch fell back away from a
 	// rankExact remote: dest then sends to dst (the exact signalled
-	// address) until relatch or a seed of a different address resets it.
+	// address) until relatch, a seed of a different address or a latch on
+	// a pinned side's new signalling source resets it.
 	lastSeen  time.Time
 	exactLost bool
 	// allowLoopback lets seed install a loopback destination. It comes
@@ -173,15 +174,32 @@ func (l *latch) setSignallingSource(ip netip.Addr) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.sigSource = ip.Unmap()
-	// A pinned side whose SDP is already known (an earlier fork's phone,
-	// or a seed that came before its source) follows the new source until
-	// a packet latches.
-	if l.pinSeed && l.signalled.IsValid() && l.rank == rankNone {
-		l.dst = netip.AddrPort{}
-		if l.pinnedOK(l.sigSource) {
-			l.dst = netip.AddrPortFrom(l.sigSource.WithZone(""), l.signalled.Port())
-		}
+	if !l.pinSeed {
+		return
 	}
+	switch {
+	case l.rank == rankNone:
+		// A pinned side whose SDP is already known (an earlier fork's
+		// phone, a seed that came before its source, a client that moved)
+		// follows the new source until a packet latches.
+		l.dst = l.pinnedDst()
+	case l.rank == rankAny && hostOf(l.remote) == l.sigSource:
+		// The client's media moved before its signalling. Its source is
+		// vouched for now, so it can only be replaced once it is silent,
+		// and media no longer waits at the SDP address (LearnDelay).
+		l.rank = rankSignalled
+		l.dst = l.pinnedDst()
+	}
+}
+
+// pinnedDst is where a pinned side sends before a latch: the IP of its
+// signalling at the port of its SDP, or nothing while either is missing.
+// Callers hold mu.
+func (l *latch) pinnedDst() netip.AddrPort {
+	if !l.signalled.IsValid() || !l.pinnedOK(l.sigSource) {
+		return netip.AddrPort{}
+	}
+	return netip.AddrPortFrom(l.sigSource.WithZone(""), l.signalled.Port())
 }
 
 func (l *latch) setPinSeed(on bool) {
@@ -447,6 +465,12 @@ func (l *latch) decide(src netip.AddrPort, pkt []byte, now time.Time, proven boo
 	if l.rank == rankExact {
 		l.exactLost = true
 	}
+	if l.pinSeed && hostOf(src) == l.sigSource && hostOf(l.remote) != l.sigSource {
+		// The client is heard at the IP it signals from now. What was
+		// learned about its SDP address belongs to the IP it left.
+		l.exactLost = false
+		l.dst = l.pinnedDst()
+	}
 	l.remote = netip.AddrPortFrom(src.Addr().Unmap(), src.Port())
 	l.rank = r
 	l.learnedAt = now
@@ -521,8 +545,13 @@ func (l *latch) permit(src netip.AddrPort, pkt []byte, now time.Time) latchVerdi
 // learningDelayed reports whether a below-exact latch waits LearnDelay
 // before it becomes the destination: the SDP address was installed and is
 // the address the side's SIP came from, so it is plausibly where the
-// endpoint listens — not a private address behind a NAT.
+// endpoint listens — not a private address behind a NAT. On a pinned side
+// dst holds the SIP's IP as it was when dst was set, so a new signalling
+// source does not redirect a stream that is still latched.
 func (l *latch) learningDelayed() bool {
+	if l.pinSeed {
+		return l.dst.IsValid() && l.dst == l.signalled
+	}
 	return l.dst.IsValid() && l.sigSource.IsValid() && l.signalled.Addr() == l.sigSource
 }
 
@@ -670,6 +699,14 @@ func (s *Session) RTPPort(side Side) int { return s.pairs[side].RTPPort() }
 // A loose latch ranks a packet from it above an unknown source, and, when
 // the side's SDP address is that same IP, delays learning any other
 // source by LearnDelay (see latchRank). Survives Relatch.
+//
+// It may change during the call, when a pinned side's client has moved. A
+// side with nothing latched then sends to the new IP at once. A latched
+// stream stays as it is, its destination too, until its source has been
+// silent for LatchFallback and a packet comes from the new IP: that packet
+// takes the latch, and media goes to where it came from, also when the SDP
+// names the old IP. The old IP is no longer vouched for, unless the SDP
+// names it.
 func (s *Session) SetSignallingSource(side Side, ip netip.Addr) {
 	s.rtp[side].setSignallingSource(ip)
 	s.rtcp[side].setSignallingSource(ip)

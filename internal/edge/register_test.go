@@ -33,6 +33,10 @@ type client struct {
 	answerMu sync.Mutex
 	answer   func(req *sip.Request, tx sip.ServerTransaction)
 
+	// laddr, when set, is the local address requests are sent from; else
+	// sipgo opens a socket of its own for them.
+	laddr sip.Addr
+
 	cancel context.CancelFunc
 }
 
@@ -41,9 +45,15 @@ type client struct {
 // exercised for real.
 func newUDPClient(t *testing.T) *client {
 	t.Helper()
+	return newUDPClientOn(t, "127.0.0.1")
+}
+
+// newUDPClientOn is newUDPClient listening at another loopback address.
+func newUDPClientOn(t *testing.T, ip string) *client {
+	t.Helper()
 	c := newClientBase(t, "udp")
 	port := freePort(t)
-	c.local = fmt.Sprintf("127.0.0.1:%d", port)
+	c.local = fmt.Sprintf("%s:%d", ip, port)
 	addr, err := net.ResolveUDPAddr("udp", c.local)
 	if err != nil {
 		t.Fatal(err)
@@ -166,6 +176,9 @@ func (c *client) do(t *testing.T, req *sip.Request, dest string) *sip.Response {
 	t.Helper()
 	req.SetTransport(strings.ToUpper(c.transport))
 	req.SetDestination(dest)
+	if c.laddr.IP != nil {
+		req.Laddr = c.laddr
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	tx, err := c.cli.TransactionRequest(ctx, req)

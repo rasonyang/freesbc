@@ -123,6 +123,163 @@ func TestPinnedSeedWithoutSignallingSourceSendsNothing(t *testing.T) {
 	}
 }
 
+// movedLatches is a pinned client's RTP and RTCP latch, seeded with sdp and
+// signalled from oldIP, on a clock the test moves.
+func movedLatches(sdp netip.AddrPort, now *time.Time) map[string]*latch {
+	rtp, rtcp := newLatchPair(LatchLoose, false, DestPolicy{})
+	ls := map[string]*latch{"rtp": rtp, "rtcp": rtcp}
+	for _, l := range ls {
+		l.now = func() time.Time { return *now }
+		l.setPinSeed(true)
+		l.setSignallingSource(oldIP)
+		l.seed(sdp)
+	}
+	return ls
+}
+
+var oldIP, newIP = netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("192.0.2.44")
+
+// Issue #590: the signalling of a client with a latched stream moves to
+// another IP. The stream keeps its latch and destination until it has been
+// silent for LatchFallback; then RTP from the new IP takes both, whichever
+// address the SDP named. No other IP can.
+func TestSignallingSourceMovesLatchedStream(t *testing.T) {
+	stranger, oldNAT, fresh := fbAddr("203.0.113.66:9999"), fbAddr("198.51.100.7:31000"), fbAddr("192.0.2.44:52000")
+	for _, tc := range []struct {
+		name      string
+		sdp, from netip.AddrPort // the SDP address, and the source latched before the move
+		oldNamed  bool           // the SDP still vouches for the old IP
+	}{
+		{"private SDP", fbAddr("192.168.1.20:4000"), oldNAT, false},
+		{"old public IP in the SDP", fbAddr("198.51.100.7:4000"), fbAddr("198.51.100.7:4000"), true},
+		{"old public IP in the SDP, port rewritten", fbAddr("198.51.100.7:4000"), oldNAT, true},
+	} {
+		start := time.Unix(1000, 0)
+		now := start
+		for kind, l := range movedLatches(tc.sdp, &now) {
+			t.Run(tc.name+" "+kind, func(t *testing.T) {
+				now = start
+				if !l.acceptFrom(tc.from) {
+					t.Fatal("the client never latched")
+				}
+				before := l.dest()
+				l.setSignallingSource(newIP)
+				if got := l.dest(); got != before {
+					t.Fatalf("the move alone sends to %v, want %v as before", got, before)
+				}
+				for range 100 { // 2 s, the old stream still arriving
+					now = now.Add(20 * time.Millisecond)
+					if !l.acceptFrom(tc.from) || l.permitsFrom(fresh) || l.acceptFrom(fresh) {
+						t.Fatal("a stream still arriving from the old IP must keep the latch")
+					}
+				}
+				now = now.Add(LatchFallback)
+				if l.permitsFrom(stranger) || l.earnFrom(stranger) {
+					t.Fatal("a third IP took the silent latch")
+				}
+				if !l.permitsFrom(fresh) || !l.acceptFrom(fresh) {
+					t.Fatal("the new IP must take the silent latch with its first packet")
+				}
+				if got := l.dest(); got != fresh {
+					t.Fatalf("media goes to %v, want %v, where the client's comes from", got, fresh)
+				}
+				if l.permitsFrom(stranger) || l.earnFrom(stranger) {
+					t.Fatal("a third IP took the live latch")
+				}
+				now = now.Add(LatchFallback)
+				if got := l.permitsFrom(oldNAT); got != tc.oldNamed {
+					t.Fatalf("old IP accepted after the move = %v, want %v", got, tc.oldNamed)
+				}
+			})
+		}
+	}
+}
+
+// With nothing latched the destination moves at once, and the old IP has to
+// earn the latch like any other.
+func TestSignallingSourceMovesUnlatchedStream(t *testing.T) {
+	for _, sdp := range []string{"192.168.1.20:4000", "198.51.100.7:4000"} {
+		now := time.Unix(1000, 0)
+		for kind, l := range movedLatches(fbAddr(sdp), &now) {
+			port := l.signalled.Port()
+			l.setSignallingSource(newIP)
+			if got, want := l.dest(), netip.AddrPortFrom(newIP, port); got != want {
+				t.Errorf("%s %s: media goes to %v, want %v", sdp, kind, got, want)
+			}
+		}
+	}
+	now := time.Unix(1000, 0)
+	l := movedLatches(fbAddr("192.168.1.20:4000"), &now)["rtp"]
+	l.setSignallingSource(newIP)
+	if l.acceptFrom(netip.AddrPortFrom(oldIP, 31000)) {
+		t.Error("the old IP skipped probation after the move")
+	}
+}
+
+// The latch state around a move: a client that comes back to its first IP, a
+// destination held at the SDP address, and media that moved before the SIP.
+func TestSignallingSourceMoveLatchState(t *testing.T) {
+	sdp, nat := fbAddr("198.51.100.7:4000"), fbAddr("198.51.100.7:31000")
+	fresh := fbAddr("192.0.2.44:52000")
+	now := time.Unix(1000, 0)
+
+	l := movedLatches(sdp, &now)["rtp"]
+	l.acceptFrom(sdp)
+	l.setSignallingSource(newIP)
+	now = now.Add(LatchFallback)
+	l.acceptFrom(fresh)
+	l.setSignallingSource(oldIP)
+	if got := l.dest(); got != fresh {
+		t.Fatalf("back at the first IP: the registration alone sends to %v, want %v", got, fresh)
+	}
+	now = now.Add(LatchFallback)
+	if !l.acceptFrom(nat) {
+		t.Fatal("back at the first IP: not accepted")
+	}
+	now = now.Add(LearnDelay)
+	if got := l.dest(); got != nat {
+		t.Fatalf("back at the first IP behind another port: media goes to %v, want %v", got, nat)
+	}
+
+	l = movedLatches(sdp, &now)["rtp"]
+	l.acceptFrom(sdp)
+	now = now.Add(LatchFallback)
+	l.acceptFrom(nat) // falls back: media stays at the SDP address
+	l.setSignallingSource(newIP)
+	now = now.Add(LearnDelay)
+	if got := l.dest(); got != sdp {
+		t.Fatalf("the registration alone moved the destination to %v, want %v", got, sdp)
+	}
+
+	l = movedLatches(fbAddr("192.168.1.20:4000"), &now)["rtp"]
+	if !l.earnFrom(fresh) {
+		t.Fatal("the new IP must earn an empty latch")
+	}
+	l.setSignallingSource(newIP)
+	if l.acceptFrom(fbAddr("192.0.2.44:52002")) {
+		t.Fatal("another port of the new IP took the live stream")
+	}
+
+	// The same with the old public IP in the SDP: nothing goes there any more,
+	// neither after the registration nor after a port change at the new IP.
+	l = movedLatches(sdp, &now)["rtp"]
+	if !l.earnFrom(fresh) {
+		t.Fatal("the new IP must earn an empty latch")
+	}
+	l.setSignallingSource(newIP)
+	if got := l.dest(); got != fresh {
+		t.Fatalf("media before the SIP: after the registration media goes to %v, want %v", got, fresh)
+	}
+	now = now.Add(LatchFallback)
+	remapped := fbAddr("192.0.2.44:52002")
+	if !l.acceptFrom(remapped) {
+		t.Fatal("media before the SIP: the new port was not accepted")
+	}
+	if got := l.dest(); got != remapped {
+		t.Fatalf("media before the SIP: after a port change media goes to %v, want %v", got, remapped)
+	}
+}
+
 func TestCarrierDestPolicy(t *testing.T) {
 	own := []netip.Addr{netip.MustParseAddr("203.0.113.7"), netip.MustParseAddr("172.31.0.9"), netip.MustParseAddr("10.77.0.2")}
 	prod := DestPolicy{Restrict: true, Own: own}
