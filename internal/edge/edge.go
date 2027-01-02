@@ -330,6 +330,7 @@ func New(store *config.Store, log *slog.Logger, opts ...Option) (*Server, error)
 	// goes (un-REGISTER, WebSocket close, expiry) its records go too.
 	s.loc.SetOnRemove(s.subs.dropTokens)
 	s.dialogs.onMediaEnd = s.byeBothEnds
+	s.dialogs.sourceOf = s.loc.SourceOf
 	if s.webrtcEnabled {
 		s.identity, err = media.ProcessDTLSIdentity()
 		if err != nil {

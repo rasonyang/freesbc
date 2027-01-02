@@ -53,6 +53,14 @@ type Binding struct {
 	DigestUser string
 }
 
+// clientKey names one registered client over one transport: the pair Put takes
+// for the same client, and the transport it is reached over. The Contact is
+// not part of it, because two phones of one account can send the same one. The
+// zero key names nobody.
+type clientKey struct{ aor, callID, transport string }
+
+func (b *Binding) client() clientKey { return clientKey{b.AOR, b.CallID, b.Transport} }
+
 // ClientIP is the address the per-source protections count the binding's
 // source by: Client when a proxy reported one, else Source's address.
 func (b *Binding) ClientIP() netip.Addr {
@@ -356,6 +364,20 @@ func (l *Location) ByToken(token string) (Binding, bool) {
 		return Binding{}, false
 	}
 	return *b, true
+}
+
+// SourceOf is the source of the live binding of client k. ok is false when it
+// holds none, or none over k's transport.
+func (l *Location) SourceOf(k clientKey) (src netip.AddrPort, ok bool) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	now := time.Now()
+	for _, b := range l.byAOR[k.aor] {
+		if b.client() == k && !b.Expired(now) {
+			return b.Source, true
+		}
+	}
+	return netip.AddrPort{}, false
 }
 
 // ByAOR returns every live binding for an address-of-record.
