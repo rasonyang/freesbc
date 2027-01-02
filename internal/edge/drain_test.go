@@ -279,7 +279,7 @@ func TestDrainClientOptions(t *testing.T) {
 
 // While draining, the switch's OPTIONS to FreeSBC itself is 503 and its
 // OPTIONS to a carrier host is 503 and not forwarded; leaving drain restores
-// the 200 and the proxying. A live client token stays 200.
+// the 200 and the proxying. An OPTIONS to a client is TestSwitchOptionsToken.
 func TestDrainSwitchOptions(t *testing.T) {
 	o := startOutboundRig(t)
 	self := sip.Uri{Host: "127.0.0.1", Port: portOf(o.privateSIP)}
@@ -305,20 +305,23 @@ func TestDrainSwitchOptions(t *testing.T) {
 	}
 }
 
-// A switch OPTIONS to a client token with a live binding is answered 200
-// locally (also while draining); an unknown token is 404, as an INVITE is.
+// A switch OPTIONS to a client token with a live binding is answered by the
+// phone (also while draining); an unknown token is 404, as an INVITE is.
 func TestSwitchOptionsToken(t *testing.T) {
 	h := startHarness(t, false)
 	phone := newUDPClient(t)
 	ruri := auditRegisterPhone(t, h, phone, "1001")
+	phone.setAnswer(func(req *sip.Request, tx sip.ServerTransaction) {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 486, "Busy Here", nil))
+	})
 	bogus := sip.NewParams()
 	bogus.Add("fsbc", "bogus-token")
 	unknown := sip.Uri{User: "1001", Host: "127.0.0.1", Port: 1234, UriParams: bogus}
 
 	for _, draining := range []bool{false, true} {
 		h.srv.SetDraining(draining)
-		if r := switchRequest(t, h.fs, sip.OPTIONS, ruri, h.privateSIP); r.StatusCode != 200 {
-			t.Errorf("draining=%v: OPTIONS to a live token: %d, want 200", draining, r.StatusCode)
+		if r := switchRequest(t, h.fs, sip.OPTIONS, ruri, h.privateSIP); r.StatusCode != 486 {
+			t.Errorf("draining=%v: OPTIONS to a live token: %d, want the phone's 486", draining, r.StatusCode)
 		}
 		if r := switchRequest(t, h.fs, sip.OPTIONS, unknown, h.privateSIP); r.StatusCode != 404 {
 			t.Errorf("draining=%v: OPTIONS to an unknown token: %d, want 404", draining, r.StatusCode)
